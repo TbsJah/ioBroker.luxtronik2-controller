@@ -1338,13 +1338,13 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					}
 
 					const stateId = `${definition.folder}.${key}`;
-
-					if (
+					const isEnergyCounter =
 						typeof value === 'number' &&
-						(key.toLowerCase().includes('energy') ||
-							key.toLowerCase().includes('wärme') ||
-							key.toLowerCase().includes('power'))
-					) {
+						!definition.write &&
+						definition.unit === 'kWh' &&
+						key.toLowerCase().includes('energy');
+
+					if (isEnergyCounter) {
 						statePromises.push(
 							(async () => {
 								const oldState = await this.getStateAsync(stateId);

@@ -103,6 +103,11 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- (Thanks igorz2208) * Fixed monotonic counter guard in `updateData()` (`src/main.ts`) to apply only to read-only `kWh` energy counters so live power values (`current_power_consumption`) and power limit settings (`power_limit_value`, `thermal_power_limit_*`) properly follow decreasing values
+
 ### 1.3.3 (2026-11-28)
 
 - Redesigned `<luxtronik-hydraulics-flow>` with a wider layout, non-overlapping supply/return (`VL`/`RL`) pill badges, an integrated hot water tank cylinder (showing target/recharge thresholds and reserve percentage), and an optional control bar for ZIP circulation and one-shot hot water heating
