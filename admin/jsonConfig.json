@@ -11244,7 +11244,7 @@
 		"historyTab": {
 			"type": "panel",
 			"label": "History & Charts (InfluxDB / SQL)",
-			"icon": "history",
+			"icon": "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z'/></svg>",
 			"items": {
 				"infoHistory": {
 					"type": "staticText",
@@ -11281,6 +11281,18 @@
 					"lg": 6,
 					"xl": 6
 				},
+				"hist_log_all_telemetry": {
+					"type": "checkbox",
+					"label": "Enable all telemetry groups (Full heat pump recording)",
+					"newLine": true,
+					"default": false,
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 12,
+					"md": 12,
+					"lg": 12,
+					"xl": 12
+				},
 				"header_history_timeline": {
 					"type": "header",
 					"text": "1. Cycle & Mode Timeline (Recommended)",
@@ -11296,6 +11308,7 @@
 					"type": "checkbox",
 					"label": "Operating state (WP_BZ_akt)",
 					"default": true,
+					"disabled": "data.hist_log_all_telemetry",
 					"hidden": "!data.history_auto_config || !data.history_instance",
 					"xs": 12,
 					"sm": 6,
@@ -11307,6 +11320,7 @@
 					"type": "checkbox",
 					"label": "Compressor 1 (VD1out)",
 					"default": true,
+					"disabled": "data.hist_log_all_telemetry",
 					"hidden": "!data.history_auto_config || !data.history_instance",
 					"xs": 12,
 					"sm": 6,
@@ -11318,6 +11332,7 @@
 					"type": "checkbox",
 					"label": "PV / Adapter override (pv_boost_active)",
 					"default": true,
+					"disabled": "data.hist_log_all_telemetry",
 					"hidden": "!data.history_auto_config || !data.history_instance",
 					"xs": 12,
 					"sm": 6,
@@ -11340,34 +11355,120 @@
 					"type": "checkbox",
 					"label": "Core temperatures (Supply, Return, Return Target, DHW, Outside)",
 					"default": false,
+					"disabled": "data.hist_log_all_telemetry",
 					"hidden": "!data.history_auto_config || !data.history_instance",
 					"xs": 12,
-					"sm": 12,
-					"md": 6,
-					"lg": 6,
-					"xl": 6
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
+				},
+				"hist_log_source": {
+					"type": "checkbox",
+					"label": "Heat source temperatures (Inlet TWE, Outlet TWA)",
+					"default": false,
+					"disabled": "data.hist_log_all_telemetry",
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
 				},
 				"hist_log_zip": {
 					"type": "checkbox",
 					"label": "Circulation pump status (Virtual_ZIP_Status)",
 					"default": false,
+					"disabled": "data.hist_log_all_telemetry",
 					"hidden": "!data.history_auto_config || !data.history_instance",
 					"xs": 12,
-					"sm": 12,
-					"md": 6,
-					"lg": 6,
-					"xl": 6
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
+				},
+				"hist_log_outputs": {
+					"type": "checkbox",
+					"label": "Pumps, valves & backup heater (HUP, BUP, AV, ZWE1, HUP V)",
+					"default": false,
+					"disabled": "data.hist_log_all_telemetry",
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
 				},
 				"hist_log_power": {
 					"type": "checkbox",
 					"label": "Live thermal & electrical power (W)",
 					"default": false,
+					"disabled": "data.hist_log_all_telemetry",
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
+				},
+				"hist_log_inverter": {
+					"type": "checkbox",
+					"label": "Inverter compressor frequency (Hz)",
+					"default": false,
+					"disabled": "data.hist_log_all_telemetry",
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
+				},
+				"header_history_stats": {
+					"type": "header",
+					"text": "3. Efficiency, Energy & Counters (Long-Term)",
+					"size": 4,
 					"hidden": "!data.history_auto_config || !data.history_instance",
 					"xs": 12,
 					"sm": 12,
-					"md": 6,
-					"lg": 6,
-					"xl": 6
+					"md": 12,
+					"lg": 12,
+					"xl": 12
+				},
+				"hist_log_cop": {
+					"type": "checkbox",
+					"label": "COP & JAZ efficiency values (Today & Year)",
+					"default": false,
+					"disabled": "data.hist_log_all_telemetry",
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
+				},
+				"hist_log_energy": {
+					"type": "checkbox",
+					"label": "Total thermal & electrical energy meters (kWh)",
+					"default": false,
+					"disabled": "data.hist_log_all_telemetry",
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
+				},
+				"hist_log_counters": {
+					"type": "checkbox",
+					"label": "Compressor operating hours & start cycles",
+					"default": false,
+					"disabled": "data.hist_log_all_telemetry",
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
 				}
 			}
 		},

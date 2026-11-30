@@ -34,8 +34,27 @@ const HISTORY_RULES: HistoryRule[] = [
 		changesOnly: false,
 	},
 	{
+		configKey: 'hist_log_source',
+		states: [
+			'Information.01_Temperatures.temperature_heat_source_in',
+			'Information.01_Temperatures.temperature_heat_source_out',
+		],
+		changesOnly: false,
+	},
+	{
 		configKey: 'hist_log_zip',
 		states: ['Information.03_Outputs.Virtual_ZIP_Status'],
+		changesOnly: true,
+	},
+	{
+		configKey: 'hist_log_outputs',
+		states: [
+			'Information.03_Outputs.HUPout',
+			'Information.03_Outputs.BUPout',
+			'Information.03_Outputs.AVout',
+			'Information.03_Outputs.ZW1out',
+			'Settings.04_HUP.heating_system_circ_pump_voltage_nominal',
+		],
 		changesOnly: true,
 	},
 	{
@@ -45,6 +64,31 @@ const HISTORY_RULES: HistoryRule[] = [
 			'Information.12_SystemInfo.current_heat_output',
 		],
 		changesOnly: false,
+	},
+	{
+		configKey: 'hist_log_inverter',
+		states: ['Information.12_SystemInfo.pump_frequency'],
+		changesOnly: true,
+	},
+	{
+		configKey: 'hist_log_cop',
+		states: [
+			'Information.16_Efficiency.Total.cop_total_today',
+			'Information.16_Efficiency.Heating.cop_heating_today',
+			'Information.16_Efficiency.HotWater.cop_water_today',
+			'Information.16_Efficiency.Total.cop_total_year',
+		],
+		changesOnly: true,
+	},
+	{
+		configKey: 'hist_log_energy',
+		states: ['Information.09_ThermalEnergy.thermalenergy_total', 'Information.10_Energy.energy_total'],
+		changesOnly: true,
+	},
+	{
+		configKey: 'hist_log_counters',
+		states: ['Information.05_OperatingHours.hours_compressor1', 'Information.05_OperatingHours.starts_compressor1'],
+		changesOnly: true,
 	},
 ];
 
@@ -71,8 +115,10 @@ export async function syncHistoryLogging(adapter: LuxtronikAdapter): Promise<voi
 	let enabledCount = 0;
 	let disabledCount = 0;
 
+	const logAllTelemetry = cfg.hist_log_all_telemetry === true;
+
 	for (const rule of HISTORY_RULES) {
-		const shouldEnable = cfg[rule.configKey] === true;
+		const shouldEnable = logAllTelemetry || cfg[rule.configKey] === true;
 
 		for (const relId of rule.states) {
 			try {

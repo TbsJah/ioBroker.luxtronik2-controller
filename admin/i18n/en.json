@@ -1020,5 +1020,13 @@
 	"Manage datapoint history logging automatically": "Manage datapoint history logging automatically",
 	"Operating state (WP_BZ_akt)": "Operating state (WP_BZ_akt)",
 	"PV / Adapter override (pv_boost_active)": "PV / Adapter override (pv_boost_active)",
-	"Target History / InfluxDB / SQL instance": "Target History / InfluxDB / SQL instance"
+	"Target History / InfluxDB / SQL instance": "Target History / InfluxDB / SQL instance",
+	"Enable all telemetry groups (Full heat pump recording)": "Enable all telemetry groups (Full heat pump recording)",
+	"Heat source temperatures (Inlet TWE, Outlet TWA)": "Heat source temperatures (Inlet TWE, Outlet TWA)",
+	"Pumps, valves & backup heater (HUP, BUP, AV, ZWE1, HUP V)": "Pumps, valves & backup heater (HUP, BUP, AV, ZWE1, HUP V)",
+	"Inverter compressor frequency (Hz)": "Inverter compressor frequency (Hz)",
+	"3. Efficiency, Energy & Counters (Long-Term)": "3. Efficiency, Energy & Counters (Long-Term)",
+	"COP & JAZ efficiency values (Today & Year)": "COP & JAZ efficiency values (Today & Year)",
+	"Total thermal & electrical energy meters (kWh)": "Total thermal & electrical energy meters (kWh)",
+	"Compressor operating hours & start cycles": "Compressor operating hours & start cycles"
 }
