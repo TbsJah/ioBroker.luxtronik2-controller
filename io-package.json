@@ -1,344 +1,351 @@
 {
-  "common": {
-    "name": "luxtronik2-controller",
-    "version": "1.3.4",
-    "news": {
-      "1.3.4": {
-        "en": "* Fixed monotonic counter guard in `updateData()` (`src/main.ts`) to apply only to read-only `kWh` energy counters so live power values (`current_power_consumption`) and power limit settings (`power_limit_value`, `thermal_power_limit_*`) properly follow decreasing values",
-        "de": "* Der monotone Zählerschutz in `updateData () `(`src/main.ts`) wurde behoben, sodass er nur für lesbare `kWh`-Energiezähler gilt, sodass Live-Stromwerte (`current_power_consumption`) und Leistungsgrenzwerte (`power_limit_value`, `thermal_power_limit_*`) korrekt abnehmenden Werten folgen",
-        "ru": "* Исправлена монотонная защита счетчиков в `updateData () `(`src/main.ts`), которая применялась только к счетчикам энергии «кВт·ч», доступным только для чтения, поэтому значения мощности в реальном времени (`current_power_consumption`) и настройки ограничения мощности (`power_limit_value`, `thermal_power_limit_*`) правильно соответствуют убывающим значениям",
-        "pt": "* O contra-protetor monotônico fixo em `updateData () `(`src/main.ts`) é aplicado somente a contadores de energia de `kWh somente de leitura, de modo que os valores atuais de energia (`current_power_consumption`) e os limites de energia (`power_limit_value`, `thermal_power_limit_*`) sigam corretamente os valores decrescentes",
-        "nl": "* Monotone tegenbescherming opgelost in `UpdateData () `(`src/main.ts`) die alleen van toepassing is op energietellers van `kWh` die alleen kan worden gelezen, zodat actuele energiewaarden (`current_power_consumption`) en instellingen voor de vermogenslimiet (`power_limit_value`, `thermal_power_limit_**`) de dalende waarden op de juiste manier volgen",
-        "fr": "* Correction d'un compteur monotone dans `updateData () `(`src/main.ts`) qui ne s'appliquait qu'aux compteurs d'énergie en lecture seule, afin que les valeurs de puissance en direct (`current_power_consumption`) et les limites de puissance (`power_limit_value`, `thermal_power_limit_*`) suivent correctement les valeurs décroissantes",
-        "it": "* Fisso il contatore monotono in `updateData () `(`src/main.ts`) da applicare solo ai contatori di energia `kWh` di sola lettura, in modo che i valori di potenza in tempo reale (`current_power_consuption`) e i limiti di potenza (`power_limit_value`, `thermal_power_limit_*`) seguano correttamente valori decrescenti",
-        "es": "* Se ha corregido un contravalor monótono en `UpdateData () `(`src/main.ts`) para que solo se aplique a los contadores de energía de «kWh» de solo lectura, de modo que los valores de potencia (`power_limit_value`, `thermal_power_limit_*`) sigan correctamente los valores decrecientes",
-        "pl": "* Naprawiono monotonną osłonę licznika w `UpdateData () `(`src/main.ts`), która miała zastosowanie tylko do odczytu liczników energii `kWh', aby wartości mocy na żywo (`current_power_consumption`) i ustawienia limitu mocy (`power_limit_value`, `thermal_power_limit_*`) prawidłowo podążały za wartościami malejącymi",
-        "uk": "* Виправлено монотонний захисний лічильник у `UpdateData () `(`src/main.ts`), який застосовується лише до лічильників енергії `kWh` лише для читання, тому значення живої потужності (`current_power_consumption`) та налаштування обмеження потужності (`power_limit_value`, `thermal_power_limit_*`) належним чином відповідають зменшуючим значенням",
-        "zh-cn": "* 修复了 `updateData () `（`src/main.ts`）中的单调反击防御仅适用于只读的 kWh 能量计数器，因此实时功率值（`current_power_consumption`）和功率限制设置（`power_limit_value`、`thermal_power_limit_*`）正确地遵循递减值"
-      },
-      "1.3.3": {
-        "en": "Redesigned `<luxtronik-hydraulics-flow>` with a wider layout, non-overlapping supply/return (`VL`/`RL`) pill badges, an integrated hot water tank cylinder (showing target/recharge thresholds and reserve percentage), and an optional control bar for ZIP circulation and one-shot hot water heating\nRedesigned `<luxtronik-cop-cockpit>` with top hero KPI cards (lifetime JAZ, total thermal and electrical energy), compact row cards with icons, and a dedicated realistic color scale for hot water COP values\nAdded missing i18n translation keys for PV heat pump power compensation, sunset cutoff settings, and cycle-optimization descriptions",
-        "de": "Überarbeitetes <luxtronik-hydraulics-flow>``mit breiterer Anordnung, nicht überlappenden Füll-/Rücklaufschildern (`VL`/`RL`), integriertem Warmwasserspeicher (mit Soll-/Füllschwellen und Reserveprozentsatz) und optionaler Steuerleiste für ZIP-Zirkulation und Warmwasserheizung\nÜberarbeitetes <luxtronik-cop-cockpit>``mit Top-KPI-Karten (Lifetime JAZ, Total Thermal and Electric Energy), kompakten Reihenkarten mit Symbolen und eigener realistischer Farbskala für Heißwasser-COP-Werte\nFehlende i18n-Übersetzungsschlüssel für PV-Wärmepumpenleistung, Sonnenuntergangsabschaltung und Zyklusoptimierung hinzugefügt",
-        "ru": "Модернизированный дизайн «<luxtronik-hydraulics-flow>`с более широкой компоновкой, непересекающимися значками на таблетках подачи/возврата («VL»/«RL»), встроенным баллоном для горячей воды (с указанием целевого значения, порога заряда и процента запаса) и опциональной панели управления для циркуляции ZIP и однократного нагрева горячей воды\nОбновленный дизайн <luxtronik-cop-cockpit>``с использованием карточек ключевых показателей эффективности (JAZ со сроком службы, суммарной тепловой и электрической энергии), компактных рядов со значками и специальной реалистичной цветовой шкалой для значений COP в горячей воде\nДобавлены недостающие клавиши перевода i18n для компенсации мощности фотоэлектрических тепловых насосов, настроек отключения заката и описаний оптимизации цикла",
-        "pt": "`<luxtronik-hydraulics-flow>` redesenhado com um layout mais amplo, crachás de fornecimento/retorno (`VL`/`RL`), um cilindro de tanque de água quente integrado (mostrando limites de alvo/recarga e porcentagem de reserva) e uma barra de controle opcional para circulação ZIP e aquecimento único de água\n`<luxtronik-cop-cockpit>` redesenhado com os melhores KPI (JAZ vitalício, energia térmica e elétrica total), linhas compactas com ícones e uma escala de cores realista para valores de COP\nForam adicionadas as chaves de tradução i18n ausentes para compensação de potência da bomba de calor, fim do sol e otimização do ciclo",
-        "nl": "Opnieuw ontworpen `<luxtronik-hydraulics-flow>` met een bredere indeling, niet-overlappende pilbadges voor aanvoer en retour (`VL`/`RL`), een geïntegreerde warmwatertankcilinder (waarop de streef-/oplaaddrempels en het reservepercentage worden weergegeven), en een optionele bedieningsbalk voor ZIP-circulatie en verwarming van warm water in één keer\nOpnieuw ontworpen `<luxtronik-cop-cockpit>` met de belangrijkste KPI-kaarten (JAZ voor de levensduur, totale thermische en elektrische energie), compacte rijkaarten met pictogrammen en een speciale realistische kleurenschaal voor COP-waarden voor warm water\nOntbrekende i18n-vertaalsleutels toegevoegd voor de stroomcompensatie van de PV-warmtepomp, instellingen voor de afschakeling bij zonsondergang en beschrijvingen van de cyclusoptimalisatie",
-        "fr": "Repensé « <luxtronik-hydraulics-flow>`avec une disposition plus large, des badges d'alimentation et de retour (`VL`/`RL`) qui ne se chevauchent pas, un ballon d'eau chaude intégré (indiquant les seuils objectifs/de recharge et le pourcentage de réserve) et une barre de commande optionnelle pour la circulation ZIP et le chauffage de l'eau chaude en un seul coup\nRepensé `<luxtronik-cop-cockpit>` avec des cartes KPI (JAZ à vie, énergie thermique et électrique totale), des cartes compactes avec des icônes et une gamme de couleurs réaliste dédiée pour les COP de l'eau chaude\nAjout des clés de traduction i18n manquantes pour la compensation de la puissance des pompes à chaleur PV, les réglages de coupure et l'optimisation des cycles",
-        "it": "<luxtronik-hydraulics-flow>``ridisegnato con un layout più ampio, badge per pillole non sovrapposti (`VL`/`RL`), un serbatoio di acqua calda integrato (che mostra soglie obiettivo/ricarica e percentuale di riserva) e una barra di controllo opzionale per la circolazione ZIP e il riscaldamento istantaneo\nRidisegnato `<luxtronik-cop-cockpit>` con schede KPI top hero (JAZ, energia termica ed elettrica totale), schede compatte con icone e una scala cromatica realistica dedicata per i COP in acqua calda\nAggiunte le chiavi di traduzione i18n mancanti per la compensazione della pompa di calore FV, i limiti al tramonto e i cicli",
-        "es": "Rediseñado <luxtronik-hydraulics-flow>con un diseño más amplio, insignias de suministro/devolución (`VL`/`RL`) que no se superponen, un depósito de agua caliente integrado (que muestra los umbrales de objetivo/recarga y el porcentaje de reserva) y una barra de control opcional para la circulación ZIP y el calentamiento de agua caliente de una sola vez\nRediseñado <luxtronik-cop-cockpit>con cartas de KPI de los mejores héroes (JAZ de por vida, energía térmica y eléctrica total), tarjetas de fila compactas con iconos y una escala de colores realista dedicada a los valores de COP\nSe han añadido las claves de traducción del i18n que faltan para las descripciones de compensación de potencia, puesta de sol y optimización del ciclo",
-        "pl": "Przeprojektowany „<luxtronik-hydraulics-flow>`z szerszym układem, nie nakładającymi się plakietkami na pigułki zasilania/zwrotu („VL`/`RL”), zintegrowanym cylindrem zbiornika ciepłej wody (pokazującym progi docelowe/ładowania i procent rezerwy) oraz opcjonalny pasek sterujący do cyrkulacji ZIP i jednorazowego podgrzewania ciepłej wody\nPrzeprojektowany `<luxtronik-cop-cockpit>` z najlepszymi kartami KPI bohaterów (dożywotni JAZ, całkowita energia cieplna i elektryczna), kompaktowe karty rzędowe z ikonami i dedykowaną realistyczną skalę kolorów dla wartości COP w ciepłej wodzie\nDodano brakujące klucze tłumaczenia i18n do kompensacji mocy pompy ciepła PV, ustawień odcięcia zachodu słońca i opisów optymalizacji cyklu",
-        "uk": "Перероблений `<luxtronik-hydraulics-flow>` з більш широким макетом, бейджами для постачання/повернення (`VL`/`RL`), вбудованим циліндром резервуара для гарячої води (показує пороги цілі/поповнення та відсоток резерву) та додатковою панеллю керування для циркуляції ZIP та одноразового нагріву гарячої води\nПерероблений `<luxtronik-cop-cockpit>` з картками KPI найкращих героїв (термін служби JAZ, загальна теплова та електрична енергія), компактні картки рядків із значками та спеціальною реалістичною кольоровою шкалою для значень COP гарячої води\nДодано відсутні ключі перекладу i18n для компенсації потужності PV теплового насоса, налаштувань відключення заходу сонця та описів оптимізації циклу",
-        "zh-cn": "重新设计了 “<luxtronik-hydraulics-flow>”，具有更宽的布局、不重叠的供应/返回（“VL”/“RL”）药丸徽章、集成的热水箱气缸（显示目标/补给阈值和储备百分比）以及用于 ZIP 循环和一次性热水加热的可选控制栏\n重新设计了 <luxtronik-cop-cockpit>``使用顶级英雄 KPI 卡（终身 JAZ、总热能和电能）、带图标的紧凑型行卡以及用于显示热水 COP 值的专用逼真色标\n为光伏热泵功率补偿、日落截止设置和循环优化描述添加了缺失的 i18n 翻译键"
-      },
-      "1.3.2": {
-        "en": "Resolved ioBroker repository checker and i18n translation warnings (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
-        "de": "Behoben: ioBroker Repository-Checker und I18n Übersetzungswarnungen (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
-        "ru": "Устранены предупреждения о проверке репозитория IOBroker и переводе i18n (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
-        "pt": "Verificador de repositório IOBroker e avisos de tradução i18n resolvidos (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
-        "nl": "IOBroker repository checker en i18n-vertaalwaarschuwingen opgelost (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
-        "fr": "Correction du vérificateur de dépôt IOBroker et des alertes de traduction pour i18n (W5604, W5606, W5611, W5612, E1144)",
-        "it": "Avvisi risolti con IOBroker Repository Checker e traduzione i18n (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
-        "es": "Se han resuelto los avisos de traducción del i18n y del comprobador de repositorios de IOBroker (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
-        "pl": "Rozwiązany moduł sprawdzania repozytorium ioBroker i ostrzeżenia dotyczące tłumaczenia i18n (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
-        "uk": "Вирішено перевірку сховища IObroker та попередження перекладу i18n (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
-        "zh-cn": "解决了 ioBroker 存储库检查器和 i18n 翻译警告（`W5604`、`W5606`、`W5611`、`W5611`、`W5612`、`E1144`）"
-      },
-      "1.3.1": {
-        "en": "Fixed missing error and outage descriptions in `<luxtronik-diagnostics-feed>` by expanding the JSON parser with a generic text-field fallback\nMarked `hours_compressor1` and `starts_compressor1` as `required: true` in `src/mapping/info.ts` so compressor start counts and average cycle duration (`Ø MIN / TAKT`) in `<luxtronik-health-monitor>` are always populated regardless of visibility flags\nAdded a target temperature stepper (`−` / input / `+`) to `<luxtronik-dhw-tank>` allowing direct adjustment of `temperature_hot_water_target` alongside the one-shot heating trigger\nSwitched PV surplus calculation in `src/pvManager.ts` to a signed net-balance (`grid + battery + heat pump power`) and added optional heat pump power consumption compensation (`pv_wp_power_active`, `pv_wp_power_dp`, `pv_wp_power_unit`) so an already running compressor cycle no longer cancels out available PV surplus",
-        "de": "Fehlende Fehler und Ausfälle in `<luxtronik-diagnostics-feed>` wurden behoben, indem der JSON-Parser um ein Textfeld erweitert wurde\n<luxtronik-health-monitor>`hours_compressor1` und `starts_compressor1` als `required: true` in `src/mapping/info.ts` markiert, sodass Kompressorstarts und durchschnittliche Zyklusdauer (`Ø MIN/TAKT`) in `` unabhängig von Sichtbarkeitsmarkierungen immer gefüllt sind\nEin Temperaturregler (`−`/input/`+`) wurde zu `` hinzugefügt, der die <luxtronik-dhw-tank>direkte Einstellung von `Temperature_Hot_Water_Target` neben dem One-Shot-Trigger ermöglicht\nDie Berechnung des PV-Überschusses in `SRC/PVManager.ts` wurde auf eine unterschriebene Nettobilanz umgestellt (`Netz, Batterie und Wärmepumpe) und optionale Kompensation für den Stromverbrauch hinzugefügt (`pv_wp_power_active`, `pv_wp_power_unit`), sodass ein laufender Kompressorzyklus keine PV-Überschüsse mehr ausgleicht",
-        "ru": "Исправлено отсутствие описаний ошибок и сбоев в <luxtronik-diagnostics-feed>``путем расширения синтаксического анализатора JSON универсальным запасным вариантом для текстовых полей\n<luxtronik-health-monitor>Знаки «hours_compressor1\" и `starts_compressor1` помечены как «обязательно: true` в `src/mapping/info.ts`, поэтому количество запусков компрессора и средняя продолжительность цикла (`Ø MIN/TAKT`) в `всегда указываются независимо от флагов видимости\nДобавлен степпер целевой температуры (`−`/input/`+`) в ``, <luxtronik-dhw-tank>позволяющий напрямую регулировать значение `temperature_hot_water_target` вместе с триггером нагрева одним выстрелом\nПеревел расчет профицита фотоэлектрических систем в `src/PVManager.ts` на подписанный чистый баланс («сеть+батарея+мощность теплового насоса») и добавил дополнительную компенсацию энергопотребления тепловым насосом (`pv_wp_power_active`, `pv_wp_power_dp`, `pv_wp_power_unit`), чтобы уже запущенный цикл компрессора больше не аннулировал имеющийся избыток фотоэлектрической энергии",
-        "pt": "Corrigiu a falta de descrições de erros e falhas em `<luxtronik-diagnostics-feed>` ao expandir o parser JSON com um campo de texto genérico\n<luxtronik-health-monitor>Marcados como `hours_compressor1` e `starts_compressor1` como `required: true` em `src/mapping/info.ts`, a contagem inicial do compressor e a duração média do ciclo (`Ø MIN/TAKT`) em `` são sempre preenchidos\nAdicionou um regulador de temperatura alvo (`−`/input/`+`) a `` <luxtronik-dhw-tank>permitindo o ajuste direto de `temperatura_hot_water_target` junto com o gatilho de aquecimento único\nMudou o cálculo do excedente fotovoltaico em `src/PVManager.ts` para um saldo líquido assinado (`grid + bateria+power_power`) e adicionou a compensação opcional do consumo de energia da bomba de calor (`pv_wp_power_active`, `pv_wp_power_unit`) para que um ciclo de compressor já em execução não cancele mais o excedente fotovoltaico disponível",
-        "nl": "Beschrijvingen van ontbrekende fouten en storingen opgelost in `<luxtronik-diagnostics-feed>` door de JSON-parser uit te breiden met een algemene fallback voor tekstvelden\n<luxtronik-health-monitor>`hours_compressor1` en `starts_compressor1` gemarkeerd als `vereist: true` in `src/mapping/info.ts`, zodat het aantal starts van de compressor en de gemiddelde cyclusduur (`Ø MIN/TAKT`) in `` altijd worden ingevuld, ongeacht de zichtbaarheidsvlaggen\nEen doeltemperatuurregelaar (`−`/input/`+`) toegevoegd aan ``, <luxtronik-dhw-tank>waarmee de `temperature_hot_water_target` direct kan worden aangepast naast de verwarmingstrigger met één druk op de knop\nDe berekening van het PV-overschot in `src/PVManager.ts` is overgeschakeld naar een ondertekende nettobalans (`net + batterij + vermogen van de warmtepomp`) en optionele compensatie voor het energieverbruik van de warmtepomp toegevoegd (`pv_wp_power_active`, `pv_wp_power_unit`), zodat een reeds draaiende compressorcyclus het beschikbare PV-overschot niet langer tenietdoet",
-        "fr": "Correction d'erreurs et de pannes manquantes dans `<luxtronik-diagnostics-feed>` en ajoutant un champ de texte générique à l'analyseur JSON\n<luxtronik-health-monitor>Marqué « hours_compressor1 » et « starts_compressor1 » comme « required : true » dans src/mapping/info.ts. Ainsi, le nombre de démarrages du compresseur et la durée moyenne des cycles (Ø MIN/TAKT`) en `sont toujours renseignés, quels que soient les indicateurs de visibilité\nAjout d'un régulateur de température cible (`−`/input/`+`) à `` <luxtronik-dhw-tank>permettant de régler directement `temperature_hot_water_target` à côté du déclencheur de chauffage unique\nA remplacé le calcul de l'excédent photovoltaïque dans « src/PVManager.ts » par un bilan net signé (« réseau + batterie + pompe à chaleur ») et a ajouté une compensation optionnelle de la consommation électrique des pompes à chaleur (pv_wp_power_active, pv_wp_power_dp, pv_wp_power_unit) afin qu'un cycle de compression déjà en cours n'annule plus l'excédent photovoltaïque disponible",
-        "it": "Risolto errori e interruzioni mancanti in `<luxtronik-diagnostics-feed>` ampliando il parser JSON con un campo di testo generico\n<luxtronik-health-monitor>Contrassegnati `hours_compressor1` e `starts_compressor1` come `required: true` in `src/mapping/info.ts` in modo che i numeri di avvio del compressore e la durata media del ciclo (`Ø MIN/TAKT`) in `siano sempre compilati\nAggiunto uno stepper della temperatura target (−`/input/`+) a `` che <luxtronik-dhw-tank>consente la regolazione diretta di `temperature_hot_water_target` insieme al grilletto di riscaldamento\nHa cambiato il calcolo del surplus fotovoltaico in `src/PVManager.ts` con un saldo netto firmato (`rete + batteria + potenza pompa di calore`) e ha aggiunto la compensazione opzionale del consumo energetico della pompa di calore (`pv_wp_power_active`, `pv_wp_power_unit`) in modo che un ciclo di compressore già in funzione non annulli più il PV disponibile surplus",
-        "es": "Se corrigió la falta de descripciones de errores e interrupciones en <luxtronik-diagnostics-feed>`al ampliar el analizador JSON con un campo de texto genérico\n<luxtronik-health-monitor>Marcó `hours_compressor1» y `starts_compressor1» como «obligatorio: verdadero» en `src/mapping/info.ts` para que los recuentos de arranque y la duración media de los ciclos (Ø MIN/TAKT) en `` aparezcan siempre sin importar los indicadores de visibilidad\nSe ha añadido un escalón de temperatura objetivo (`−`/input/`+`) a `que <luxtronik-dhw-tank>permite ajustar directamente `temperature_hot_water_target` junto con el gatillo de calentamiento de un solo tiro\nCambió el cálculo del superávit fotovoltaico en `src/PVManager.ts` por un balance neto firmado (`red+ batería+potencia de bomba de calor`) y añadió una compensación opcional del consumo de energía de la bomba de calor (`pv_wp_power_active», `pv_wp_power_unit») para que un ciclo de compresor ya en marcha ya no anule el excedente fotovoltaico disponible",
-        "pl": "Naprawiono brakujące opisy błędów i awarii w <luxtronik-diagnostics-feed>`, rozszerzając parser JSON o ogólne pole tekstowe\n<luxtronik-health-monitor>Oznaczone „hours_compressor1” i „starts_compressor1” jako „wymagane: true” w „src/mapping/info.ts”, więc liczba rozruchów sprężarki i średni czas trwania cyklu („Ø MIN/TAKT”) w „są zawsze wypełniane niezależnie od flag widoczności\nDodano docelowy stopnik temperatury (`−`/input/`+`) do `umożliwiający <luxtronik-dhw-tank>bezpośrednią regulację `temperatura_gorąca_woda_target` obok wyzwalacza nagrzewania jednorazowego\nPrzełączono obliczanie nadwyżki fotowoltaicznej w „SRC/PVManager.ts” na podpisany bilans netto („grid + akumulator + moc pompy ciepła”) i dodano opcjonalną kompensację zużycia energii pompy ciepła („pv_wp_power_active”, „pv_wp_power_dp”, „pv_wp_power_unit”), dzięki czemu już działający cykl sprężarki nie eliminuje dostępnej nadwyżki fotowoltaicznej",
-        "uk": "Виправлено відсутні помилки та описи збоїв у `<luxtronik-diagnostics-feed>` шляхом розширення парсера JSON із загальним запасним текстовим полем\n<luxtronik-health-monitor>Позначені `hours_compressor1` і `starts_compressor1` як `required: true` у `src/mapping/info.ts`, тому кількість запуску компресора та середня тривалість циклу (`Ø MIN/ TAKT`) у `` завжди заповнюються незалежно від прапорців видимості\nДодано крок цільової температури (`−`/input/`+`) до ``, <luxtronik-dhw-tank>що дозволяє безпосередньо регулювати `temperature_hot_water_target` поряд із тригером нагріву на один постріл\nПереключив розрахунок надлишку PV у `src/pvmanager.ts` на підписаний нетто-баланс (`grid + акумулятор+потужність теплового насоса`) та додано додаткову компенсацію споживання енергії теплового насоса (`pv_wp_power_active`, `pv_wp_power_unit`), тому вже працюючий цикл компресора більше не скасовує наявний надлишок PV",
-        "zh-cn": "<luxtronik-diagnostics-feed>通过使用通用文本字段回退扩展 JSON 解析器，修复了 ``中缺少的错误和中断描述\n<luxtronik-health-monitor>在 src/mapping/info.ts 中将 “hours_compressor1” 和 “starts_compressor1” 标记为 “必填项：true”，因此无论可见性标志如何，始终填充 ``中的压缩机启动次数和平均循环持续时间（`Ø MIN/TAKT`）\n在 ``中添加了目标温度步进器（`−`/input/`+`），<luxtronik-dhw-tank>允许在单发加热触发器旁边直接调节 “温度_hot_water_target”\n将 `src/pvManager.ts` 中的光伏盈余计算改为已签名的净余额（“电网 + 电池 + 热泵功率”），并增加了可选的热泵功耗补偿（`pv_wp_power_active`、`pv_wp_power_dp`、`pv_wp_power_unit`），因此已经运行的压缩机周期不再抵消可用的光伏剩余"
-      },
-      "1.3.0": {
-        "en": "Fixed COP/JAZ datapoint paths (`Information.16_Efficiency.Total.*`) in `<luxtronik-status-card>` so daily COP and annual JAZ values populate correctly\nAdded shared Web Component base class (`luxtronik-base.js`) and two new `@iobroker/web-components` widgets for Aura, VIS-2, and WebUI:\n`<luxtronik-hydraulics-flow>`: animated hydraulics & energy flow diagram (heating, DHW, defrost reverse flow, ZWE1, dynamic inverter speed)\n`<luxtronik-dhw-tank>`: hot water tank level gauge with hysteresis recharge threshold, one-shot heating trigger, and animated ZIP countdown ring\n\nAdded five additional `@iobroker/web-components` widgets for Aura, VIS-2, and WebUI (completing the 8-widget suite):\n`<luxtronik-heatcurve-tuner>`: interactive live heating curve with hysteresis band, heating limit indicator, live operating point, and parallel offset slider with preview and apply controls\n`<luxtronik-cop-cockpit>`: COP/JAZ efficiency matrix (Total, Heating, Hot Water across Today, 7 Days, Month, Year) with live COP calculation and lifetime totals\n`<luxtronik-health-monitor>`: compressor cycle duration gauge (avg. min/cycle), context-aware active lock/delay/defrost timers, and EEPROM write cycle monitor\n`<luxtronik-schedule-radar>`: 24-hour schedule bars for heating reduction, hot water lock times, and circulation pump windows with a live time marker\n`<luxtronik-diagnostics-feed>`: switchable error log and outage history feed with firmware update banner, changelog preview, and optional Modbus error reset",
-        "de": "<luxtronik-status-card>COP/JAZ-Datenpunktpfade (`Information.16_Efficiency.Total.*`) in `` korrigiert, sodass tägliche COP- und JAZ-Werte korrekt gefüllt sind\nGemeinsame Webkomponenten-Basisklasse (`luxtronik-base.js`) und zwei neue `@iobroker /web-component`-Widgets für Aura, VIS-2 und WebUI hinzugefügt:\n`<luxtronik-hydraulics-flow>`: animiertes Hydraulik- und Energieflussdiagramm (Heizen, Warmwasser, Abtauung, ZWE1, dynamischer Umrichter)\n`<luxtronik-dhw-tank>`: Tankfüllstandsanzeige mit Hystereseschwelle, One-Shot-Heizauslöser und animiertem ZIP-Countdown-Ring\n\nFünf weitere `@iobroker /web-components` Widgets für Aura, VIS-2 und WebUI hinzugefügt (ergänzt die 8-Widget-Suite):\n`<luxtronik-heatcurve-tuner>`: interaktive Live-Heizkurve mit Hystereseband, Heizgrenzanzeige, Live-Betriebspunkt und parallelem Offset-Slider mit Vorschau und Anwenden\n`<luxtronik-cop-cockpit>`: COP/JAZ-Effizienzmatrix (Gesamt, Heizung, Warmwasser für heute, 7 Tage, Monat, Jahr) mit Live-COP-Berechnung und Gesamtwerten\n`<luxtronik-health-monitor>`: Kompressorzyklus-Dauer (avg. min/Zyklus), kontextabhängige Stop-/Abtautimer und EEPROM-Schreibzyklusmonitor\n`<luxtronik-schedule-radar>`: 24-Stunden-Zeitbalken für Heizungsreduzierung, Warmwassersperre und Umwälzpumpenfenster mit Live-Zeitanzeige\n`<luxtronik-diagnostics-feed>`: umschaltbares Fehler- und Ausfallprotokoll mit Firmware-Banner, Changelog-Vorschau und optionalem Modbus-Reset",
-        "ru": "<luxtronik-status-card>Исправлены пути к точкам данных COP/JAZ (`Information.16_Efficiency.Total.*`) в `, поэтому ежедневные значения COP и годовые значения JAZ заполняются правильно\nДобавлен общий базовый класс веб-компонентов (`luxtronik-base.js`) и два новых виджета «@iobroker /web-components» для Aura, VIS-2 и WebUI:\n`<luxtronik-hydraulics-flow>`: анимированная диаграмма гидравлики и потока энергии (отопление, ГВС, обратный поток размораживания, ZWE1, динамическая частота вращения инвертора)\n`<luxtronik-dhw-tank>`: уровнемер в резервуаре для горячей воды с порогом гистерезиса, триггером нагрева одним выстрелом и анимированным кольцом обратного отсчета ZIP\n\nДобавлено пять дополнительных виджетов «@iobroker /web-components» для Aura, VIS-2 и WebUI (дополнение к набору из 8 виджетов):\n`<luxtronik-heatcurve-tuner>`: интерактивная кривая нагрева в реальном времени с полосой гистерезиса, индикатором предела нагрева, рабочей точкой в реальном времени и ползунком параллельного смещения с элементами управления предварительным просмотром и применением\n`<luxtronik-cop-cockpit>`: Матрица эффективности COP/JAZ (общая эффективность, отопление, горячая вода за сегодня, 7 дней, месяц, год) с расчетом COP в реальном времени и итоговыми показателями срока службы\n`<luxtronik-health-monitor>`: индикатор продолжительности цикла компрессора (среднее значение мин/цикл), контекстно-зависимые таймеры активной блокировки/задержки/размораживания и монитор цикла записи EEPROM\n`<luxtronik-schedule-radar>`: 24-часовые шкалы снижения нагрева, время блокировки горячей воды и окна циркуляционных насосов с индикатором времени в реальном времени\n`<luxtronik-diagnostics-feed>`: переключаемый журнал ошибок и лента истории сбоев с баннером обновления прошивки, предварительным просмотром журнала изменений и опциональным сбросом ошибок Modbus",
-        "pt": "<luxtronik-status-card>Caminhos de dados COP/JAZ fixos (`Information.16_Efficiency.Total.*`) em `` para que os valores diários de COP e JAZ anuais\nAdicionamos a classe base compartilhada (`luxtronik-base.js`) e dois novos widgets `@iobroker /web-components` para Aura, VIS-2 e WebUI:\n`<luxtronik-hydraulics-flow>`: diagrama animado de hidráulica e energia (aquecimento, DHW, degelo reverso, ZWE1, inversor dinâmico)\n`<luxtronik-dhw-tank>`: medidor de nível de água quente com limiar de histerese, gatilho de aquecimento único e anel ZIP animado\n\nForam adicionados 5 widgets `@iobroker /web-components` para Aura, VIS-2 e WebUI (completando a suíte de 8 widgets):\n`<luxtronik-heatcurve-tuner>`: curva interativa de aquecimento ao vivo com banda de histerese, limite de aquecimento, ponto de operação e controle paralelo com controles\n`<luxtronik-cop-cockpit>`: matriz de eficiência COP/JAZ (total, aquecimento, água quente hoje, 7 dias, mês, ano) com cálculo de COP ao vivo e totais de vida\n`<luxtronik-health-monitor>`: medidor de duração do ciclo do compressor (média min/ciclo), temporizadores contextuais e monitor de ciclo de gravação EEPROM\n`<luxtronik-schedule-radar>`: barras de 24 horas para redução de aquecimento, travas de água quente e janelas com marcador de tempo real\n`<luxtronik-diagnostics-feed>`: log de erros e histórico de interrupções com banner de atualização de firmware, prévia e reset de erro Modbus opcional",
-        "nl": "<luxtronik-status-card>Vaste COP/JAZ-datapuntpaden (`Information.16_Efficiency.Total.*`) in `` zodat de dagelijkse COP- en jaarlijkse JAZ-waarden correct worden ingevuld\nGedeelde basisklasse voor webcomponenten (`luxtronik-base.js`) en twee nieuwe widgets `@iobroker /web-components` toegevoegd voor Aura, VIS-2 en WebUI:\n`<luxtronik-hydraulics-flow>`: geanimeerd stroomschema voor hydrauliek en energie (verwarming, warm water, omgekeerde ontdooiingsstroom, ZWE1, dynamisch toerental van de omvormer)\n`<luxtronik-dhw-tank>`: niveaumeter voor de warmwatertank met oplaaddrempel voor hysterese, verwarmingstrigger met één druk op de knop en geanimeerde aftelring met ritssluiting\n\nVijf extra widgets `@iobroker /web-components` toegevoegd voor Aura, VIS-2 en WebUI (waarmee de 8-widgetsuite is voltooid):\n`<luxtronik-heatcurve-tuner>`: interactieve live-verwarmingscurve met hystereseband, verwarmingsgrensindicator, actief bedieningspunt en parallelle offsetschuifregelaar met voorvertoning en bedieningselementen voor toepassen\n`<luxtronik-cop-cockpit>`: COP/JAZ-efficiëntiematrix (totaal, verwarming, warm water vandaag, 7 dagen, maand, jaar) met actuele COP-berekening en totale levensduur\n`<luxtronik-health-monitor>`: meter voor de duur van de compressorcyclus (gemiddeld min/cyclus), contextbewuste timers voor actieve vergrendeling/vertraging/ontdooiing en EEPROM-schrijfcyclusmonitor\n`<luxtronik-schedule-radar>`: tijdsbalken die 24 uur per dag geopend zijn om de verwarming te verlagen, sluitingstijden voor warm water en ramen van de circulatiepomp met een actuele tijdmarkering\n`<luxtronik-diagnostics-feed>`: omschakelbaar foutenlogboek en feed met uitvalgeschiedenis, met banner voor firmware-updates, preview van het wijzigingslogboek en optionele Modbus-foutreset",
-        "fr": "<luxtronik-status-card>Chemins de points de données COP/JAZ fixes (`Information.16_Efficiency.Total.*`) dans ``, donc les valeurs COP et JAZ annuelles sont correctement renseignées\nAjout de la classe de base partagée (luxtronik-base.js) et de deux nouveaux widgets @iobroker /web-components pour Aura, VIS-2 et WebUI :\n`<luxtronik-hydraulics-flow>` : schéma hydraulique et énergétique animé (chauffage, ECS, dégivrage inversé, ZWE1, variateur dynamique)\n`<luxtronik-dhw-tank>` : jauge de niveau du ballon d'eau chaude avec seuil de recharge par hystérésis, déclenchement du chauffage en un coup et compte à rebours animé\n\nAjout de cinq widgets « @iobroker /web-components » supplémentaires pour Aura, VIS-2 et WebUI (complétant la suite de 8 widgets) :\n`<luxtronik-heatcurve-tuner>` : courbe de chauffage interactive en direct avec bande d'hystérésis, indicateur de limite de chauffe, point de fonctionnement en temps réel et curseur de décalage parallèle avec prévisualisation et application\n`<luxtronik-cop-cockpit>` : Matrice d'efficacité COP/JAZ (total, chauffage, eau chaude aujourd'hui, 7 jours, mois, année) avec calcul du COP en direct et totaux à vie\n`<luxtronik-health-monitor>` : indicateur de durée du cycle du compresseur (min/cycle en moyenne), minuterie contextuelle active et moniteur de cycles d'écriture EEPROM\n`<luxtronik-schedule-radar>` : Barres horaires 24 heures sur 24 pour la réduction du chauffage, les temps de blocage de l'eau chaude et les vitres des circulateurs\n`<luxtronik-diagnostics-feed>` : journal des erreurs commutable et historique des pannes avec bannière de mise à jour du firmware, aperçu du changelog et réinitialisation des erreurs Modbus en option",
-        "it": "<luxtronik-status-card>Percorsi dati COP/JAZ fissi (`Information.16_Efficiency.Total.*`) in `` per i valori COP giornalieri e JAZ annuali\nAggiunta la classe base condivisa Web Component (`luxtronik-base.js`) e due nuovi widget @iobroker /web-components per Aura, VIS-2 e WebUI:\n`<luxtronik-hydraulics-flow>`: diagramma animato di idraulica ed energia (riscaldamento, ACS, defrost reverse flow, ZWE1, inverter dinamico)\n`<luxtronik-dhw-tank>`: indicatore del livello del serbatoio con soglia di ricarica per isteresi, riscaldamento istantaneo e conto alla rovescia animato\n\nAggiunti altri cinque widget `@iobroker /web-components` per Aura, VIS-2 e WebUI (completando la suite da 8 widget):\n`<luxtronik-heatcurve-tuner>`: curva di riscaldamento interattiva in tempo reale con banda di isteresi, limite di calore, punto operativo live e cursore parallelo con anteprima e comandi\n`<luxtronik-cop-cockpit>`: matrice di efficienza COP/JAZ (totale, riscaldamento, acqua calda oggi, 7 giorni, mese, anno) con calcolo del COP in tempo reale e durata\n`<luxtronik-health-monitor>`: indicatore della durata del ciclo del compressore (min media/ciclo), timer contestuali attivi e monitor del ciclo di scrittura EEPROM\n`<luxtronik-schedule-radar>`: barre orarie 24 ore su 24 per la riduzione del riscaldamento, acqua calda e finestre per pompe di circolazione\n`<luxtronik-diagnostics-feed>`: registro errori e interruzioni commutabile con banner di aggiornamento del firmware, anteprima e reset Modbus opzionale",
-        "es": "<luxtronik-status-card>Rutas de puntos de datos COP/JAZ fijas (`Inform.16_Efficiency.Total.*`) en `` para que los valores diarios de COP y JAZ anuales se rellenen correctamente\nSe ha añadido la clase base de componentes web compartida (`luxtronik-base.js) y dos nuevos widgets `@iobroker /web-components` para Aura, VIS-2 y WebUI:\n`<luxtronik-hydraulics-flow>`: diagrama animado de hidráulica y flujo de energía (calefacción, ACS, deshielo, flujo inverso, ZWE1, inversor dinámico)\n`<luxtronik-dhw-tank>`: indicador de nivel de tanque de agua caliente con umbral de recarga por histéresis, disparador de calentamiento de un tiro y anillo animado de cuenta regresiva\n\nSe han añadido cinco widgets `@iobroker /web-components` adicionales para Aura, VIS-2 y WebUI (completando la suite de 8 widgets):\n`<luxtronik-heatcurve-tuner>`: curva de calentamiento en vivo interactiva con banda de histéresis, indicador de límite de calor, punto de operación en vivo y control de desfase paralelo con controles de vista previa y aplicación\n`<luxtronik-cop-cockpit>`: Matriz de eficiencia COP/JAZ (total, calefacción, agua caliente hoy, 7 días, mes, año) con cálculo de COP en vivo y totales de por vida\n`<luxtronik-health-monitor>`: indicador de duración del ciclo del compresor (media min/ciclo), temporizadores de bloqueo, retraso y descongelación activos según el contexto y monitor de ciclo de escritura EEPROM\n`<luxtronik-schedule-radar>`: barras de 24 horas para reducir la calefacción, bloquear el agua caliente y ventanas de la bomba de circulación con un marcador de hora en vivo\n`<luxtronik-diagnostics-feed>`: registro de errores e historial de cortes intercambiables con anuncio de actualización del firmware, vista previa de cambios y restablecimiento de errores de Modbus opcional",
-        "pl": "<luxtronik-status-card>Naprawiono ścieżki punktów danych COP/JAZ (`Information.16_Efficiency.Total.*`) w `, tak aby dzienne wartości COP i roczne JAZ były wypełniane poprawnie\nDodano współdzieloną klasę bazową Web Component (`luxtronik-base.js) oraz dwa nowe widżety `@iobroker /web-components` dla Aura, VIS-2 i WebUI:\n`<luxtronik-hydraulics-flow>`: animowana hydraulika i schemat przepływu energii (ogrzewanie, CWU, przepływ wsteczny rozmrażania, ZWE1, dynamiczna prędkość falownika)\n<luxtronik-dhw-tank>`: wskaźnik poziomu zbiornika ciepłej wody z progiem ładowania histerezy, wyzwalaczem nagrzewania za jednym strzałem i animowanym pierścieniem odliczającym ZIP\n\nDodano pięć dodatkowych widżetów „@iobroker /web-components” dla Aura, VIS-2 i WebUI (uzupełniając pakiet 8 widgetów):\n`<luxtronik-heatcurve-tuner>`: interaktywna krzywa ogrzewania na żywo z pasmem histerezy, wskaźnikiem granicy ogrzewania, punktem pracy pod napięciem i równoległym suwakiem przesunięcia z kontrolkami podglądu i zastosowania\n`<luxtronik-cop-cockpit>`: Macierz wydajności COP/JAZ (ogółem, ogrzewanie, ciepła woda w dniu dzisiejszym, 7 dni, miesiąc, rok) z obliczeniami COP na żywo i sumy żywotności\n<luxtronik-health-monitor>`: miernik czasu trwania cyklu sprężarki (śr. min/cykl), aktywne czasy blokady, opóźnienia/rozmrażania z uwzględnieniem kontekstu oraz monitor cyklu zapisu EEPROM\n<luxtronik-schedule-radar>`: 24-godzinne paski harmonogramu redukcji ogrzewania, czasy blokady ciepłej wody i okna pompy cyrkulacyjnej ze znacznikiem czasu pracy\n`<luxtronik-diagnostics-feed>`: przełączalny dziennik błędów i kanał historii awarii z banerem aktualizacji oprogramowania układowego, podglądem dziennika zmian i opcjonalnym resetowaniem błędów Modbus",
-        "uk": "<luxtronik-status-card>Виправлені шляхи координат даних COP/JAZ (`Information.16_Efficiency.Total.*`) у ``, тому щоденні значення COP та річні JAZ заповнюються правильно\nДодано спільний базовий клас веб-компонента (`luxtronik-base.js`) та два нових віджети `@iobroker /web-components` для Aura, VIS-2 та WebUI:\n`<luxtronik-hydraulics-flow>`: анімована схема гідравліки та енергетичного потоку (опалення, ГВП, зворотний потік розморожування, ZWE1, динамічна швидкість інвертора)\n`<luxtronik-dhw-tank>`: вимірювач рівня резервуара для гарячої води з порогом зарядки гістерезису, одноразовим спусковим гачком нагріву та анімованим кільцем зворотного відліку ZIP\n\nДодано п'ять додаткових віджетів `@iobroker /web-components` для Aura, VIS-2 та WebUI (доповнення набору 8-віджетів):\n`<luxtronik-heatcurve-tuner>`: інтерактивна крива нагріву в режимі реального часу з смугою гістерезису, індикатором межі нагрівання, робочою точкою в режимі реального часу та повзунком паралельного зміщення з попереднім переглядом та застосуванням елементів керування\n`<luxtronik-cop-cockpit>`: Матриця ефективності COP/JAZ (загальна, опалення, гаряча вода протягом сьогоднішнього дня, 7 днів, місяця, року) з розрахунком COP в реальному часі та підсумками терміну служби\n`<luxtronik-health-monitor>`: індикатор тривалості циклу компресора (середн. хв/цикл), контекстно-орієнтовані таймери активного блокування/затримання/розморожування та монітор циклу запису EEPROM\n`<luxtronik-schedule-radar>`: 24-годинні плани для скорочення опалення, час блокування гарячої води та вікна циркуляційного насоса з індикатором реального часу\n`<luxtronik-diagnostics-feed>`: перемикається журнал помилок та стрічка історії збоїв із банером оновлення мікропрограми, попереднім переглядом журналу змін та додатковим скиданням помилок Modbus",
-        "zh-cn": "<luxtronik-status-card>修复了 ``中的 COP/JAZ 数据点路径（`Information.16_Efficiency.Total.*`），因此每日 COP 和年度 JAZ 值可以正确填充\n为 Aura、VIS-2 和 WebUI 添加了共享的 Web 组件基类（`luxtronik-base.js`）和两个新的 @iobroker /web-components 插件：\n`<luxtronik-hydraulics-flow>`：动画液压和能量流程图（加热、DHW、除霜反向流、ZWE1、动态逆变器速度）\n`<luxtronik-dhw-tank>`：带有滞后再充值阈值的热水箱液位计、一键式加热触发器和动画 ZIP 倒计时环\n\n为 Aura、VIS-2 和 WebUI 添加了另外五个 “@iobroker /web-components” 小部件（完善了 8 个小部件套件）：\n`<luxtronik-heatcurve-tuner>`：交互式实时加热曲线，带滞后频带、加热极限指示器、实时操作点和带有预览和应用控件的平行偏移滑块\n<luxtronik-cop-cockpit>`：COP/JAZ 效率矩阵（当天、7 天、月、年）的总计、供暖、热水），包含实时 COP 计算和生命周期总计\n<luxtronik-health-monitor>`：压缩机循环持续时间计（平均分钟/周期）、上下文感知的主动锁定/延迟/除霜计时器和 EEPROM 写入周期监视器\n`<luxtronik-schedule-radar>`：24 小时计划栏，用于减少供暖、热水锁定时间和带有实时时间标记的循环泵窗口\n`<luxtronik-diagnostics-feed>`：可切换的错误日志和中断历史记录源，包括固件更新标题、变更日志预览和可选的 Modbus 错误重置"
-      },
-      "1.2.1": {
-        "en": "Fixed `temperature_target_return` being overwritten with `35.0 °C` in SHI Modbus mode when `sync_modbus_holding_1` (`10060`, room thermostat target) is enabled by removing the duplicate Modbus mapping from `src/mapping/info.ts`\nCleaned up SHI holding register mapping in `src/modbusManager.ts` and added an SHI mode check (`10000 === 1`) when reading register `10001` for `heating_flow_out_temperature_target` (`sync_modbus_holding_2`) so its inactive `35.0 °C` default does not overwrite `P0017`",
-        "de": "Es wurde behoben, dass `temperature_target_return` im SHI Modbus-Modus mit `35,0 °C` überschrieben wurde, wenn `sync_modbus_holding_1` (`10060`, Raumthermostat-Target) aktiviert war, indem das Modbus-Mapping aus `src/mapping/info.ts` entfernt wurde\nDie HI-Halteregister-Zuordnung in `src/ModbusManager.ts` wurde bereinigt und beim Lesen von `10001` für `heating_flow_out_temperature_target` (`sync_modbus_holding_2`) geprüft, sodass der inaktive Standard `35,0 °C` nicht überschreibt",
-        "ru": "Исправлена ошибка, из-за которой `temperater_target_return` в режиме SHI Modbus при включении `sync_modbus_holding_1` (`10060`, целевое значение комнатного термостата) путем удаления дублированного сопоставления Modbus из `src/mapping/info.ts`\nИсправлено сопоставление регистров хранения SHI в `src/ModBusManager.ts` и добавлена проверка режима SHI (`10000 === 1`) при чтении регистра `10001` для `heating_flow_out_textemperature_target` (`sync_modbus_holding_2`), поэтому значение `P0017` неактивно",
-        "pt": "Corrigido o sobrescrito de `temperature_target_return` por `35,0°C` no modo SHI Modbus quando `sync_modbus_holding_1` (`10060`, alvo do termostato ambiente) é ativado removendo o mapeamento Modbus duplicado de `src/mapping/info.ts`\nLimpou o mapeamento do registro SHI em `src/ModbusManager.ts` e adicionou uma verificação do modo SHI (`10000 === 1`) ao ler o registro `10001` para `heating_flow_out_temperature_target` (`sync_modbus_holding_2`) para que seu padrão inativo de `35,0 °C` não substitua `P0017`",
-        "nl": "Probleem opgelost dat `temperature_target_return` werd overschreven met `35,0 °C` in de SHI Modbus-modus wanneer `sync_modbus_holding_1` (`10060`, doel van de kamerthermostaat) is ingeschakeld door de dubbele Modbus-toewijzing te verwijderen uit `src/mapping/info.ts`\nDe SHI-holding-registertoewijzing is opgeschoond in `src/ModbusManager.ts` en een SHI-moduscontrole toegevoegd (`10000 === 1`) bij het lezen van register `10001` voor `heating_flow_out_temperature_target` (`sync_modbus_holding_2`), zodat de inactieve standaardinstelling van `35,0 °C` de `P0017` niet overschrijft",
-        "fr": "Correction du remplacement de « temperature_target_return » par « 35,0 °C » en mode SHI Modbus lorsque « sync_modbus_holding_1 » (« 10060 », cible du thermostat d'ambiance) est activé en supprimant le mappage Modbus dupliqué de « src/mapping/info.ts »\nLe mappage des registres SHI a été nettoyé dans « src/ModbusManager.ts » et a ajouté un check du mode SHI (« 10000 === 1 ») lors de la lecture du registre « 10001 » pour « heating_flow_out_temperature_target » (sync_modbus_holding_2). Le registre « 35,0 °C » par défaut ne remplace pas « P0017 »",
-        "it": "Risolto il problema con `temperature_target_return` sovrascritto con `35,0 °C` in modalità SHI Modbus quando `sync_modbus_holding_1` (`10060`, termostato ambiente) era abilitato rimuovendo la mappatura Modbus duplicata da `src/mapping/info.ts`\nHa ripulito la mappatura del registro SHI in `src/ModbusManager.ts` e ha aggiunto un controllo della modalità SHI (`10000 === 1`) durante la lettura del registro `10001` per `heating_flow_out_temperature_target`",
-        "es": "Se ha corregido que se sobrescribía `temperature_target_return con 35,0 °C en el modo Modbus SHI cuando `sync_modbus_holding_1` (`10060», objetivo del termostato ambiente) estaba activado al eliminar el mapeo Modbus duplicado de `src/mapping/info.ts`\nLimpió el mapa del registro de almacenamiento SHI en `src/ModbusManager.ts y añadió una comprobación del modo SHI (10000 === 1) al leer el registro `10001` para `heating_flow_out_temperature_target` (`sync_modbus_holding_2`) para que esté inactivo por defecto a 35,0 °C no sobrescribe `P0017`",
-        "pl": "Naprawiono nadpisanie `temperatura_target_return` na `35,0 °C` w trybie SHI Modbus, gdy `sync_modbus_holding_1` (`10060`, cel termostatu pokojowego) jest włączone przez usunięcie zduplikowanego mapowania Modbus z `src/mapping/info.ts`\nWyczyszczono mapowanie rejestru trzymającego SHI w `src/ModbusManager.ts` i dodano sprawdzenie trybu SHI (`10000 === 1`) podczas odczytu rejestru `10001` dla `heating_flow_out_temperature _target` (`sync_modbus_holding_2`), więc jego nieaktywne domyślne `35.0 °C` nie nadpisuje `P0017`",
-        "uk": "Виправлено перезапис `temperatur_target_retur` на `35,0 °C` у режимі SHI Modbus, коли `sync_modbus_holding_1` (`10060`, ціль кімнатного термостата) ввімкнено шляхом видалення дублікатів відображення Modbus з `src/mapping/info.ts`\nОчищено відображення реєстру утримування SHI в `src/ModbusManager.ts` та додано перевірку режиму SHI (`10000 === 1`) при читанні реєстру `10001` для `heating_flow_out_temperature_target` (`sync_modbus_holding_2`), тому його неактивний `35,0 °C` за замовчуванням не перезаписує `P0017`",
-        "zh-cn": "修复了通过从 src/mapping/info.ts 中移除重复的 Modbus 映射启用 sync_modbus_holding_1（10060，房间恒温器目标）时 SHI Modbus 模式下 “temperature_target_return” 被覆盖 “35.0 °C” 的问题\n清理了 `src/modbusManager.ts` 中的 SHI 持有寄存器映射，并在读取 `heating_flow_out_temperature_target` 寄存器 `10001`（`sync_modbus_holding_2`）时添加了 SHI 模式检查（`10000 === 1`），因此其非活动的 `35.0 °C`默认值不会覆盖 `P0017`"
-      },
-      "1.2.0": {
-        "en": "Added configurable sunset cutoff buffer (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) to PV surplus management to prevent starting new PV boosts shortly before local sunset using `system.config` coordinates\nAdded `@iobroker/web-components` status card (`<luxtronik-status-card>`) for Aura, VIS-2, and WebUI displaying live temperatures, operating mode, PV boost status, COP/JAZ values, and quick actions\nUpdated Cycle Optimization description in `jsonConfig.json` to reflect the dynamic hysteresis-based offset instead of the legacy `35 °C` wording",
-        "de": "Konfigurierbarer Puffer (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) zum PV-Überschussmanagement hinzugefügt, um neue PV-Boosts kurz vor dem lokalen Sonnenuntergang mit `system.config`-Koordinaten zu verhindern\nStatuskarte (`<luxtronik-status-card>`) für Aura, VIS-2 und WebUI mit Live-Temperatur, Betriebsmodus, PV-Boost-Status, COP/JAZ-Werten und Schnellaktionen hinzugefügt @iobroker\nDie Beschreibung der Zyklusoptimierung in `JSONConfig.json` wurde um den dynamischen Hysterese-Offset ersetzt",
-        "ru": "Добавлен настраиваемый буфер отсечения заката (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) для предотвращения запуска новых фотоэлектрических бустеров незадолго до локального захода солнца с использованием координат `system.config`\nДобавлена карточка состояния @iobroker /web-components (<luxtronik-status-card>`) для Aura, VIS-2 и WebUI, отображающая температуру в реальном времени, режим работы, состояние фотоэлектрического буста, значения COP/JAZ и быстрые действия\nОбновлено описание оптимизации цикла в `JsonConfig.json`, чтобы отразить смещение, основанное на динамическом гистерезисе, вместо устаревшей формулировки «35 °C»",
-        "pt": "Foi adicionado um buffer de corte configurável ao pôr do sol (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) para evitar o início de novos reforços fotovoltaicos pouco antes do pôr do sol local usando coordenadas `system.config`\nAdicionada placa de status `@iobroker /web-components` (`<luxtronik-status-card>`) para Aura, VIS-2 e WebUI exibindo temperaturas ao vivo, modo operacional, valores COP/JAZ e ações rápidas\nAtualizamos a descrição do Cycle Optimization em `jsonConfig.json` para refletir o offset dinâmico baseado em histerese em vez do antigo texto `35 °C`",
-        "nl": "Configureerbare buffer voor het afsnijden van zonsondergangen (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) toegevoegd aan het beheer van PV-overschotten om te voorkomen dat er kort voor zonsondergang nieuwe PV-verhogingen worden gestart met behulp van `system.config` coördinaten\nStatuskaart van `@iobroker /web-components` toegevoegd (`<luxtronik-status-card>`) voor Aura, VIS-2 en WebUI met actuele temperaturen, bedrijfsmodus, PV-booststatus, COP/JAZ-waarden en snelle acties\nDe beschrijving van Cycle Optimization in `JSONConfig.json` is bijgewerkt om de dynamische offset op basis van hysterese weer te geven in plaats van de oude formulering van `35°C`",
-        "fr": "Ajout d'un tampon de coupure de soleil configurable (« pv_sunset_cutoff_active », « pv_sunset_buffer ») à la gestion des excédents PV afin d'éviter d'en démarrer de nouveaux peu avant le coucher du soleil local en utilisant les coordonnées « system.config »\nAjout de la carte d'état « @iobroker /web-components » (`<luxtronik-status-card>`) pour Aura, VIS-2 et WebUI affichant les températures en temps réel, le mode de fonctionnement, l'état PV Boost, les valeurs COP/JAZ et les actions rapides\nDescription de l'optimisation des cycles mise à jour dans « JSONConfig.json » pour refléter le décalage dynamique basé sur l'hystérésis au lieu de l'ancien « 35 °C »",
-        "it": "Aggiunto un buffer configurabile (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) alla gestione del surplus fotovoltaico per evitare nuovi aumenti PV poco prima del tramonto locale usando le coordinate `system.config`\nAggiunta la scheda di stato `@iobroker /web-components<luxtronik-status-card>` per Aura, VIS-2 e WebUI con temperature in tempo reale, modalità operativa, PV boost, valori COP/JAZ e azioni rapide\nDescrizione aggiornata di Cycle Optimization in `JSONConfig.json` per riflettere l'offset basato sull'isteresi dinamica anziché `35 °C`",
-        "es": "Se ha añadido un búfer de límite de puesta de sol configurable (`pv_sunset_cutoff_active», `pv_sunset_buffer`) a la gestión del excedente fotovoltaico para evitar iniciar nuevas ampliaciones fotovoltaicas poco antes de la puesta de sol local mediante coordenadas `system.config`\nSe ha añadido la tarjeta de estado `@iobroker /web-components` (<luxtronik-status-card>`) para Aura, VIS-2 y WebUI que muestra las temperaturas en vivo, el modo de operación, el estado de PV Boost, los valores de COP/JAZ y acciones rápidas\nSe actualizó la descripción de Cycle Optimization en `JSONConfig.json` para reflejar el desfase dinámico basado en la histéresis en lugar del antiguo texto de 35°C",
-        "pl": "Dodano konfigurowalny bufor odcięcia zachodu słońca (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) do zarządzania nadwyżkami fotowoltaicznymi, aby zapobiec uruchamianiu nowych impulsów fotowoltaicznych na krótko przed lokalnym zachodem słońca przy użyciu współrzędnych `system.config`\nDodano kartę statusu „@iobroker /web-components” (<luxtronik-status-card>`) dla Aura, VIS-2 i WebUI wyświetlającą temperaturę na żywo, tryb pracy, status wzmocnienia fotowoltaicznego, wartości COP/JAZ i szybkie działania\nZaktualizowano opis optymalizacji cyklu w `JSONConfig.json` w celu odzwierciedlenia dynamicznego przesunięcia opartego na histerezie zamiast starszego sformułowania `35 °C'",
-        "uk": "Додано настроюваний буфер відмикання заходу сонця (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) до керування надлишками PV, щоб запобігти запуску нових PV посилень незадовго до локального заходу сонця за допомогою координат `system.config`\nДодана картка стану `@iobroker /web-components` (`<luxtronik-status-card>`) для Aura, VIS-2 та WebUI, що відображає живі температури, режим роботи, стан підвищення PV, значення COP/JAZ та швидкі дії\nОновлений опис оптимізації циклу в `JsonConfig.json`, щоб відобразити зміщення на основі динамічного гістерезису замість застарілого формулювання `35 °C`",
-        "zh-cn": "在光伏剩余管理中添加了可配置的日落截止缓冲区（`pv_sunset_cutoff_active`，`pv_sunset_buffer`），以防止在本地日落前不久使用 “system.config” 坐标启动新的光伏强化\n为 <luxtronik-status-card>Aura、VIS-2 和 WebUI 添加了 “@iobroker /web-components” 状态卡 (`)，显示实时温度、运行模式、光伏增压状态、COP/JAZ 值和快速操作\n更新了 `jsonConfig.json` 中的循环优化描述，以反映基于动态迟滞的偏移量，而不是传统的 “35 °C” 措辞"
-      }
-    },
-    "titleLang": {
-      "en": "Luxtronik2 Controller",
-      "de": "Luxtronik2-Controller",
-      "ru": "Контроллер Luxtronik2",
-      "pt": "Controlador Luxtronik2",
-      "nl": "Luxtronik2-controller",
-      "fr": "Contrôleur Luxtronik2",
-      "it": "Controllore Luxtronik2",
-      "es": "Controlador Luxtronik2",
-      "pl": "Kontroler Luxtronik2",
-      "uk": "Контролер Luxtronik2",
-      "zh-cn": "Luxtronik2控制器"
-    },
-    "desc": {
-      "en": "Access and control of heat pumps with a Luxtronik 2.x controller",
-      "de": "Zugriff und Steuerung von Wärmepumpen mit einer Luxtronik 2.x Steuereinheit",
-      "ru": "Доступ и управление тепловыми насосами с контроллером Luxtronik 2.x",
-      "pt": "Acesso e controle de bombas de calor com um controlador Luxtronik 2.x",
-      "nl": "Toegang en controle van warmtepompen met een Luxtronik 2.x controller",
-      "fr": "Accès et contrôle des pompes à chaleur avec un contrôleur Luxtronik 2.x",
-      "it": "Accesso e controllo di pompe di calore con un controller Luxtronik 2.x",
-      "es": "Acceso y control de bombas de calor con un controlador Luxtronik 2.x",
-      "pl": "Dostęp i sterowanie pompami ciepła za pomocą sterownika Luxtronik 2.x",
-      "uk": "Доступ та управління тепловими насосами з контролером Luxtronik 2.x",
-      "zh-cn": "通过Luxtronik 2.x控制器访问和控制热泵"
-    },
-    "authors": [
-      "TbsJah <github.tbsjah@googlemail.com>"
-    ],
-    "keywords": [
-      "Luxtronik2",
-      "LWD50",
-      "Luft Wärme Pumpe",
-      "Heizung",
-      "LWP",
-      "Alpha InnoTec AIT",
-      "Buderus",
-      "Novelan"
-    ],
-    "licenseInformation": {
-      "type": "free",
-      "license": "MIT"
-    },
-    "platform": "Javascript/Node.js",
-    "icon": "luxtronik2-controller.png",
-    "enabled": true,
-    "extIcon": "https://raw.githubusercontent.com/TbsJah/ioBroker.luxtronik2-controller/main/admin/luxtronik2-controller.png",
-    "readme": "https://github.com/TbsJah/ioBroker.luxtronik2-controller/blob/main/README.md",
-    "loglevel": "info",
-    "tier": 3,
-    "mode": "daemon",
-    "type": "climate-control",
-    "compact": true,
-    "messagebox": true,
-    "connectionType": "local",
-    "dataSource": "poll",
-    "adminUI": {
-      "config": "json"
-    },
-    "webComponents": [
-      "webcomponents/luxtronik-status-card.json",
-      "webcomponents/luxtronik-hydraulics-flow.json",
-      "webcomponents/luxtronik-dhw-tank.json",
-      "webcomponents/luxtronik-heatcurve-tuner.json",
-      "webcomponents/luxtronik-cop-cockpit.json",
-      "webcomponents/luxtronik-health-monitor.json",
-      "webcomponents/luxtronik-schedule-radar.json",
-      "webcomponents/luxtronik-diagnostics-feed.json"
-    ],
-    "dependencies": [
-      {
-        "js-controller": ">=7.0.7"
-      }
-    ],
-    "globalDependencies": [
-      {
-        "admin": ">=7.8.23"
-      }
-    ]
-  },
-  "native": {
-    "host": "192.168.178.81",
-    "port": 8889,
-    "interval": 30,
-    "fusspunkt": 21.7,
-    "endpunkt": 23,
-    "zip_aktiv_ww": 600,
-    "zip_aktiv": 120,
-    "sync_warmwater_target_temperature": 54,
-    "sync_hotwater_temperature_hysteresis": 10,
-    "sync_heating_system_circ_pump_voltage_minimal_heating": 3,
-    "sync_heating_system_circ_pump_voltage_nominal_heating": 7,
-    "sync_heating_system_circ_pump_voltage_minimal_water": 3,
-    "sync_heating_system_circ_pump_voltage_nominal_water": 10,
-    "sync_return_temperature_hysteresis": 1.5,
-    "zip_last_run_min": 600,
-    "regelung_aktiv": false,
-    "Heating_after_warmwater": true,
-    "telegram_enabled": false,
-    "notification_bell": false,
-    "telegram_receiver": "",
-    "telegram_instance": "",
-    "motionSensors": [],
-    "motion_sensors_aktiv": false,
-    "cop_calculation_active": false,
-    "cop_source_power": "internal",
-    "cop_oid_power_total": "",
-    "cop_source_thermal": "internal",
-    "cop_oid_thermal_total": "",
-    "operation_mode": "readonly",
-    "pv_sunset_cutoff_active": false,
-    "pv_sunset_buffer": 60,
-    "pv_wp_power_active": false,
-    "pv_wp_power_dp": "",
-    "pv_wp_power_unit": "W"
-  },
-  "notifications": [
-    {
-      "scope": "luxtronik2-controller",
-      "name": {
-        "en": "Luxtronik2-Controller",
-        "de": "Luxtronik2-Controller",
-        "ru": "Контроллер Luxtronik2",
-        "pt": "Controlador Luxtronik2",
-        "nl": "Luxtronik2-controller",
-        "fr": "Contrôleur Luxtronik2",
-        "it": "Controllore Luxtronik2",
-        "es": "Controlador Luxtronik2",
-        "pl": "Kontroler Luxtronik2",
-        "uk": "Контролер Luxtronik2",
-        "zh-cn": "Luxtronik2控制器"
-      },
-      "description": {
-        "en": "Notifications from the Luxtronik2-Controller adapter",
-        "de": "Benachrichtigungen vom Luxtronik2-Controller Adapter",
-        "ru": "Уведомления от адаптера Luxtronik2-Controller",
-        "pt": "Notificações do adaptador Luxtronik2-Controller",
-        "nl": "Meldingen van de Luxtronik2-Controller adapter",
-        "fr": "Notifications de l'adaptateur Luxtronik2-Controller",
-        "it": "Notifiche dall'adattatore Luxtronik2-Controller",
-        "es": "Notificaciones del adaptador Luxtronik2-Controller",
-        "pl": "Powiadomienia z adaptera Luxtronik2-Controller",
-        "uk": "Сповіщення від адаптера Luxtronik2-Controller",
-        "zh-cn": "来自 Luxtronik2-Controller 适配器的通知"
-      },
-      "categories": [
-        {
-          "category": "lwpError",
-          "name": {
-            "en": "Heat Pump Errors",
-            "de": "Wärmepumpen-Fehler",
-            "ru": "Ошибки теплового насоса",
-            "pt": "Erros da bomba de calor",
-            "nl": "Fouten warmtepomp",
-            "fr": "Erreurs de la pompe à chaleur",
-            "it": "Errori della pompa di calore",
-            "es": "Errores de la bomba de calor",
-            "pl": "Błędy pompy ciepła",
-            "uk": "Помилки теплового насоса",
-            "zh-cn": "热泵错误"
-          },
-          "severity": "alert",
-          "description": {
-            "en": "Error messages from the heating system",
-            "de": "Fehlermeldungen aus der Heizungsanlage",
-            "ru": "Сообщения об ошибках от системы отопления",
-            "pt": "Mensagens de erro do sistema de aquecimento",
-            "nl": "Foutmeldingen van het verwarmingssysteem",
-            "fr": "Messages d'erreur du système de chauffage",
-            "it": "Messaggi di errore dal sistema di riscaldamento",
-            "es": "Mensajes de error del sistema de calefacción",
-            "pl": "Komunikaty o błędach z systemu grzewczego",
-            "uk": "Повідомлення про помилки від системи опалення",
-            "zh-cn": "来自供暖系统的错误消息"
-          },
-          "regex": [],
-          "limit": 10
-        },
-        {
-          "category": "lwpSystem",
-          "name": {
-            "en": "Heat Pump Updates & Info",
-            "de": "Wärmepumpen Updates & Info",
-            "ru": "Обновления и информация о тепловом насосе",
-            "pt": "Atualizações e informações da bomba de calor",
-            "nl": "Warmtepomp updates & info",
-            "fr": "Mises à jour et infos de la pompe à chaleur",
-            "it": "Aggiornamenti e informazioni sulla pompa di calore",
-            "es": "Actualizaciones e información de la bomba de calor",
-            "pl": "Aktualizacje i informacje o pompie ciepła",
-            "uk": "Оновлення та інформація про тепловий насос",
-            "zh-cn": "热泵更新和信息"
-          },
-          "severity": "info",
-          "description": {
-            "en": "System information and firmware updates",
-            "de": "Systeminformationen und Firmware-Updates",
-            "ru": "Системная информация и обновления прошивки",
-            "pt": "Informações do sistema e atualizações de firmware",
-            "nl": "Systeeminformatie en firmware-updates",
-            "fr": "Informations système et mises à jour du firmware",
-            "it": "Informazioni di sistema e aggiornamenti firmware",
-            "es": "Información del sistema y actualizaciones de firmware",
-            "pl": "Informacje o systemie i aktualizacje oprogramowania",
-            "uk": "Системна інформація та оновлення прошивки",
-            "zh-cn": "系统信息和固件更新"
-          },
-          "regex": [],
-          "limit": 10
-        }
-      ]
-    }
-  ],
-  "objects": [],
-  "instanceObjects": [
-    {
-      "_id": "info",
-      "type": "channel",
-      "common": {
-        "name": "Information"
-      },
-      "native": {}
-    },
-    {
-      "_id": "backups",
-      "type": "meta",
-      "common": {
-        "name": "Luxtronik DTA Backups",
-        "type": "meta.user"
-      },
-      "native": {}
-    },
-    {
-      "_id": "info.connection",
-      "type": "state",
-      "common": {
-        "role": "indicator.connected",
-        "name": "Device or service connected",
-        "type": "boolean",
-        "read": true,
-        "write": false,
-        "def": false
-      },
-      "native": {}
-    }
-  ]
+	"common": {
+		"name": "luxtronik2-controller",
+		"version": "1.3.4",
+		"news": {
+			"1.3.4": {
+				"en": "* Fixed monotonic counter guard in `updateData()` (`src/main.ts`) to apply only to read-only `kWh` energy counters so live power values (`current_power_consumption`) and power limit settings (`power_limit_value`, `thermal_power_limit_*`) properly follow decreasing values",
+				"de": "* Der monotone Zählerschutz in `updateData () `(`src/main.ts`) wurde behoben, sodass er nur für lesbare `kWh`-Energiezähler gilt, sodass Live-Stromwerte (`current_power_consumption`) und Leistungsgrenzwerte (`power_limit_value`, `thermal_power_limit_*`) korrekt abnehmenden Werten folgen",
+				"ru": "* Исправлена монотонная защита счетчиков в `updateData () `(`src/main.ts`), которая применялась только к счетчикам энергии «кВт·ч», доступным только для чтения, поэтому значения мощности в реальном времени (`current_power_consumption`) и настройки ограничения мощности (`power_limit_value`, `thermal_power_limit_*`) правильно соответствуют убывающим значениям",
+				"pt": "* O contra-protetor monotônico fixo em `updateData () `(`src/main.ts`) é aplicado somente a contadores de energia de `kWh somente de leitura, de modo que os valores atuais de energia (`current_power_consumption`) e os limites de energia (`power_limit_value`, `thermal_power_limit_*`) sigam corretamente os valores decrescentes",
+				"nl": "* Monotone tegenbescherming opgelost in `UpdateData () `(`src/main.ts`) die alleen van toepassing is op energietellers van `kWh` die alleen kan worden gelezen, zodat actuele energiewaarden (`current_power_consumption`) en instellingen voor de vermogenslimiet (`power_limit_value`, `thermal_power_limit_**`) de dalende waarden op de juiste manier volgen",
+				"fr": "* Correction d'un compteur monotone dans `updateData () `(`src/main.ts`) qui ne s'appliquait qu'aux compteurs d'énergie en lecture seule, afin que les valeurs de puissance en direct (`current_power_consumption`) et les limites de puissance (`power_limit_value`, `thermal_power_limit_*`) suivent correctement les valeurs décroissantes",
+				"it": "* Fisso il contatore monotono in `updateData () `(`src/main.ts`) da applicare solo ai contatori di energia `kWh` di sola lettura, in modo che i valori di potenza in tempo reale (`current_power_consuption`) e i limiti di potenza (`power_limit_value`, `thermal_power_limit_*`) seguano correttamente valori decrescenti",
+				"es": "* Se ha corregido un contravalor monótono en `UpdateData () `(`src/main.ts`) para que solo se aplique a los contadores de energía de «kWh» de solo lectura, de modo que los valores de potencia (`power_limit_value`, `thermal_power_limit_*`) sigan correctamente los valores decrecientes",
+				"pl": "* Naprawiono monotonną osłonę licznika w `UpdateData () `(`src/main.ts`), która miała zastosowanie tylko do odczytu liczników energii `kWh', aby wartości mocy na żywo (`current_power_consumption`) i ustawienia limitu mocy (`power_limit_value`, `thermal_power_limit_*`) prawidłowo podążały za wartościami malejącymi",
+				"uk": "* Виправлено монотонний захисний лічильник у `UpdateData () `(`src/main.ts`), який застосовується лише до лічильників енергії `kWh` лише для читання, тому значення живої потужності (`current_power_consumption`) та налаштування обмеження потужності (`power_limit_value`, `thermal_power_limit_*`) належним чином відповідають зменшуючим значенням",
+				"zh-cn": "* 修复了 `updateData () `（`src/main.ts`）中的单调反击防御仅适用于只读的 kWh 能量计数器，因此实时功率值（`current_power_consumption`）和功率限制设置（`power_limit_value`、`thermal_power_limit_*`）正确地遵循递减值"
+			},
+			"1.3.3": {
+				"en": "Redesigned `<luxtronik-hydraulics-flow>` with a wider layout, non-overlapping supply/return (`VL`/`RL`) pill badges, an integrated hot water tank cylinder (showing target/recharge thresholds and reserve percentage), and an optional control bar for ZIP circulation and one-shot hot water heating\nRedesigned `<luxtronik-cop-cockpit>` with top hero KPI cards (lifetime JAZ, total thermal and electrical energy), compact row cards with icons, and a dedicated realistic color scale for hot water COP values\nAdded missing i18n translation keys for PV heat pump power compensation, sunset cutoff settings, and cycle-optimization descriptions",
+				"de": "Überarbeitetes <luxtronik-hydraulics-flow>``mit breiterer Anordnung, nicht überlappenden Füll-/Rücklaufschildern (`VL`/`RL`), integriertem Warmwasserspeicher (mit Soll-/Füllschwellen und Reserveprozentsatz) und optionaler Steuerleiste für ZIP-Zirkulation und Warmwasserheizung\nÜberarbeitetes <luxtronik-cop-cockpit>``mit Top-KPI-Karten (Lifetime JAZ, Total Thermal and Electric Energy), kompakten Reihenkarten mit Symbolen und eigener realistischer Farbskala für Heißwasser-COP-Werte\nFehlende i18n-Übersetzungsschlüssel für PV-Wärmepumpenleistung, Sonnenuntergangsabschaltung und Zyklusoptimierung hinzugefügt",
+				"ru": "Модернизированный дизайн «<luxtronik-hydraulics-flow>`с более широкой компоновкой, непересекающимися значками на таблетках подачи/возврата («VL»/«RL»), встроенным баллоном для горячей воды (с указанием целевого значения, порога заряда и процента запаса) и опциональной панели управления для циркуляции ZIP и однократного нагрева горячей воды\nОбновленный дизайн <luxtronik-cop-cockpit>``с использованием карточек ключевых показателей эффективности (JAZ со сроком службы, суммарной тепловой и электрической энергии), компактных рядов со значками и специальной реалистичной цветовой шкалой для значений COP в горячей воде\nДобавлены недостающие клавиши перевода i18n для компенсации мощности фотоэлектрических тепловых насосов, настроек отключения заката и описаний оптимизации цикла",
+				"pt": "`<luxtronik-hydraulics-flow>` redesenhado com um layout mais amplo, crachás de fornecimento/retorno (`VL`/`RL`), um cilindro de tanque de água quente integrado (mostrando limites de alvo/recarga e porcentagem de reserva) e uma barra de controle opcional para circulação ZIP e aquecimento único de água\n`<luxtronik-cop-cockpit>` redesenhado com os melhores KPI (JAZ vitalício, energia térmica e elétrica total), linhas compactas com ícones e uma escala de cores realista para valores de COP\nForam adicionadas as chaves de tradução i18n ausentes para compensação de potência da bomba de calor, fim do sol e otimização do ciclo",
+				"nl": "Opnieuw ontworpen `<luxtronik-hydraulics-flow>` met een bredere indeling, niet-overlappende pilbadges voor aanvoer en retour (`VL`/`RL`), een geïntegreerde warmwatertankcilinder (waarop de streef-/oplaaddrempels en het reservepercentage worden weergegeven), en een optionele bedieningsbalk voor ZIP-circulatie en verwarming van warm water in één keer\nOpnieuw ontworpen `<luxtronik-cop-cockpit>` met de belangrijkste KPI-kaarten (JAZ voor de levensduur, totale thermische en elektrische energie), compacte rijkaarten met pictogrammen en een speciale realistische kleurenschaal voor COP-waarden voor warm water\nOntbrekende i18n-vertaalsleutels toegevoegd voor de stroomcompensatie van de PV-warmtepomp, instellingen voor de afschakeling bij zonsondergang en beschrijvingen van de cyclusoptimalisatie",
+				"fr": "Repensé « <luxtronik-hydraulics-flow>`avec une disposition plus large, des badges d'alimentation et de retour (`VL`/`RL`) qui ne se chevauchent pas, un ballon d'eau chaude intégré (indiquant les seuils objectifs/de recharge et le pourcentage de réserve) et une barre de commande optionnelle pour la circulation ZIP et le chauffage de l'eau chaude en un seul coup\nRepensé `<luxtronik-cop-cockpit>` avec des cartes KPI (JAZ à vie, énergie thermique et électrique totale), des cartes compactes avec des icônes et une gamme de couleurs réaliste dédiée pour les COP de l'eau chaude\nAjout des clés de traduction i18n manquantes pour la compensation de la puissance des pompes à chaleur PV, les réglages de coupure et l'optimisation des cycles",
+				"it": "<luxtronik-hydraulics-flow>``ridisegnato con un layout più ampio, badge per pillole non sovrapposti (`VL`/`RL`), un serbatoio di acqua calda integrato (che mostra soglie obiettivo/ricarica e percentuale di riserva) e una barra di controllo opzionale per la circolazione ZIP e il riscaldamento istantaneo\nRidisegnato `<luxtronik-cop-cockpit>` con schede KPI top hero (JAZ, energia termica ed elettrica totale), schede compatte con icone e una scala cromatica realistica dedicata per i COP in acqua calda\nAggiunte le chiavi di traduzione i18n mancanti per la compensazione della pompa di calore FV, i limiti al tramonto e i cicli",
+				"es": "Rediseñado <luxtronik-hydraulics-flow>con un diseño más amplio, insignias de suministro/devolución (`VL`/`RL`) que no se superponen, un depósito de agua caliente integrado (que muestra los umbrales de objetivo/recarga y el porcentaje de reserva) y una barra de control opcional para la circulación ZIP y el calentamiento de agua caliente de una sola vez\nRediseñado <luxtronik-cop-cockpit>con cartas de KPI de los mejores héroes (JAZ de por vida, energía térmica y eléctrica total), tarjetas de fila compactas con iconos y una escala de colores realista dedicada a los valores de COP\nSe han añadido las claves de traducción del i18n que faltan para las descripciones de compensación de potencia, puesta de sol y optimización del ciclo",
+				"pl": "Przeprojektowany „<luxtronik-hydraulics-flow>`z szerszym układem, nie nakładającymi się plakietkami na pigułki zasilania/zwrotu („VL`/`RL”), zintegrowanym cylindrem zbiornika ciepłej wody (pokazującym progi docelowe/ładowania i procent rezerwy) oraz opcjonalny pasek sterujący do cyrkulacji ZIP i jednorazowego podgrzewania ciepłej wody\nPrzeprojektowany `<luxtronik-cop-cockpit>` z najlepszymi kartami KPI bohaterów (dożywotni JAZ, całkowita energia cieplna i elektryczna), kompaktowe karty rzędowe z ikonami i dedykowaną realistyczną skalę kolorów dla wartości COP w ciepłej wodzie\nDodano brakujące klucze tłumaczenia i18n do kompensacji mocy pompy ciepła PV, ustawień odcięcia zachodu słońca i opisów optymalizacji cyklu",
+				"uk": "Перероблений `<luxtronik-hydraulics-flow>` з більш широким макетом, бейджами для постачання/повернення (`VL`/`RL`), вбудованим циліндром резервуара для гарячої води (показує пороги цілі/поповнення та відсоток резерву) та додатковою панеллю керування для циркуляції ZIP та одноразового нагріву гарячої води\nПерероблений `<luxtronik-cop-cockpit>` з картками KPI найкращих героїв (термін служби JAZ, загальна теплова та електрична енергія), компактні картки рядків із значками та спеціальною реалістичною кольоровою шкалою для значень COP гарячої води\nДодано відсутні ключі перекладу i18n для компенсації потужності PV теплового насоса, налаштувань відключення заходу сонця та описів оптимізації циклу",
+				"zh-cn": "重新设计了 “<luxtronik-hydraulics-flow>”，具有更宽的布局、不重叠的供应/返回（“VL”/“RL”）药丸徽章、集成的热水箱气缸（显示目标/补给阈值和储备百分比）以及用于 ZIP 循环和一次性热水加热的可选控制栏\n重新设计了 <luxtronik-cop-cockpit>``使用顶级英雄 KPI 卡（终身 JAZ、总热能和电能）、带图标的紧凑型行卡以及用于显示热水 COP 值的专用逼真色标\n为光伏热泵功率补偿、日落截止设置和循环优化描述添加了缺失的 i18n 翻译键"
+			},
+			"1.3.2": {
+				"en": "Resolved ioBroker repository checker and i18n translation warnings (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
+				"de": "Behoben: ioBroker Repository-Checker und I18n Übersetzungswarnungen (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
+				"ru": "Устранены предупреждения о проверке репозитория IOBroker и переводе i18n (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
+				"pt": "Verificador de repositório IOBroker e avisos de tradução i18n resolvidos (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
+				"nl": "IOBroker repository checker en i18n-vertaalwaarschuwingen opgelost (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
+				"fr": "Correction du vérificateur de dépôt IOBroker et des alertes de traduction pour i18n (W5604, W5606, W5611, W5612, E1144)",
+				"it": "Avvisi risolti con IOBroker Repository Checker e traduzione i18n (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
+				"es": "Se han resuelto los avisos de traducción del i18n y del comprobador de repositorios de IOBroker (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
+				"pl": "Rozwiązany moduł sprawdzania repozytorium ioBroker i ostrzeżenia dotyczące tłumaczenia i18n (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
+				"uk": "Вирішено перевірку сховища IObroker та попередження перекладу i18n (`W5604`, `W5606`, `W5611`, `W5612`, `E1144`)",
+				"zh-cn": "解决了 ioBroker 存储库检查器和 i18n 翻译警告（`W5604`、`W5606`、`W5611`、`W5611`、`W5612`、`E1144`）"
+			},
+			"1.3.1": {
+				"en": "Fixed missing error and outage descriptions in `<luxtronik-diagnostics-feed>` by expanding the JSON parser with a generic text-field fallback\nMarked `hours_compressor1` and `starts_compressor1` as `required: true` in `src/mapping/info.ts` so compressor start counts and average cycle duration (`Ø MIN / TAKT`) in `<luxtronik-health-monitor>` are always populated regardless of visibility flags\nAdded a target temperature stepper (`−` / input / `+`) to `<luxtronik-dhw-tank>` allowing direct adjustment of `temperature_hot_water_target` alongside the one-shot heating trigger\nSwitched PV surplus calculation in `src/pvManager.ts` to a signed net-balance (`grid + battery + heat pump power`) and added optional heat pump power consumption compensation (`pv_wp_power_active`, `pv_wp_power_dp`, `pv_wp_power_unit`) so an already running compressor cycle no longer cancels out available PV surplus",
+				"de": "Fehlende Fehler und Ausfälle in `<luxtronik-diagnostics-feed>` wurden behoben, indem der JSON-Parser um ein Textfeld erweitert wurde\n<luxtronik-health-monitor>`hours_compressor1` und `starts_compressor1` als `required: true` in `src/mapping/info.ts` markiert, sodass Kompressorstarts und durchschnittliche Zyklusdauer (`Ø MIN/TAKT`) in `` unabhängig von Sichtbarkeitsmarkierungen immer gefüllt sind\nEin Temperaturregler (`−`/input/`+`) wurde zu `` hinzugefügt, der die <luxtronik-dhw-tank>direkte Einstellung von `Temperature_Hot_Water_Target` neben dem One-Shot-Trigger ermöglicht\nDie Berechnung des PV-Überschusses in `SRC/PVManager.ts` wurde auf eine unterschriebene Nettobilanz umgestellt (`Netz, Batterie und Wärmepumpe) und optionale Kompensation für den Stromverbrauch hinzugefügt (`pv_wp_power_active`, `pv_wp_power_unit`), sodass ein laufender Kompressorzyklus keine PV-Überschüsse mehr ausgleicht",
+				"ru": "Исправлено отсутствие описаний ошибок и сбоев в <luxtronik-diagnostics-feed>``путем расширения синтаксического анализатора JSON универсальным запасным вариантом для текстовых полей\n<luxtronik-health-monitor>Знаки «hours_compressor1\" и `starts_compressor1` помечены как «обязательно: true` в `src/mapping/info.ts`, поэтому количество запусков компрессора и средняя продолжительность цикла (`Ø MIN/TAKT`) в `всегда указываются независимо от флагов видимости\nДобавлен степпер целевой температуры (`−`/input/`+`) в ``, <luxtronik-dhw-tank>позволяющий напрямую регулировать значение `temperature_hot_water_target` вместе с триггером нагрева одним выстрелом\nПеревел расчет профицита фотоэлектрических систем в `src/PVManager.ts` на подписанный чистый баланс («сеть+батарея+мощность теплового насоса») и добавил дополнительную компенсацию энергопотребления тепловым насосом (`pv_wp_power_active`, `pv_wp_power_dp`, `pv_wp_power_unit`), чтобы уже запущенный цикл компрессора больше не аннулировал имеющийся избыток фотоэлектрической энергии",
+				"pt": "Corrigiu a falta de descrições de erros e falhas em `<luxtronik-diagnostics-feed>` ao expandir o parser JSON com um campo de texto genérico\n<luxtronik-health-monitor>Marcados como `hours_compressor1` e `starts_compressor1` como `required: true` em `src/mapping/info.ts`, a contagem inicial do compressor e a duração média do ciclo (`Ø MIN/TAKT`) em `` são sempre preenchidos\nAdicionou um regulador de temperatura alvo (`−`/input/`+`) a `` <luxtronik-dhw-tank>permitindo o ajuste direto de `temperatura_hot_water_target` junto com o gatilho de aquecimento único\nMudou o cálculo do excedente fotovoltaico em `src/PVManager.ts` para um saldo líquido assinado (`grid + bateria+power_power`) e adicionou a compensação opcional do consumo de energia da bomba de calor (`pv_wp_power_active`, `pv_wp_power_unit`) para que um ciclo de compressor já em execução não cancele mais o excedente fotovoltaico disponível",
+				"nl": "Beschrijvingen van ontbrekende fouten en storingen opgelost in `<luxtronik-diagnostics-feed>` door de JSON-parser uit te breiden met een algemene fallback voor tekstvelden\n<luxtronik-health-monitor>`hours_compressor1` en `starts_compressor1` gemarkeerd als `vereist: true` in `src/mapping/info.ts`, zodat het aantal starts van de compressor en de gemiddelde cyclusduur (`Ø MIN/TAKT`) in `` altijd worden ingevuld, ongeacht de zichtbaarheidsvlaggen\nEen doeltemperatuurregelaar (`−`/input/`+`) toegevoegd aan ``, <luxtronik-dhw-tank>waarmee de `temperature_hot_water_target` direct kan worden aangepast naast de verwarmingstrigger met één druk op de knop\nDe berekening van het PV-overschot in `src/PVManager.ts` is overgeschakeld naar een ondertekende nettobalans (`net + batterij + vermogen van de warmtepomp`) en optionele compensatie voor het energieverbruik van de warmtepomp toegevoegd (`pv_wp_power_active`, `pv_wp_power_unit`), zodat een reeds draaiende compressorcyclus het beschikbare PV-overschot niet langer tenietdoet",
+				"fr": "Correction d'erreurs et de pannes manquantes dans `<luxtronik-diagnostics-feed>` en ajoutant un champ de texte générique à l'analyseur JSON\n<luxtronik-health-monitor>Marqué « hours_compressor1 » et « starts_compressor1 » comme « required : true » dans src/mapping/info.ts. Ainsi, le nombre de démarrages du compresseur et la durée moyenne des cycles (Ø MIN/TAKT`) en `sont toujours renseignés, quels que soient les indicateurs de visibilité\nAjout d'un régulateur de température cible (`−`/input/`+`) à `` <luxtronik-dhw-tank>permettant de régler directement `temperature_hot_water_target` à côté du déclencheur de chauffage unique\nA remplacé le calcul de l'excédent photovoltaïque dans « src/PVManager.ts » par un bilan net signé (« réseau + batterie + pompe à chaleur ») et a ajouté une compensation optionnelle de la consommation électrique des pompes à chaleur (pv_wp_power_active, pv_wp_power_dp, pv_wp_power_unit) afin qu'un cycle de compression déjà en cours n'annule plus l'excédent photovoltaïque disponible",
+				"it": "Risolto errori e interruzioni mancanti in `<luxtronik-diagnostics-feed>` ampliando il parser JSON con un campo di testo generico\n<luxtronik-health-monitor>Contrassegnati `hours_compressor1` e `starts_compressor1` come `required: true` in `src/mapping/info.ts` in modo che i numeri di avvio del compressore e la durata media del ciclo (`Ø MIN/TAKT`) in `siano sempre compilati\nAggiunto uno stepper della temperatura target (−`/input/`+) a `` che <luxtronik-dhw-tank>consente la regolazione diretta di `temperature_hot_water_target` insieme al grilletto di riscaldamento\nHa cambiato il calcolo del surplus fotovoltaico in `src/PVManager.ts` con un saldo netto firmato (`rete + batteria + potenza pompa di calore`) e ha aggiunto la compensazione opzionale del consumo energetico della pompa di calore (`pv_wp_power_active`, `pv_wp_power_unit`) in modo che un ciclo di compressore già in funzione non annulli più il PV disponibile surplus",
+				"es": "Se corrigió la falta de descripciones de errores e interrupciones en <luxtronik-diagnostics-feed>`al ampliar el analizador JSON con un campo de texto genérico\n<luxtronik-health-monitor>Marcó `hours_compressor1» y `starts_compressor1» como «obligatorio: verdadero» en `src/mapping/info.ts` para que los recuentos de arranque y la duración media de los ciclos (Ø MIN/TAKT) en `` aparezcan siempre sin importar los indicadores de visibilidad\nSe ha añadido un escalón de temperatura objetivo (`−`/input/`+`) a `que <luxtronik-dhw-tank>permite ajustar directamente `temperature_hot_water_target` junto con el gatillo de calentamiento de un solo tiro\nCambió el cálculo del superávit fotovoltaico en `src/PVManager.ts` por un balance neto firmado (`red+ batería+potencia de bomba de calor`) y añadió una compensación opcional del consumo de energía de la bomba de calor (`pv_wp_power_active», `pv_wp_power_unit») para que un ciclo de compresor ya en marcha ya no anule el excedente fotovoltaico disponible",
+				"pl": "Naprawiono brakujące opisy błędów i awarii w <luxtronik-diagnostics-feed>`, rozszerzając parser JSON o ogólne pole tekstowe\n<luxtronik-health-monitor>Oznaczone „hours_compressor1” i „starts_compressor1” jako „wymagane: true” w „src/mapping/info.ts”, więc liczba rozruchów sprężarki i średni czas trwania cyklu („Ø MIN/TAKT”) w „są zawsze wypełniane niezależnie od flag widoczności\nDodano docelowy stopnik temperatury (`−`/input/`+`) do `umożliwiający <luxtronik-dhw-tank>bezpośrednią regulację `temperatura_gorąca_woda_target` obok wyzwalacza nagrzewania jednorazowego\nPrzełączono obliczanie nadwyżki fotowoltaicznej w „SRC/PVManager.ts” na podpisany bilans netto („grid + akumulator + moc pompy ciepła”) i dodano opcjonalną kompensację zużycia energii pompy ciepła („pv_wp_power_active”, „pv_wp_power_dp”, „pv_wp_power_unit”), dzięki czemu już działający cykl sprężarki nie eliminuje dostępnej nadwyżki fotowoltaicznej",
+				"uk": "Виправлено відсутні помилки та описи збоїв у `<luxtronik-diagnostics-feed>` шляхом розширення парсера JSON із загальним запасним текстовим полем\n<luxtronik-health-monitor>Позначені `hours_compressor1` і `starts_compressor1` як `required: true` у `src/mapping/info.ts`, тому кількість запуску компресора та середня тривалість циклу (`Ø MIN/ TAKT`) у `` завжди заповнюються незалежно від прапорців видимості\nДодано крок цільової температури (`−`/input/`+`) до ``, <luxtronik-dhw-tank>що дозволяє безпосередньо регулювати `temperature_hot_water_target` поряд із тригером нагріву на один постріл\nПереключив розрахунок надлишку PV у `src/pvmanager.ts` на підписаний нетто-баланс (`grid + акумулятор+потужність теплового насоса`) та додано додаткову компенсацію споживання енергії теплового насоса (`pv_wp_power_active`, `pv_wp_power_unit`), тому вже працюючий цикл компресора більше не скасовує наявний надлишок PV",
+				"zh-cn": "<luxtronik-diagnostics-feed>通过使用通用文本字段回退扩展 JSON 解析器，修复了 ``中缺少的错误和中断描述\n<luxtronik-health-monitor>在 src/mapping/info.ts 中将 “hours_compressor1” 和 “starts_compressor1” 标记为 “必填项：true”，因此无论可见性标志如何，始终填充 ``中的压缩机启动次数和平均循环持续时间（`Ø MIN/TAKT`）\n在 ``中添加了目标温度步进器（`−`/input/`+`），<luxtronik-dhw-tank>允许在单发加热触发器旁边直接调节 “温度_hot_water_target”\n将 `src/pvManager.ts` 中的光伏盈余计算改为已签名的净余额（“电网 + 电池 + 热泵功率”），并增加了可选的热泵功耗补偿（`pv_wp_power_active`、`pv_wp_power_dp`、`pv_wp_power_unit`），因此已经运行的压缩机周期不再抵消可用的光伏剩余"
+			},
+			"1.3.0": {
+				"en": "Fixed COP/JAZ datapoint paths (`Information.16_Efficiency.Total.*`) in `<luxtronik-status-card>` so daily COP and annual JAZ values populate correctly\nAdded shared Web Component base class (`luxtronik-base.js`) and two new `@iobroker/web-components` widgets for Aura, VIS-2, and WebUI:\n`<luxtronik-hydraulics-flow>`: animated hydraulics & energy flow diagram (heating, DHW, defrost reverse flow, ZWE1, dynamic inverter speed)\n`<luxtronik-dhw-tank>`: hot water tank level gauge with hysteresis recharge threshold, one-shot heating trigger, and animated ZIP countdown ring\n\nAdded five additional `@iobroker/web-components` widgets for Aura, VIS-2, and WebUI (completing the 8-widget suite):\n`<luxtronik-heatcurve-tuner>`: interactive live heating curve with hysteresis band, heating limit indicator, live operating point, and parallel offset slider with preview and apply controls\n`<luxtronik-cop-cockpit>`: COP/JAZ efficiency matrix (Total, Heating, Hot Water across Today, 7 Days, Month, Year) with live COP calculation and lifetime totals\n`<luxtronik-health-monitor>`: compressor cycle duration gauge (avg. min/cycle), context-aware active lock/delay/defrost timers, and EEPROM write cycle monitor\n`<luxtronik-schedule-radar>`: 24-hour schedule bars for heating reduction, hot water lock times, and circulation pump windows with a live time marker\n`<luxtronik-diagnostics-feed>`: switchable error log and outage history feed with firmware update banner, changelog preview, and optional Modbus error reset",
+				"de": "<luxtronik-status-card>COP/JAZ-Datenpunktpfade (`Information.16_Efficiency.Total.*`) in `` korrigiert, sodass tägliche COP- und JAZ-Werte korrekt gefüllt sind\nGemeinsame Webkomponenten-Basisklasse (`luxtronik-base.js`) und zwei neue `@iobroker /web-component`-Widgets für Aura, VIS-2 und WebUI hinzugefügt:\n`<luxtronik-hydraulics-flow>`: animiertes Hydraulik- und Energieflussdiagramm (Heizen, Warmwasser, Abtauung, ZWE1, dynamischer Umrichter)\n`<luxtronik-dhw-tank>`: Tankfüllstandsanzeige mit Hystereseschwelle, One-Shot-Heizauslöser und animiertem ZIP-Countdown-Ring\n\nFünf weitere `@iobroker /web-components` Widgets für Aura, VIS-2 und WebUI hinzugefügt (ergänzt die 8-Widget-Suite):\n`<luxtronik-heatcurve-tuner>`: interaktive Live-Heizkurve mit Hystereseband, Heizgrenzanzeige, Live-Betriebspunkt und parallelem Offset-Slider mit Vorschau und Anwenden\n`<luxtronik-cop-cockpit>`: COP/JAZ-Effizienzmatrix (Gesamt, Heizung, Warmwasser für heute, 7 Tage, Monat, Jahr) mit Live-COP-Berechnung und Gesamtwerten\n`<luxtronik-health-monitor>`: Kompressorzyklus-Dauer (avg. min/Zyklus), kontextabhängige Stop-/Abtautimer und EEPROM-Schreibzyklusmonitor\n`<luxtronik-schedule-radar>`: 24-Stunden-Zeitbalken für Heizungsreduzierung, Warmwassersperre und Umwälzpumpenfenster mit Live-Zeitanzeige\n`<luxtronik-diagnostics-feed>`: umschaltbares Fehler- und Ausfallprotokoll mit Firmware-Banner, Changelog-Vorschau und optionalem Modbus-Reset",
+				"ru": "<luxtronik-status-card>Исправлены пути к точкам данных COP/JAZ (`Information.16_Efficiency.Total.*`) в `, поэтому ежедневные значения COP и годовые значения JAZ заполняются правильно\nДобавлен общий базовый класс веб-компонентов (`luxtronik-base.js`) и два новых виджета «@iobroker /web-components» для Aura, VIS-2 и WebUI:\n`<luxtronik-hydraulics-flow>`: анимированная диаграмма гидравлики и потока энергии (отопление, ГВС, обратный поток размораживания, ZWE1, динамическая частота вращения инвертора)\n`<luxtronik-dhw-tank>`: уровнемер в резервуаре для горячей воды с порогом гистерезиса, триггером нагрева одним выстрелом и анимированным кольцом обратного отсчета ZIP\n\nДобавлено пять дополнительных виджетов «@iobroker /web-components» для Aura, VIS-2 и WebUI (дополнение к набору из 8 виджетов):\n`<luxtronik-heatcurve-tuner>`: интерактивная кривая нагрева в реальном времени с полосой гистерезиса, индикатором предела нагрева, рабочей точкой в реальном времени и ползунком параллельного смещения с элементами управления предварительным просмотром и применением\n`<luxtronik-cop-cockpit>`: Матрица эффективности COP/JAZ (общая эффективность, отопление, горячая вода за сегодня, 7 дней, месяц, год) с расчетом COP в реальном времени и итоговыми показателями срока службы\n`<luxtronik-health-monitor>`: индикатор продолжительности цикла компрессора (среднее значение мин/цикл), контекстно-зависимые таймеры активной блокировки/задержки/размораживания и монитор цикла записи EEPROM\n`<luxtronik-schedule-radar>`: 24-часовые шкалы снижения нагрева, время блокировки горячей воды и окна циркуляционных насосов с индикатором времени в реальном времени\n`<luxtronik-diagnostics-feed>`: переключаемый журнал ошибок и лента истории сбоев с баннером обновления прошивки, предварительным просмотром журнала изменений и опциональным сбросом ошибок Modbus",
+				"pt": "<luxtronik-status-card>Caminhos de dados COP/JAZ fixos (`Information.16_Efficiency.Total.*`) em `` para que os valores diários de COP e JAZ anuais\nAdicionamos a classe base compartilhada (`luxtronik-base.js`) e dois novos widgets `@iobroker /web-components` para Aura, VIS-2 e WebUI:\n`<luxtronik-hydraulics-flow>`: diagrama animado de hidráulica e energia (aquecimento, DHW, degelo reverso, ZWE1, inversor dinâmico)\n`<luxtronik-dhw-tank>`: medidor de nível de água quente com limiar de histerese, gatilho de aquecimento único e anel ZIP animado\n\nForam adicionados 5 widgets `@iobroker /web-components` para Aura, VIS-2 e WebUI (completando a suíte de 8 widgets):\n`<luxtronik-heatcurve-tuner>`: curva interativa de aquecimento ao vivo com banda de histerese, limite de aquecimento, ponto de operação e controle paralelo com controles\n`<luxtronik-cop-cockpit>`: matriz de eficiência COP/JAZ (total, aquecimento, água quente hoje, 7 dias, mês, ano) com cálculo de COP ao vivo e totais de vida\n`<luxtronik-health-monitor>`: medidor de duração do ciclo do compressor (média min/ciclo), temporizadores contextuais e monitor de ciclo de gravação EEPROM\n`<luxtronik-schedule-radar>`: barras de 24 horas para redução de aquecimento, travas de água quente e janelas com marcador de tempo real\n`<luxtronik-diagnostics-feed>`: log de erros e histórico de interrupções com banner de atualização de firmware, prévia e reset de erro Modbus opcional",
+				"nl": "<luxtronik-status-card>Vaste COP/JAZ-datapuntpaden (`Information.16_Efficiency.Total.*`) in `` zodat de dagelijkse COP- en jaarlijkse JAZ-waarden correct worden ingevuld\nGedeelde basisklasse voor webcomponenten (`luxtronik-base.js`) en twee nieuwe widgets `@iobroker /web-components` toegevoegd voor Aura, VIS-2 en WebUI:\n`<luxtronik-hydraulics-flow>`: geanimeerd stroomschema voor hydrauliek en energie (verwarming, warm water, omgekeerde ontdooiingsstroom, ZWE1, dynamisch toerental van de omvormer)\n`<luxtronik-dhw-tank>`: niveaumeter voor de warmwatertank met oplaaddrempel voor hysterese, verwarmingstrigger met één druk op de knop en geanimeerde aftelring met ritssluiting\n\nVijf extra widgets `@iobroker /web-components` toegevoegd voor Aura, VIS-2 en WebUI (waarmee de 8-widgetsuite is voltooid):\n`<luxtronik-heatcurve-tuner>`: interactieve live-verwarmingscurve met hystereseband, verwarmingsgrensindicator, actief bedieningspunt en parallelle offsetschuifregelaar met voorvertoning en bedieningselementen voor toepassen\n`<luxtronik-cop-cockpit>`: COP/JAZ-efficiëntiematrix (totaal, verwarming, warm water vandaag, 7 dagen, maand, jaar) met actuele COP-berekening en totale levensduur\n`<luxtronik-health-monitor>`: meter voor de duur van de compressorcyclus (gemiddeld min/cyclus), contextbewuste timers voor actieve vergrendeling/vertraging/ontdooiing en EEPROM-schrijfcyclusmonitor\n`<luxtronik-schedule-radar>`: tijdsbalken die 24 uur per dag geopend zijn om de verwarming te verlagen, sluitingstijden voor warm water en ramen van de circulatiepomp met een actuele tijdmarkering\n`<luxtronik-diagnostics-feed>`: omschakelbaar foutenlogboek en feed met uitvalgeschiedenis, met banner voor firmware-updates, preview van het wijzigingslogboek en optionele Modbus-foutreset",
+				"fr": "<luxtronik-status-card>Chemins de points de données COP/JAZ fixes (`Information.16_Efficiency.Total.*`) dans ``, donc les valeurs COP et JAZ annuelles sont correctement renseignées\nAjout de la classe de base partagée (luxtronik-base.js) et de deux nouveaux widgets @iobroker /web-components pour Aura, VIS-2 et WebUI :\n`<luxtronik-hydraulics-flow>` : schéma hydraulique et énergétique animé (chauffage, ECS, dégivrage inversé, ZWE1, variateur dynamique)\n`<luxtronik-dhw-tank>` : jauge de niveau du ballon d'eau chaude avec seuil de recharge par hystérésis, déclenchement du chauffage en un coup et compte à rebours animé\n\nAjout de cinq widgets « @iobroker /web-components » supplémentaires pour Aura, VIS-2 et WebUI (complétant la suite de 8 widgets) :\n`<luxtronik-heatcurve-tuner>` : courbe de chauffage interactive en direct avec bande d'hystérésis, indicateur de limite de chauffe, point de fonctionnement en temps réel et curseur de décalage parallèle avec prévisualisation et application\n`<luxtronik-cop-cockpit>` : Matrice d'efficacité COP/JAZ (total, chauffage, eau chaude aujourd'hui, 7 jours, mois, année) avec calcul du COP en direct et totaux à vie\n`<luxtronik-health-monitor>` : indicateur de durée du cycle du compresseur (min/cycle en moyenne), minuterie contextuelle active et moniteur de cycles d'écriture EEPROM\n`<luxtronik-schedule-radar>` : Barres horaires 24 heures sur 24 pour la réduction du chauffage, les temps de blocage de l'eau chaude et les vitres des circulateurs\n`<luxtronik-diagnostics-feed>` : journal des erreurs commutable et historique des pannes avec bannière de mise à jour du firmware, aperçu du changelog et réinitialisation des erreurs Modbus en option",
+				"it": "<luxtronik-status-card>Percorsi dati COP/JAZ fissi (`Information.16_Efficiency.Total.*`) in `` per i valori COP giornalieri e JAZ annuali\nAggiunta la classe base condivisa Web Component (`luxtronik-base.js`) e due nuovi widget @iobroker /web-components per Aura, VIS-2 e WebUI:\n`<luxtronik-hydraulics-flow>`: diagramma animato di idraulica ed energia (riscaldamento, ACS, defrost reverse flow, ZWE1, inverter dinamico)\n`<luxtronik-dhw-tank>`: indicatore del livello del serbatoio con soglia di ricarica per isteresi, riscaldamento istantaneo e conto alla rovescia animato\n\nAggiunti altri cinque widget `@iobroker /web-components` per Aura, VIS-2 e WebUI (completando la suite da 8 widget):\n`<luxtronik-heatcurve-tuner>`: curva di riscaldamento interattiva in tempo reale con banda di isteresi, limite di calore, punto operativo live e cursore parallelo con anteprima e comandi\n`<luxtronik-cop-cockpit>`: matrice di efficienza COP/JAZ (totale, riscaldamento, acqua calda oggi, 7 giorni, mese, anno) con calcolo del COP in tempo reale e durata\n`<luxtronik-health-monitor>`: indicatore della durata del ciclo del compressore (min media/ciclo), timer contestuali attivi e monitor del ciclo di scrittura EEPROM\n`<luxtronik-schedule-radar>`: barre orarie 24 ore su 24 per la riduzione del riscaldamento, acqua calda e finestre per pompe di circolazione\n`<luxtronik-diagnostics-feed>`: registro errori e interruzioni commutabile con banner di aggiornamento del firmware, anteprima e reset Modbus opzionale",
+				"es": "<luxtronik-status-card>Rutas de puntos de datos COP/JAZ fijas (`Inform.16_Efficiency.Total.*`) en `` para que los valores diarios de COP y JAZ anuales se rellenen correctamente\nSe ha añadido la clase base de componentes web compartida (`luxtronik-base.js) y dos nuevos widgets `@iobroker /web-components` para Aura, VIS-2 y WebUI:\n`<luxtronik-hydraulics-flow>`: diagrama animado de hidráulica y flujo de energía (calefacción, ACS, deshielo, flujo inverso, ZWE1, inversor dinámico)\n`<luxtronik-dhw-tank>`: indicador de nivel de tanque de agua caliente con umbral de recarga por histéresis, disparador de calentamiento de un tiro y anillo animado de cuenta regresiva\n\nSe han añadido cinco widgets `@iobroker /web-components` adicionales para Aura, VIS-2 y WebUI (completando la suite de 8 widgets):\n`<luxtronik-heatcurve-tuner>`: curva de calentamiento en vivo interactiva con banda de histéresis, indicador de límite de calor, punto de operación en vivo y control de desfase paralelo con controles de vista previa y aplicación\n`<luxtronik-cop-cockpit>`: Matriz de eficiencia COP/JAZ (total, calefacción, agua caliente hoy, 7 días, mes, año) con cálculo de COP en vivo y totales de por vida\n`<luxtronik-health-monitor>`: indicador de duración del ciclo del compresor (media min/ciclo), temporizadores de bloqueo, retraso y descongelación activos según el contexto y monitor de ciclo de escritura EEPROM\n`<luxtronik-schedule-radar>`: barras de 24 horas para reducir la calefacción, bloquear el agua caliente y ventanas de la bomba de circulación con un marcador de hora en vivo\n`<luxtronik-diagnostics-feed>`: registro de errores e historial de cortes intercambiables con anuncio de actualización del firmware, vista previa de cambios y restablecimiento de errores de Modbus opcional",
+				"pl": "<luxtronik-status-card>Naprawiono ścieżki punktów danych COP/JAZ (`Information.16_Efficiency.Total.*`) w `, tak aby dzienne wartości COP i roczne JAZ były wypełniane poprawnie\nDodano współdzieloną klasę bazową Web Component (`luxtronik-base.js) oraz dwa nowe widżety `@iobroker /web-components` dla Aura, VIS-2 i WebUI:\n`<luxtronik-hydraulics-flow>`: animowana hydraulika i schemat przepływu energii (ogrzewanie, CWU, przepływ wsteczny rozmrażania, ZWE1, dynamiczna prędkość falownika)\n<luxtronik-dhw-tank>`: wskaźnik poziomu zbiornika ciepłej wody z progiem ładowania histerezy, wyzwalaczem nagrzewania za jednym strzałem i animowanym pierścieniem odliczającym ZIP\n\nDodano pięć dodatkowych widżetów „@iobroker /web-components” dla Aura, VIS-2 i WebUI (uzupełniając pakiet 8 widgetów):\n`<luxtronik-heatcurve-tuner>`: interaktywna krzywa ogrzewania na żywo z pasmem histerezy, wskaźnikiem granicy ogrzewania, punktem pracy pod napięciem i równoległym suwakiem przesunięcia z kontrolkami podglądu i zastosowania\n`<luxtronik-cop-cockpit>`: Macierz wydajności COP/JAZ (ogółem, ogrzewanie, ciepła woda w dniu dzisiejszym, 7 dni, miesiąc, rok) z obliczeniami COP na żywo i sumy żywotności\n<luxtronik-health-monitor>`: miernik czasu trwania cyklu sprężarki (śr. min/cykl), aktywne czasy blokady, opóźnienia/rozmrażania z uwzględnieniem kontekstu oraz monitor cyklu zapisu EEPROM\n<luxtronik-schedule-radar>`: 24-godzinne paski harmonogramu redukcji ogrzewania, czasy blokady ciepłej wody i okna pompy cyrkulacyjnej ze znacznikiem czasu pracy\n`<luxtronik-diagnostics-feed>`: przełączalny dziennik błędów i kanał historii awarii z banerem aktualizacji oprogramowania układowego, podglądem dziennika zmian i opcjonalnym resetowaniem błędów Modbus",
+				"uk": "<luxtronik-status-card>Виправлені шляхи координат даних COP/JAZ (`Information.16_Efficiency.Total.*`) у ``, тому щоденні значення COP та річні JAZ заповнюються правильно\nДодано спільний базовий клас веб-компонента (`luxtronik-base.js`) та два нових віджети `@iobroker /web-components` для Aura, VIS-2 та WebUI:\n`<luxtronik-hydraulics-flow>`: анімована схема гідравліки та енергетичного потоку (опалення, ГВП, зворотний потік розморожування, ZWE1, динамічна швидкість інвертора)\n`<luxtronik-dhw-tank>`: вимірювач рівня резервуара для гарячої води з порогом зарядки гістерезису, одноразовим спусковим гачком нагріву та анімованим кільцем зворотного відліку ZIP\n\nДодано п'ять додаткових віджетів `@iobroker /web-components` для Aura, VIS-2 та WebUI (доповнення набору 8-віджетів):\n`<luxtronik-heatcurve-tuner>`: інтерактивна крива нагріву в режимі реального часу з смугою гістерезису, індикатором межі нагрівання, робочою точкою в режимі реального часу та повзунком паралельного зміщення з попереднім переглядом та застосуванням елементів керування\n`<luxtronik-cop-cockpit>`: Матриця ефективності COP/JAZ (загальна, опалення, гаряча вода протягом сьогоднішнього дня, 7 днів, місяця, року) з розрахунком COP в реальному часі та підсумками терміну служби\n`<luxtronik-health-monitor>`: індикатор тривалості циклу компресора (середн. хв/цикл), контекстно-орієнтовані таймери активного блокування/затримання/розморожування та монітор циклу запису EEPROM\n`<luxtronik-schedule-radar>`: 24-годинні плани для скорочення опалення, час блокування гарячої води та вікна циркуляційного насоса з індикатором реального часу\n`<luxtronik-diagnostics-feed>`: перемикається журнал помилок та стрічка історії збоїв із банером оновлення мікропрограми, попереднім переглядом журналу змін та додатковим скиданням помилок Modbus",
+				"zh-cn": "<luxtronik-status-card>修复了 ``中的 COP/JAZ 数据点路径（`Information.16_Efficiency.Total.*`），因此每日 COP 和年度 JAZ 值可以正确填充\n为 Aura、VIS-2 和 WebUI 添加了共享的 Web 组件基类（`luxtronik-base.js`）和两个新的 @iobroker /web-components 插件：\n`<luxtronik-hydraulics-flow>`：动画液压和能量流程图（加热、DHW、除霜反向流、ZWE1、动态逆变器速度）\n`<luxtronik-dhw-tank>`：带有滞后再充值阈值的热水箱液位计、一键式加热触发器和动画 ZIP 倒计时环\n\n为 Aura、VIS-2 和 WebUI 添加了另外五个 “@iobroker /web-components” 小部件（完善了 8 个小部件套件）：\n`<luxtronik-heatcurve-tuner>`：交互式实时加热曲线，带滞后频带、加热极限指示器、实时操作点和带有预览和应用控件的平行偏移滑块\n<luxtronik-cop-cockpit>`：COP/JAZ 效率矩阵（当天、7 天、月、年）的总计、供暖、热水），包含实时 COP 计算和生命周期总计\n<luxtronik-health-monitor>`：压缩机循环持续时间计（平均分钟/周期）、上下文感知的主动锁定/延迟/除霜计时器和 EEPROM 写入周期监视器\n`<luxtronik-schedule-radar>`：24 小时计划栏，用于减少供暖、热水锁定时间和带有实时时间标记的循环泵窗口\n`<luxtronik-diagnostics-feed>`：可切换的错误日志和中断历史记录源，包括固件更新标题、变更日志预览和可选的 Modbus 错误重置"
+			},
+			"1.2.1": {
+				"en": "Fixed `temperature_target_return` being overwritten with `35.0 °C` in SHI Modbus mode when `sync_modbus_holding_1` (`10060`, room thermostat target) is enabled by removing the duplicate Modbus mapping from `src/mapping/info.ts`\nCleaned up SHI holding register mapping in `src/modbusManager.ts` and added an SHI mode check (`10000 === 1`) when reading register `10001` for `heating_flow_out_temperature_target` (`sync_modbus_holding_2`) so its inactive `35.0 °C` default does not overwrite `P0017`",
+				"de": "Es wurde behoben, dass `temperature_target_return` im SHI Modbus-Modus mit `35,0 °C` überschrieben wurde, wenn `sync_modbus_holding_1` (`10060`, Raumthermostat-Target) aktiviert war, indem das Modbus-Mapping aus `src/mapping/info.ts` entfernt wurde\nDie HI-Halteregister-Zuordnung in `src/ModbusManager.ts` wurde bereinigt und beim Lesen von `10001` für `heating_flow_out_temperature_target` (`sync_modbus_holding_2`) geprüft, sodass der inaktive Standard `35,0 °C` nicht überschreibt",
+				"ru": "Исправлена ошибка, из-за которой `temperater_target_return` в режиме SHI Modbus при включении `sync_modbus_holding_1` (`10060`, целевое значение комнатного термостата) путем удаления дублированного сопоставления Modbus из `src/mapping/info.ts`\nИсправлено сопоставление регистров хранения SHI в `src/ModBusManager.ts` и добавлена проверка режима SHI (`10000 === 1`) при чтении регистра `10001` для `heating_flow_out_textemperature_target` (`sync_modbus_holding_2`), поэтому значение `P0017` неактивно",
+				"pt": "Corrigido o sobrescrito de `temperature_target_return` por `35,0°C` no modo SHI Modbus quando `sync_modbus_holding_1` (`10060`, alvo do termostato ambiente) é ativado removendo o mapeamento Modbus duplicado de `src/mapping/info.ts`\nLimpou o mapeamento do registro SHI em `src/ModbusManager.ts` e adicionou uma verificação do modo SHI (`10000 === 1`) ao ler o registro `10001` para `heating_flow_out_temperature_target` (`sync_modbus_holding_2`) para que seu padrão inativo de `35,0 °C` não substitua `P0017`",
+				"nl": "Probleem opgelost dat `temperature_target_return` werd overschreven met `35,0 °C` in de SHI Modbus-modus wanneer `sync_modbus_holding_1` (`10060`, doel van de kamerthermostaat) is ingeschakeld door de dubbele Modbus-toewijzing te verwijderen uit `src/mapping/info.ts`\nDe SHI-holding-registertoewijzing is opgeschoond in `src/ModbusManager.ts` en een SHI-moduscontrole toegevoegd (`10000 === 1`) bij het lezen van register `10001` voor `heating_flow_out_temperature_target` (`sync_modbus_holding_2`), zodat de inactieve standaardinstelling van `35,0 °C` de `P0017` niet overschrijft",
+				"fr": "Correction du remplacement de « temperature_target_return » par « 35,0 °C » en mode SHI Modbus lorsque « sync_modbus_holding_1 » (« 10060 », cible du thermostat d'ambiance) est activé en supprimant le mappage Modbus dupliqué de « src/mapping/info.ts »\nLe mappage des registres SHI a été nettoyé dans « src/ModbusManager.ts » et a ajouté un check du mode SHI (« 10000 === 1 ») lors de la lecture du registre « 10001 » pour « heating_flow_out_temperature_target » (sync_modbus_holding_2). Le registre « 35,0 °C » par défaut ne remplace pas « P0017 »",
+				"it": "Risolto il problema con `temperature_target_return` sovrascritto con `35,0 °C` in modalità SHI Modbus quando `sync_modbus_holding_1` (`10060`, termostato ambiente) era abilitato rimuovendo la mappatura Modbus duplicata da `src/mapping/info.ts`\nHa ripulito la mappatura del registro SHI in `src/ModbusManager.ts` e ha aggiunto un controllo della modalità SHI (`10000 === 1`) durante la lettura del registro `10001` per `heating_flow_out_temperature_target`",
+				"es": "Se ha corregido que se sobrescribía `temperature_target_return con 35,0 °C en el modo Modbus SHI cuando `sync_modbus_holding_1` (`10060», objetivo del termostato ambiente) estaba activado al eliminar el mapeo Modbus duplicado de `src/mapping/info.ts`\nLimpió el mapa del registro de almacenamiento SHI en `src/ModbusManager.ts y añadió una comprobación del modo SHI (10000 === 1) al leer el registro `10001` para `heating_flow_out_temperature_target` (`sync_modbus_holding_2`) para que esté inactivo por defecto a 35,0 °C no sobrescribe `P0017`",
+				"pl": "Naprawiono nadpisanie `temperatura_target_return` na `35,0 °C` w trybie SHI Modbus, gdy `sync_modbus_holding_1` (`10060`, cel termostatu pokojowego) jest włączone przez usunięcie zduplikowanego mapowania Modbus z `src/mapping/info.ts`\nWyczyszczono mapowanie rejestru trzymającego SHI w `src/ModbusManager.ts` i dodano sprawdzenie trybu SHI (`10000 === 1`) podczas odczytu rejestru `10001` dla `heating_flow_out_temperature _target` (`sync_modbus_holding_2`), więc jego nieaktywne domyślne `35.0 °C` nie nadpisuje `P0017`",
+				"uk": "Виправлено перезапис `temperatur_target_retur` на `35,0 °C` у режимі SHI Modbus, коли `sync_modbus_holding_1` (`10060`, ціль кімнатного термостата) ввімкнено шляхом видалення дублікатів відображення Modbus з `src/mapping/info.ts`\nОчищено відображення реєстру утримування SHI в `src/ModbusManager.ts` та додано перевірку режиму SHI (`10000 === 1`) при читанні реєстру `10001` для `heating_flow_out_temperature_target` (`sync_modbus_holding_2`), тому його неактивний `35,0 °C` за замовчуванням не перезаписує `P0017`",
+				"zh-cn": "修复了通过从 src/mapping/info.ts 中移除重复的 Modbus 映射启用 sync_modbus_holding_1（10060，房间恒温器目标）时 SHI Modbus 模式下 “temperature_target_return” 被覆盖 “35.0 °C” 的问题\n清理了 `src/modbusManager.ts` 中的 SHI 持有寄存器映射，并在读取 `heating_flow_out_temperature_target` 寄存器 `10001`（`sync_modbus_holding_2`）时添加了 SHI 模式检查（`10000 === 1`），因此其非活动的 `35.0 °C`默认值不会覆盖 `P0017`"
+			},
+			"1.2.0": {
+				"en": "Added configurable sunset cutoff buffer (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) to PV surplus management to prevent starting new PV boosts shortly before local sunset using `system.config` coordinates\nAdded `@iobroker/web-components` status card (`<luxtronik-status-card>`) for Aura, VIS-2, and WebUI displaying live temperatures, operating mode, PV boost status, COP/JAZ values, and quick actions\nUpdated Cycle Optimization description in `jsonConfig.json` to reflect the dynamic hysteresis-based offset instead of the legacy `35 °C` wording",
+				"de": "Konfigurierbarer Puffer (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) zum PV-Überschussmanagement hinzugefügt, um neue PV-Boosts kurz vor dem lokalen Sonnenuntergang mit `system.config`-Koordinaten zu verhindern\nStatuskarte (`<luxtronik-status-card>`) für Aura, VIS-2 und WebUI mit Live-Temperatur, Betriebsmodus, PV-Boost-Status, COP/JAZ-Werten und Schnellaktionen hinzugefügt @iobroker\nDie Beschreibung der Zyklusoptimierung in `JSONConfig.json` wurde um den dynamischen Hysterese-Offset ersetzt",
+				"ru": "Добавлен настраиваемый буфер отсечения заката (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) для предотвращения запуска новых фотоэлектрических бустеров незадолго до локального захода солнца с использованием координат `system.config`\nДобавлена карточка состояния @iobroker /web-components (<luxtronik-status-card>`) для Aura, VIS-2 и WebUI, отображающая температуру в реальном времени, режим работы, состояние фотоэлектрического буста, значения COP/JAZ и быстрые действия\nОбновлено описание оптимизации цикла в `JsonConfig.json`, чтобы отразить смещение, основанное на динамическом гистерезисе, вместо устаревшей формулировки «35 °C»",
+				"pt": "Foi adicionado um buffer de corte configurável ao pôr do sol (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) para evitar o início de novos reforços fotovoltaicos pouco antes do pôr do sol local usando coordenadas `system.config`\nAdicionada placa de status `@iobroker /web-components` (`<luxtronik-status-card>`) para Aura, VIS-2 e WebUI exibindo temperaturas ao vivo, modo operacional, valores COP/JAZ e ações rápidas\nAtualizamos a descrição do Cycle Optimization em `jsonConfig.json` para refletir o offset dinâmico baseado em histerese em vez do antigo texto `35 °C`",
+				"nl": "Configureerbare buffer voor het afsnijden van zonsondergangen (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) toegevoegd aan het beheer van PV-overschotten om te voorkomen dat er kort voor zonsondergang nieuwe PV-verhogingen worden gestart met behulp van `system.config` coördinaten\nStatuskaart van `@iobroker /web-components` toegevoegd (`<luxtronik-status-card>`) voor Aura, VIS-2 en WebUI met actuele temperaturen, bedrijfsmodus, PV-booststatus, COP/JAZ-waarden en snelle acties\nDe beschrijving van Cycle Optimization in `JSONConfig.json` is bijgewerkt om de dynamische offset op basis van hysterese weer te geven in plaats van de oude formulering van `35°C`",
+				"fr": "Ajout d'un tampon de coupure de soleil configurable (« pv_sunset_cutoff_active », « pv_sunset_buffer ») à la gestion des excédents PV afin d'éviter d'en démarrer de nouveaux peu avant le coucher du soleil local en utilisant les coordonnées « system.config »\nAjout de la carte d'état « @iobroker /web-components » (`<luxtronik-status-card>`) pour Aura, VIS-2 et WebUI affichant les températures en temps réel, le mode de fonctionnement, l'état PV Boost, les valeurs COP/JAZ et les actions rapides\nDescription de l'optimisation des cycles mise à jour dans « JSONConfig.json » pour refléter le décalage dynamique basé sur l'hystérésis au lieu de l'ancien « 35 °C »",
+				"it": "Aggiunto un buffer configurabile (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) alla gestione del surplus fotovoltaico per evitare nuovi aumenti PV poco prima del tramonto locale usando le coordinate `system.config`\nAggiunta la scheda di stato `@iobroker /web-components<luxtronik-status-card>` per Aura, VIS-2 e WebUI con temperature in tempo reale, modalità operativa, PV boost, valori COP/JAZ e azioni rapide\nDescrizione aggiornata di Cycle Optimization in `JSONConfig.json` per riflettere l'offset basato sull'isteresi dinamica anziché `35 °C`",
+				"es": "Se ha añadido un búfer de límite de puesta de sol configurable (`pv_sunset_cutoff_active», `pv_sunset_buffer`) a la gestión del excedente fotovoltaico para evitar iniciar nuevas ampliaciones fotovoltaicas poco antes de la puesta de sol local mediante coordenadas `system.config`\nSe ha añadido la tarjeta de estado `@iobroker /web-components` (<luxtronik-status-card>`) para Aura, VIS-2 y WebUI que muestra las temperaturas en vivo, el modo de operación, el estado de PV Boost, los valores de COP/JAZ y acciones rápidas\nSe actualizó la descripción de Cycle Optimization en `JSONConfig.json` para reflejar el desfase dinámico basado en la histéresis en lugar del antiguo texto de 35°C",
+				"pl": "Dodano konfigurowalny bufor odcięcia zachodu słońca (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) do zarządzania nadwyżkami fotowoltaicznymi, aby zapobiec uruchamianiu nowych impulsów fotowoltaicznych na krótko przed lokalnym zachodem słońca przy użyciu współrzędnych `system.config`\nDodano kartę statusu „@iobroker /web-components” (<luxtronik-status-card>`) dla Aura, VIS-2 i WebUI wyświetlającą temperaturę na żywo, tryb pracy, status wzmocnienia fotowoltaicznego, wartości COP/JAZ i szybkie działania\nZaktualizowano opis optymalizacji cyklu w `JSONConfig.json` w celu odzwierciedlenia dynamicznego przesunięcia opartego na histerezie zamiast starszego sformułowania `35 °C'",
+				"uk": "Додано настроюваний буфер відмикання заходу сонця (`pv_sunset_cutoff_active`, `pv_sunset_buffer`) до керування надлишками PV, щоб запобігти запуску нових PV посилень незадовго до локального заходу сонця за допомогою координат `system.config`\nДодана картка стану `@iobroker /web-components` (`<luxtronik-status-card>`) для Aura, VIS-2 та WebUI, що відображає живі температури, режим роботи, стан підвищення PV, значення COP/JAZ та швидкі дії\nОновлений опис оптимізації циклу в `JsonConfig.json`, щоб відобразити зміщення на основі динамічного гістерезису замість застарілого формулювання `35 °C`",
+				"zh-cn": "在光伏剩余管理中添加了可配置的日落截止缓冲区（`pv_sunset_cutoff_active`，`pv_sunset_buffer`），以防止在本地日落前不久使用 “system.config” 坐标启动新的光伏强化\n为 <luxtronik-status-card>Aura、VIS-2 和 WebUI 添加了 “@iobroker /web-components” 状态卡 (`)，显示实时温度、运行模式、光伏增压状态、COP/JAZ 值和快速操作\n更新了 `jsonConfig.json` 中的循环优化描述，以反映基于动态迟滞的偏移量，而不是传统的 “35 °C” 措辞"
+			}
+		},
+		"titleLang": {
+			"en": "Luxtronik2 Controller",
+			"de": "Luxtronik2-Controller",
+			"ru": "Контроллер Luxtronik2",
+			"pt": "Controlador Luxtronik2",
+			"nl": "Luxtronik2-controller",
+			"fr": "Contrôleur Luxtronik2",
+			"it": "Controllore Luxtronik2",
+			"es": "Controlador Luxtronik2",
+			"pl": "Kontroler Luxtronik2",
+			"uk": "Контролер Luxtronik2",
+			"zh-cn": "Luxtronik2控制器"
+		},
+		"desc": {
+			"en": "Access and control of heat pumps with a Luxtronik 2.x controller",
+			"de": "Zugriff und Steuerung von Wärmepumpen mit einer Luxtronik 2.x Steuereinheit",
+			"ru": "Доступ и управление тепловыми насосами с контроллером Luxtronik 2.x",
+			"pt": "Acesso e controle de bombas de calor com um controlador Luxtronik 2.x",
+			"nl": "Toegang en controle van warmtepompen met een Luxtronik 2.x controller",
+			"fr": "Accès et contrôle des pompes à chaleur avec un contrôleur Luxtronik 2.x",
+			"it": "Accesso e controllo di pompe di calore con un controller Luxtronik 2.x",
+			"es": "Acceso y control de bombas de calor con un controlador Luxtronik 2.x",
+			"pl": "Dostęp i sterowanie pompami ciepła za pomocą sterownika Luxtronik 2.x",
+			"uk": "Доступ та управління тепловими насосами з контролером Luxtronik 2.x",
+			"zh-cn": "通过Luxtronik 2.x控制器访问和控制热泵"
+		},
+		"authors": ["TbsJah <github.tbsjah@googlemail.com>"],
+		"keywords": [
+			"Luxtronik2",
+			"LWD50",
+			"Luft Wärme Pumpe",
+			"Heizung",
+			"LWP",
+			"Alpha InnoTec AIT",
+			"Buderus",
+			"Novelan"
+		],
+		"licenseInformation": {
+			"type": "free",
+			"license": "MIT"
+		},
+		"platform": "Javascript/Node.js",
+		"icon": "luxtronik2-controller.png",
+		"enabled": true,
+		"extIcon": "https://raw.githubusercontent.com/TbsJah/ioBroker.luxtronik2-controller/main/admin/luxtronik2-controller.png",
+		"readme": "https://github.com/TbsJah/ioBroker.luxtronik2-controller/blob/main/README.md",
+		"loglevel": "info",
+		"tier": 3,
+		"mode": "daemon",
+		"type": "climate-control",
+		"compact": true,
+		"messagebox": true,
+		"connectionType": "local",
+		"dataSource": "poll",
+		"adminUI": {
+			"config": "json"
+		},
+		"webComponents": [
+			"webcomponents/luxtronik-status-card.json",
+			"webcomponents/luxtronik-hydraulics-flow.json",
+			"webcomponents/luxtronik-dhw-tank.json",
+			"webcomponents/luxtronik-heatcurve-tuner.json",
+			"webcomponents/luxtronik-cop-cockpit.json",
+			"webcomponents/luxtronik-health-monitor.json",
+			"webcomponents/luxtronik-schedule-radar.json",
+			"webcomponents/luxtronik-diagnostics-feed.json",
+			"webcomponents/luxtronik-cycle-timeline.json"
+		],
+		"dependencies": [
+			{
+				"js-controller": ">=7.0.7"
+			}
+		],
+		"globalDependencies": [
+			{
+				"admin": ">=7.8.23"
+			}
+		]
+	},
+	"native": {
+		"host": "192.168.178.81",
+		"port": 8889,
+		"interval": 30,
+		"fusspunkt": 21.7,
+		"endpunkt": 23,
+		"zip_aktiv_ww": 600,
+		"zip_aktiv": 120,
+		"sync_warmwater_target_temperature": 54,
+		"sync_hotwater_temperature_hysteresis": 10,
+		"sync_heating_system_circ_pump_voltage_minimal_heating": 3,
+		"sync_heating_system_circ_pump_voltage_nominal_heating": 7,
+		"sync_heating_system_circ_pump_voltage_minimal_water": 3,
+		"sync_heating_system_circ_pump_voltage_nominal_water": 10,
+		"sync_return_temperature_hysteresis": 1.5,
+		"zip_last_run_min": 600,
+		"regelung_aktiv": false,
+		"Heating_after_warmwater": true,
+		"telegram_enabled": false,
+		"notification_bell": false,
+		"telegram_receiver": "",
+		"telegram_instance": "",
+		"motionSensors": [],
+		"motion_sensors_aktiv": false,
+		"cop_calculation_active": false,
+		"cop_source_power": "internal",
+		"cop_oid_power_total": "",
+		"cop_source_thermal": "internal",
+		"cop_oid_thermal_total": "",
+		"operation_mode": "readonly",
+		"pv_sunset_cutoff_active": false,
+		"pv_sunset_buffer": 60,
+		"pv_wp_power_active": false,
+		"pv_wp_power_dp": "",
+		"pv_wp_power_unit": "W",
+		"history_auto_config": false,
+		"history_instance": "",
+		"hist_log_mode": true,
+		"hist_log_compressor": true,
+		"hist_log_pv_boost": true,
+		"hist_log_temps": false,
+		"hist_log_zip": false,
+		"hist_log_power": false
+	},
+	"notifications": [
+		{
+			"scope": "luxtronik2-controller",
+			"name": {
+				"en": "Luxtronik2-Controller",
+				"de": "Luxtronik2-Controller",
+				"ru": "Контроллер Luxtronik2",
+				"pt": "Controlador Luxtronik2",
+				"nl": "Luxtronik2-controller",
+				"fr": "Contrôleur Luxtronik2",
+				"it": "Controllore Luxtronik2",
+				"es": "Controlador Luxtronik2",
+				"pl": "Kontroler Luxtronik2",
+				"uk": "Контролер Luxtronik2",
+				"zh-cn": "Luxtronik2控制器"
+			},
+			"description": {
+				"en": "Notifications from the Luxtronik2-Controller adapter",
+				"de": "Benachrichtigungen vom Luxtronik2-Controller Adapter",
+				"ru": "Уведомления от адаптера Luxtronik2-Controller",
+				"pt": "Notificações do adaptador Luxtronik2-Controller",
+				"nl": "Meldingen van de Luxtronik2-Controller adapter",
+				"fr": "Notifications de l'adaptateur Luxtronik2-Controller",
+				"it": "Notifiche dall'adattatore Luxtronik2-Controller",
+				"es": "Notificaciones del adaptador Luxtronik2-Controller",
+				"pl": "Powiadomienia z adaptera Luxtronik2-Controller",
+				"uk": "Сповіщення від адаптера Luxtronik2-Controller",
+				"zh-cn": "来自 Luxtronik2-Controller 适配器的通知"
+			},
+			"categories": [
+				{
+					"category": "lwpError",
+					"name": {
+						"en": "Heat Pump Errors",
+						"de": "Wärmepumpen-Fehler",
+						"ru": "Ошибки теплового насоса",
+						"pt": "Erros da bomba de calor",
+						"nl": "Fouten warmtepomp",
+						"fr": "Erreurs de la pompe à chaleur",
+						"it": "Errori della pompa di calore",
+						"es": "Errores de la bomba de calor",
+						"pl": "Błędy pompy ciepła",
+						"uk": "Помилки теплового насоса",
+						"zh-cn": "热泵错误"
+					},
+					"severity": "alert",
+					"description": {
+						"en": "Error messages from the heating system",
+						"de": "Fehlermeldungen aus der Heizungsanlage",
+						"ru": "Сообщения об ошибках от системы отопления",
+						"pt": "Mensagens de erro do sistema de aquecimento",
+						"nl": "Foutmeldingen van het verwarmingssysteem",
+						"fr": "Messages d'erreur du système de chauffage",
+						"it": "Messaggi di errore dal sistema di riscaldamento",
+						"es": "Mensajes de error del sistema de calefacción",
+						"pl": "Komunikaty o błędach z systemu grzewczego",
+						"uk": "Повідомлення про помилки від системи опалення",
+						"zh-cn": "来自供暖系统的错误消息"
+					},
+					"regex": [],
+					"limit": 10
+				},
+				{
+					"category": "lwpSystem",
+					"name": {
+						"en": "Heat Pump Updates & Info",
+						"de": "Wärmepumpen Updates & Info",
+						"ru": "Обновления и информация о тепловом насосе",
+						"pt": "Atualizações e informações da bomba de calor",
+						"nl": "Warmtepomp updates & info",
+						"fr": "Mises à jour et infos de la pompe à chaleur",
+						"it": "Aggiornamenti e informazioni sulla pompa di calore",
+						"es": "Actualizaciones e información de la bomba de calor",
+						"pl": "Aktualizacje i informacje o pompie ciepła",
+						"uk": "Оновлення та інформація про тепловий насос",
+						"zh-cn": "热泵更新和信息"
+					},
+					"severity": "info",
+					"description": {
+						"en": "System information and firmware updates",
+						"de": "Systeminformationen und Firmware-Updates",
+						"ru": "Системная информация и обновления прошивки",
+						"pt": "Informações do sistema e atualizações de firmware",
+						"nl": "Systeeminformatie en firmware-updates",
+						"fr": "Informations système et mises à jour du firmware",
+						"it": "Informazioni di sistema e aggiornamenti firmware",
+						"es": "Información del sistema y actualizaciones de firmware",
+						"pl": "Informacje o systemie i aktualizacje oprogramowania",
+						"uk": "Системна інформація та оновлення прошивки",
+						"zh-cn": "系统信息和固件更新"
+					},
+					"regex": [],
+					"limit": 10
+				}
+			]
+		}
+	],
+	"objects": [],
+	"instanceObjects": [
+		{
+			"_id": "info",
+			"type": "channel",
+			"common": {
+				"name": "Information"
+			},
+			"native": {}
+		},
+		{
+			"_id": "backups",
+			"type": "meta",
+			"common": {
+				"name": "Luxtronik DTA Backups",
+				"type": "meta.user"
+			},
+			"native": {}
+		},
+		{
+			"_id": "info.connection",
+			"type": "state",
+			"common": {
+				"role": "indicator.connected",
+				"name": "Device or service connected",
+				"type": "boolean",
+				"read": true,
+				"write": false,
+				"def": false
+			},
+			"native": {}
+		}
+	]
 }

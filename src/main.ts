@@ -34,6 +34,7 @@ import {
 	pvWaitingForCycleEnd,
 } from './pvManager';
 
+import { syncHistoryLogging } from './historyConfigurator';
 import { dumpAllRawToLog, queueWrite, readAllRaw } from './rawFunctions';
 import { STATE_MAPPING, getDpPath } from './stateMapping';
 import { generateHeatCurveSVG } from './svgGenerator';
@@ -57,7 +58,6 @@ import {
 	stopZipAndDeaeration,
 	subscribeMotionSensors,
 } from './zipManager';
-
 /**
  * Main class for the Luxtronik2 Controller ioBroker Adapter.
  */
@@ -351,6 +351,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				'warn',
 			);
 		}
+		await syncHistoryLogging(this);
 
 		if (config.update_check_active === true) {
 			this.setTimeout(() => {

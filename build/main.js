@@ -33,6 +33,7 @@ var import_modbusManager = require("./modbusManager");
 var import_notificationManager = require("./notificationManager");
 var import_objectManager = require("./objectManager");
 var import_pvManager = require("./pvManager");
+var import_historyConfigurator = require("./historyConfigurator");
 var import_rawFunctions = require("./rawFunctions");
 var import_stateMapping = require("./stateMapping");
 var import_svgGenerator = require("./svgGenerator");
@@ -285,6 +286,7 @@ class Luxtronik2Controller extends utils.Adapter {
         "warn"
       );
     }
+    await (0, import_historyConfigurator.syncHistoryLogging)(this);
     if (config.update_check_active === true) {
       this.setTimeout(() => {
         void (0, import_updateManager.checkFirmwareUpdate)(this);

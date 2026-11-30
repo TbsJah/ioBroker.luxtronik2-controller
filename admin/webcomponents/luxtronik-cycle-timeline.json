@@ -1,0 +1,60 @@
+{
+	"manifestVersion": 1,
+	"tag": "luxtronik-cycle-timeline",
+	"module": "./luxtronik-cycle-timeline.js",
+	"name": {
+		"en": "Luxtronik Intelligent Cycle Optimization",
+		"de": "Luxtronik Intelligente Takt-Optimierung"
+	},
+	"size": {
+		"width": 760,
+		"height": 290
+	},
+	"settings": {
+		"type": "panel",
+		"items": {
+			"instance": {
+				"type": "instance",
+				"adapter": "luxtronik2-controller",
+				"label": {
+					"en": "Adapter instance",
+					"de": "Adapter-Instanz"
+				}
+			},
+			"title": {
+				"type": "text",
+				"default": "Funktionsweise: Intelligente Takt-Optimierung (Live-Timeline)",
+				"label": {
+					"en": "Title",
+					"de": "Titel"
+				}
+			},
+			"historyInstance": {
+				"type": "text",
+				"default": "influxdb.1",
+				"label": {
+					"en": "History adapter (e.g. influxdb.1)",
+					"de": "History-Adapter (z. B. influxdb.1)"
+				}
+			},
+			"defaultHours": {
+				"type": "number",
+				"default": 3,
+				"min": 1,
+				"max": 24,
+				"label": {
+					"en": "Default timeframe (hours)",
+					"de": "Standard-Zeitraum (Stunden)"
+				}
+			},
+			"track3State": {
+				"type": "text",
+				"default": "Information.17_PV_Surplus.pv_boost_active",
+				"label": {
+					"en": "Track 3 state (relative or full ID)",
+					"de": "Spur 3 Datenpunkt (relativ oder volle ID)"
+				}
+			}
+		}
+	}
+}

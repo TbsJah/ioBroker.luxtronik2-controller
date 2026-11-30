@@ -11241,6 +11241,136 @@
 				}
 			}
 		},
+		"historyTab": {
+			"type": "panel",
+			"label": "History & Charts (InfluxDB / SQL)",
+			"icon": "history",
+			"items": {
+				"infoHistory": {
+					"type": "staticText",
+					"text": "Automatically enable or disable history logging (InfluxDB, SQL, or History adapter) for the datapoints required by the timeline and chart web components. Existing retention and interval settings on individual datapoints are preserved.",
+					"style": {
+						"marginBottom": "16px",
+						"fontSize": "14px"
+					},
+					"xs": 12,
+					"sm": 12,
+					"md": 12,
+					"lg": 12,
+					"xl": 12
+				},
+				"history_auto_config": {
+					"type": "checkbox",
+					"label": "Manage datapoint history logging automatically",
+					"default": false,
+					"xs": 12,
+					"sm": 12,
+					"md": 6,
+					"lg": 6,
+					"xl": 6
+				},
+				"history_instance": {
+					"type": "instance",
+					"label": "Target History / InfluxDB / SQL instance",
+					"adapter": "_dataSources",
+					"default": "",
+					"hidden": "!data.history_auto_config",
+					"xs": 12,
+					"sm": 12,
+					"md": 6,
+					"lg": 6,
+					"xl": 6
+				},
+				"header_history_timeline": {
+					"type": "header",
+					"text": "1. Cycle & Mode Timeline (Recommended)",
+					"size": 4,
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 12,
+					"md": 12,
+					"lg": 12,
+					"xl": 12
+				},
+				"hist_log_mode": {
+					"type": "checkbox",
+					"label": "Operating state (WP_BZ_akt)",
+					"default": true,
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
+				},
+				"hist_log_compressor": {
+					"type": "checkbox",
+					"label": "Compressor 1 (VD1out)",
+					"default": true,
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
+				},
+				"hist_log_pv_boost": {
+					"type": "checkbox",
+					"label": "PV / Adapter override (pv_boost_active)",
+					"default": true,
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
+				},
+				"header_history_charts": {
+					"type": "header",
+					"text": "2. Temperatures, Pumps & Power (For Charts)",
+					"size": 4,
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 12,
+					"md": 12,
+					"lg": 12,
+					"xl": 12
+				},
+				"hist_log_temps": {
+					"type": "checkbox",
+					"label": "Core temperatures (Supply, Return, Return Target, DHW, Outside)",
+					"default": false,
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 12,
+					"md": 6,
+					"lg": 6,
+					"xl": 6
+				},
+				"hist_log_zip": {
+					"type": "checkbox",
+					"label": "Circulation pump status (Virtual_ZIP_Status)",
+					"default": false,
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 12,
+					"md": 6,
+					"lg": 6,
+					"xl": 6
+				},
+				"hist_log_power": {
+					"type": "checkbox",
+					"label": "Live thermal & electrical power (W)",
+					"default": false,
+					"hidden": "!data.history_auto_config || !data.history_instance",
+					"xs": 12,
+					"sm": 12,
+					"md": 6,
+					"lg": 6,
+					"xl": 6
+				}
+			}
+		},
 		"notifications": {
 			"type": "panel",
 			"label": "Notifications",

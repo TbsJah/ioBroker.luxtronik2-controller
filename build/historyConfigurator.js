@@ -1,0 +1,128 @@
+"use strict";
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+var historyConfigurator_exports = {};
+__export(historyConfigurator_exports, {
+  syncHistoryLogging: () => syncHistoryLogging
+});
+module.exports = __toCommonJS(historyConfigurator_exports);
+const HISTORY_RULES = [
+  {
+    configKey: "hist_log_mode",
+    states: ["Information.08_OperatingState.WP_BZ_akt"],
+    changesOnly: true
+  },
+  {
+    configKey: "hist_log_compressor",
+    states: ["Information.03_Outputs.VD1out"],
+    changesOnly: true
+  },
+  {
+    configKey: "hist_log_pv_boost",
+    states: ["Information.17_PV_Surplus.pv_boost_active"],
+    changesOnly: true
+  },
+  {
+    configKey: "hist_log_temps",
+    states: [
+      "Information.01_Temperatures.temperature_supply",
+      "Information.01_Temperatures.temperature_return",
+      "Information.01_Temperatures.temperature_target_return",
+      "Information.01_Temperatures.Wamwassertemperatur_Ist",
+      "Information.01_Temperatures.temperature_outside"
+    ],
+    changesOnly: false
+  },
+  {
+    configKey: "hist_log_zip",
+    states: ["Information.03_Outputs.Virtual_ZIP_Status"],
+    changesOnly: true
+  },
+  {
+    configKey: "hist_log_power",
+    states: [
+      "Information.12_SystemInfo.current_power_consumption",
+      "Information.12_SystemInfo.current_heat_output"
+    ],
+    changesOnly: false
+  }
+];
+async function syncHistoryLogging(adapter) {
+  var _a, _b;
+  const cfg = adapter.config;
+  if (cfg.history_auto_config !== true) {
+    return;
+  }
+  const historyInstance = String(cfg.history_instance || "").trim();
+  if (!historyInstance) {
+    adapter.log.warn(
+      "[History] Auto-configuration is enabled, but no target instance (influxdb/sql/history) is selected."
+    );
+    return;
+  }
+  let enabledCount = 0;
+  let disabledCount = 0;
+  for (const rule of HISTORY_RULES) {
+    const shouldEnable = cfg[rule.configKey] === true;
+    for (const relId of rule.states) {
+      try {
+        const obj = await adapter.getObjectAsync(relId);
+        if (!obj || obj.type !== "state") {
+          continue;
+        }
+        const currentCustom = ((_b = (_a = obj.common) == null ? void 0 : _a.custom) == null ? void 0 : _b[historyInstance]) || {};
+        const currentlyEnabled = currentCustom.enabled === true;
+        if (currentlyEnabled === shouldEnable) {
+          continue;
+        }
+        const nextCustom = {
+          ...currentCustom,
+          enabled: shouldEnable
+        };
+        if (shouldEnable && currentCustom.changesOnly === void 0) {
+          nextCustom.changesOnly = rule.changesOnly;
+        }
+        await adapter.extendObjectAsync(relId, {
+          common: {
+            custom: {
+              [historyInstance]: nextCustom
+            }
+          }
+        });
+        if (shouldEnable) {
+          enabledCount++;
+        } else {
+          disabledCount++;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        adapter.log.debug(`[History] Could not update custom config for ${relId}: ${msg}`);
+      }
+    }
+  }
+  if (enabledCount > 0 || disabledCount > 0) {
+    adapter.log.info(
+      `[History] Updated ${historyInstance} logging settings (${enabledCount} enabled, ${disabledCount} disabled).`
+    );
+  }
+}
+// Annotate the CommonJS export names for ESM import in node:
+0 && (module.exports = {
+  syncHistoryLogging
+});
+//# sourceMappingURL=historyConfigurator.js.map
