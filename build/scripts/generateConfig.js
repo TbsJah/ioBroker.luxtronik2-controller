@@ -22,12 +22,15 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 var fs = __toESM(require("node:fs"));
+var path = __toESM(require("node:path"));
 var import_actions = require("../mapping/actions");
 var import_info = require("../mapping/info");
 var import_settings = require("../mapping/settings");
 var import_tablesInfo = require("../mapping/tablesInfo");
 var import_tablesSettings = require("../mapping/tablesSettings");
-var path = __toESM(require("node:path"));
+var _a, _b, _c;
+const FULL_WIDTH = { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 };
+const SYSTEM_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='currentColor' d='M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z'/%3E%3C/svg%3E";
 const allMappings = {
   ...import_info.INFO_MAPPING,
   ...import_settings.SETTINGS_MAPPING,
@@ -35,10 +38,20 @@ const allMappings = {
   ...import_tablesInfo.TABLESINFO_MAPPING,
   ...import_tablesSettings.TABLESSETTINGS_MAPPING
 };
-const panels = {};
 function getCategoryId(folder) {
   return folder.replace(/[^a-zA-Z0-9]/g, "_").toLowerCase();
 }
+function makeCollapsablePanel(label, items, extra = {}) {
+  return {
+    type: "panel",
+    label,
+    collapsable: true,
+    ...FULL_WIDTH,
+    ...extra,
+    items
+  };
+}
+const panels = {};
 for (const [key, def] of Object.entries(allMappings)) {
   const parts = def.folder.split(".");
   const mainCategory = parts.length > 1 ? `${parts[0]}.${parts[1]}` : parts[0];
@@ -49,11 +62,7 @@ for (const [key, def] of Object.entries(allMappings)) {
       type: "panel",
       label: { en: mainCategory.replace(/_/g, " "), de: mainCategory.replace(/_/g, " ") },
       collapsable: true,
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12,
+      ...FULL_WIDTH,
       items: {}
     };
     panels[panelKey].items[`sync_category_${catId}`] = {
@@ -63,21 +72,13 @@ for (const [key, def] of Object.entries(allMappings)) {
         de: `\u{1F31F} Komplette Kategorie aktivieren: ${mainCategory.replace(/_/g, " ")}`
       },
       default: true,
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     };
     panels[panelKey].items[`divider_${catId}`] = {
       type: "divider",
       color: "primary",
       style: { marginBottom: "15px", marginTop: "5px" },
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     };
   }
   let nameEn = typeof def.name === "string" ? def.name : def.name.en;
@@ -90,36 +91,24 @@ for (const [key, def] of Object.entries(allMappings)) {
     type: "checkbox",
     label: { en: nameEn, de: nameDe },
     default: true,
-    // Wenn required, ist es ausgegraut. Ansonsten ist es abhängig vom Master-Schalter!
     disabled: def.required ? true : `!data.sync_category_${catId}`,
     xs: 12,
-    // Smartphone: 1 untereinander (12/12)
     sm: 6,
-    // Tablet/kleine Fenster: 2 nebeneinander (6/12)
     md: 3,
-    // Desktop: 4 nebeneinander (3/12)
     lg: 3,
-    // Großer Monitor: 4 nebeneinander
     xl: 3
-    // Ultrawide: 4 nebeneinander
   };
 }
-const objectsSettings = {
-  type: "panel",
-  label: { en: "Datapoints / Objects", de: "Datenpunkte / Objekte" },
-  icon: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='currentColor' d='M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z'/%3E%3C/svg%3E",
-  items: {
+const objectsPanel = makeCollapsablePanel(
+  { en: "Datapoints / Objects", de: "Datenpunkte / Objekte" },
+  {
     info_text: {
       type: "staticText",
       text: {
         en: "Select which datapoints should be created and updated...",
         de: "W\xE4hle hier aus, welche Datenpunkte in ioBroker erzeugt und aktualisiert werden sollen. Systemkritische Datenpunkte (ausgegraut) werden automatisch immer erzeugt."
       },
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     filter_visibility: {
       type: "checkbox",
@@ -128,16 +117,11 @@ const objectsSettings = {
         de: "Nicht unterst\xFCtzte Hardware-Parameter automatisch ausblenden"
       },
       default: true,
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     ...panels
-    // Fügt alle generierten Panels ein
   }
-};
+);
 const modbusHoldings = {};
 const modbusCoils = {};
 for (const [, def] of Object.entries(allMappings)) {
@@ -167,11 +151,9 @@ for (const [, def] of Object.entries(allMappings)) {
     }
   }
 }
-const modbusTab = {
-  type: "panel",
-  label: { en: "Modbus (Hybrid)", de: "Modbus (Hybrid)" },
-  icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxZW0iIGhlaWdodD0iMWVtIiB2aWV3Qm94PSIwIDAgMjQgMjQiPgoJPHBhdGggZD0iTTIyIDEyaC00YTUuOTggNS45OCAwIDAgMC0xLjU0LTQuMDVsMi44My0yLjgyYTEgMSAwIDAgMC0xLjQxLTEuNDFsLTIuODIgMi44M0E1Ljk4IDUuOTggMCAwIDAgMTEgNmwtLjAyLTMuOTlhMSAxIDAgMCAwLTIgMGwuMDIgM0E1Ljk5IDUuOTkgMCAwIDAgMyA5bC0zIC4wMWExIDEgMCAwIDAgMCAybDMgLjAxYTUuOTggNS45OCAwIDAgMCAxLjUzIDQuMDZsLTIuODMgMi44MmExIDEgMCAxIDAgMS40MSAxLjQxbDIuODItMi44M2E1Ljk4IDUuOTggMCAwIDAgNC4wNiAxLjUzbC4wMSAzYTEgMSAwIDAgMCAyIDBsLS4wMS0zYTUuOTggNS45OCAwIDAgMCA0LjA2LTEuNTNsMi44MiAyLjgzYTEgMSAwIDAgMCAxLjQxLTEuNDFsLTIuODItMi44M2E1Ljk4IDUuOTggMCAwIDAgMS41My00LjA2bDMtLjAxYTEgMSAwIDAgMCAwLTIiem0tMTAgNGMtMi4yIDAtNC0xLjgtNC00czEuOC00IDgtNCA0IDEuOCA0IDQtMS44IDQtNCA0IDEuOCA0 NHoiIGZpbGw9ImN1cnJlbnRDb2xvciIgLz4KPC9zdmc+Cg==",
-  items: {
+const modbusPanel = makeCollapsablePanel(
+  { en: "Modbus (Hybrid)", de: "Modbus (Hybrid)" },
+  {
     modbusInfo: {
       type: "staticText",
       text: {
@@ -179,11 +161,7 @@ const modbusTab = {
         de: "<b>Hybrid-Modus: Modbus TCP</b><br>Nutze Modbus TCP, um fl\xFCchtige Parameter (wie PV-Sollwerte oder SmartGrid) direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher der Anlage zu verschlei\xDFen. Sensordaten werden weiterhin detailliert \xFCber den nativen Port 8889 gelesen."
       },
       style: { marginBottom: "20px", fontSize: "14px" },
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     modbus_active: {
       type: "checkbox",
@@ -210,54 +188,34 @@ const modbusTab = {
       type: "divider",
       color: "primary",
       style: { marginBottom: "15px", marginTop: "15px" },
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     headerModbusHoldings: {
       type: "header",
       text: { en: "Select Holding Registers (Parameters)", de: "Holding-Register (Parameter) ausw\xE4hlen" },
       size: 4,
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     ...modbusHoldings,
-    // Dynamisch alle Holdings einfügen
     divider_modbus_coils: {
       type: "divider",
       color: "primary",
       style: { marginBottom: "15px", marginTop: "15px" },
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     headerModbusCoils: {
       type: "header",
       text: { en: "Select Coils (Switches)", de: "Coils (Schalter) ausw\xE4hlen" },
       size: 4,
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     ...modbusCoils
-    // Dynamisch alle Coils einfügen
-  }
-};
-const copTab = {
-  type: "panel",
-  label: { en: "Efficiency / COP", de: "Effizienz / COP" },
-  // Dein gewünschtes Icon:
-  icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxZW0iIGhlaWdodD0iMWVtIiB2aWV3Qm94PSIwIDAgMzIgMzIiPgoJPHBhdGggZD0iTTAgMGgzMnYzMkgweiIgZmlsbD0ibm9uZSIgLz4KCTxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTI4IDI4VjE1aC0ydjEzaC00VjE3aC0ydjExaC00di05aC0ydjloLTR2LTdIOHY3SDRWMkgydjI2YzAgMS4xLjkgMiAyIDJoMjZ2LTJ6bTAtMjR2N2gtMlY3LjQybC04LjI5IDguMjljLS4yLjE5LS40NS4yOS0uNzEuMjlzLS41MS0uMS0uNzEtLjI5TDEyIDExLjQxbC00LjI5IDQuM2wtMS40Mi0xLjQybDUtNWMuMzktLjM5IDEuMDMtLjM5IDEuNDIgMGw0LjI5IDQuM0wyNC41OCA2SDIxVjR6IiAvPgo8L3N2Zz4K",
-  items: {
+  },
+  { disabled: "data.operation_mode === 'readonly'" }
+);
+const copPanel = makeCollapsablePanel(
+  { en: "Efficiency / COP", de: "Effizienz / COP" },
+  {
     infoCop: {
       type: "staticText",
       text: {
@@ -265,41 +223,25 @@ const copTab = {
         de: "Berechne die Arbeitszahl (COP / JAZ) deiner W\xE4rmepumpe \xFCber verschiedene Zeitr\xE4ume (Heute, 7 Tage, Monat, Jahr). Du kannst daf\xFCr die internen Sch\xE4tzwerte der Anlage nutzen oder hochpr\xE4zise externe Z\xE4hler (z.B. Shelly 3EM) verlinken."
       },
       style: { marginBottom: "20px", fontSize: "14px" },
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     cop_calculation_active: {
       type: "checkbox",
       label: { en: "Enable COP / Efficiency calculation", de: "COP / Effizienz-Berechnung aktivieren" },
       default: false,
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     divider_cop1: {
       type: "divider",
       color: "primary",
       style: { marginBottom: "15px", marginTop: "15px" },
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     headerPower: {
       type: "header",
       text: { en: "1. Electrical Energy (Power Consumption)", de: "1. Elektrische Energie (Stromverbrauch)" },
       size: 4,
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     cop_source_power: {
       type: "select",
@@ -331,11 +273,7 @@ const copTab = {
       text: { en: "2. Thermal Energy (Heat Generation)", de: "2. Thermische Energie (W\xE4rmeerzeugung)" },
       size: 4,
       style: { marginTop: "20px" },
-      xs: 12,
-      sm: 12,
-      md: 12,
-      lg: 12,
-      xl: 12
+      ...FULL_WIDTH
     },
     cop_source_thermal: {
       type: "select",
@@ -363,31 +301,362 @@ const copTab = {
       xl: 6
     }
   }
-};
+);
+const heatingCircuitsPanel = makeCollapsablePanel("Heating Circuits (Balancing)", {
+  infoHeatingCircuits: {
+    type: "staticText",
+    text: "Optional hydraulic and thermal balancing assistant. Configure optional manifolds (e.g. Ground Floor / Upper Floor) with dedicated supply sensors, assign return sensors per circuit, and enter circuit lengths, flow rates, and optional room sensors. Snapshots are automatically captured during stable heating cycles.",
+    style: { marginBottom: "16px", fontSize: "14px" },
+    ...FULL_WIDTH
+  },
+  heating_circuits_enabled: {
+    type: "checkbox",
+    label: "Enable heating circuit monitoring & balancing",
+    default: false,
+    ...FULL_WIDTH
+  },
+  hc_stabilize_minutes: {
+    type: "number",
+    label: "Min. stabilization time (min)",
+    help: "Automatically extended if the calculated loop transit time is longer.",
+    default: 15,
+    min: 5,
+    max: 60,
+    hidden: "!data.heating_circuits_enabled",
+    xs: 12,
+    sm: 6,
+    md: 3,
+    lg: 3,
+    xl: 3
+  },
+  hc_target_spread: {
+    type: "number",
+    label: "Target spread \u0394T (K)",
+    default: 5,
+    min: 2,
+    max: 12,
+    step: 0.5,
+    hidden: "!data.heating_circuits_enabled",
+    xs: 12,
+    sm: 6,
+    md: 3,
+    lg: 3,
+    xl: 3
+  },
+  hc_pipe_inner_diameter_mm: {
+    type: "select",
+    label: "Standard pipe cross-section",
+    help: "Used with circuit length and flow rate to calculate water volume, transit time, and flow velocity.",
+    default: 12,
+    options: [
+      { label: "14 \xD7 2.0 mm (ID 10 mm \xB7 0.079 l/m)", value: 10 },
+      { label: "16 \xD7 2.0 mm (ID 12 mm \xB7 0.113 l/m)", value: 12 },
+      { label: "17 \xD7 2.0 mm (ID 13 mm \xB7 0.133 l/m)", value: 13 },
+      { label: "20 \xD7 2.0 mm (ID 16 mm \xB7 0.201 l/m)", value: 16 }
+    ],
+    hidden: "!data.heating_circuits_enabled",
+    xs: 12,
+    sm: 6,
+    md: 3,
+    lg: 3,
+    xl: 3
+  },
+  hc_total_flow_lpm: {
+    type: "number",
+    label: "Total flow rate (l/min, optional)",
+    help: "Leave at 0 to automatically sum the flow rates entered per heating circuit.",
+    default: 0,
+    min: 0,
+    max: 80,
+    step: 0.5,
+    hidden: "!data.heating_circuits_enabled",
+    xs: 12,
+    sm: 6,
+    md: 3,
+    lg: 3,
+    xl: 3
+  },
+  hc_total_flow_dp: {
+    type: "objectId",
+    label: "Live total flow sensor (l/min, optional)",
+    hidden: "!data.heating_circuits_enabled",
+    xs: 12,
+    sm: 12,
+    md: 6,
+    lg: 6,
+    xl: 6
+  },
+  headerManifolds: {
+    type: "header",
+    text: "Heating Manifolds (e.g. Ground Floor / Upper Floor, optional)",
+    size: 4,
+    hidden: "!data.heating_circuits_enabled",
+    ...FULL_WIDTH
+  },
+  heating_manifolds: {
+    type: "table",
+    label: "Manifolds with dedicated supply sensors",
+    hidden: "!data.heating_circuits_enabled",
+    ...FULL_WIDTH,
+    items: [
+      {
+        type: "text",
+        attr: "name",
+        title: "Manifold name (e.g. EG, OG)",
+        width: "180px"
+      },
+      {
+        type: "objectId",
+        attr: "supplyDp",
+        title: "Supply sensor (objectId)",
+        width: "280px"
+      },
+      {
+        type: "number",
+        attr: "offset",
+        title: "Offset (K)",
+        default: 0,
+        step: 0.1,
+        width: "95px"
+      },
+      {
+        type: "objectId",
+        attr: "flowDp",
+        title: "Manifold flow sensor (l/min, optional)",
+        width: "260px"
+      }
+    ]
+  },
+  headerCircuitsList: {
+    type: "header",
+    text: "Heating Circuits",
+    size: 4,
+    hidden: "!data.heating_circuits_enabled",
+    ...FULL_WIDTH
+  },
+  heating_circuits: {
+    type: "accordion",
+    label: "Heating circuits",
+    titleAttr: "name",
+    hidden: "!data.heating_circuits_enabled",
+    ...FULL_WIDTH,
+    items: [
+      {
+        type: "checkbox",
+        attr: "enabled",
+        label: "Active",
+        default: true,
+        xs: 6,
+        sm: 3,
+        md: 2,
+        lg: 2,
+        xl: 2
+      },
+      {
+        type: "text",
+        attr: "manifold",
+        label: "Manifold (e.g. EG, OG)",
+        xs: 6,
+        sm: 4,
+        md: 2,
+        lg: 2,
+        xl: 2
+      },
+      {
+        type: "text",
+        attr: "name",
+        label: "Circuit / Room",
+        xs: 12,
+        sm: 5,
+        md: 3,
+        lg: 3,
+        xl: 3
+      },
+      {
+        type: "objectId",
+        attr: "returnDp",
+        label: "Return temperature sensor",
+        xs: 12,
+        sm: 12,
+        md: 5,
+        lg: 5,
+        xl: 5
+      },
+      {
+        type: "number",
+        attr: "offset",
+        label: "Sensor offset (K)",
+        default: 0,
+        step: 0.1,
+        xs: 6,
+        sm: 4,
+        md: 2,
+        lg: 2,
+        xl: 2
+      },
+      {
+        type: "number",
+        attr: "lengthM",
+        label: "Circuit length (m)",
+        default: 0,
+        min: 0,
+        max: 250,
+        xs: 6,
+        sm: 4,
+        md: 2,
+        lg: 2,
+        xl: 2
+      },
+      {
+        type: "number",
+        attr: "currentFlowLpm",
+        label: "Flow rate (l/min)",
+        default: 0,
+        min: 0,
+        max: 10,
+        step: 0.1,
+        xs: 6,
+        sm: 4,
+        md: 2,
+        lg: 2,
+        xl: 2
+      },
+      {
+        type: "objectId",
+        attr: "roomTempDp",
+        label: "Room temperature sensor (optional)",
+        xs: 12,
+        sm: 8,
+        md: 4,
+        lg: 4,
+        xl: 4
+      },
+      {
+        type: "number",
+        attr: "roomTarget",
+        label: "Room target (\xB0C)",
+        default: 0,
+        min: 0,
+        max: 28,
+        step: 0.5,
+        xs: 6,
+        sm: 4,
+        md: 2,
+        lg: 2,
+        xl: 2
+      }
+    ]
+  }
+});
 const configPath = path.resolve(process.cwd(), "admin/jsonConfig.json");
 try {
   const currentConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
-  const newItems = {};
-  for (const key of Object.keys(currentConfig.items)) {
-    if (key === "idleTab") {
-      newItems.modbusTab = modbusTab;
+  const old = currentConfig.items || {};
+  const isLegacyLayout = Boolean(old.idleTab || old.modbusTab || old.objectsSettings);
+  if (isLegacyLayout) {
+    const connectionItems = {};
+    for (const [key, val] of Object.entries(old.connectionTab.items)) {
+      connectionItems[key] = val;
+      if (key === "infoModeModbus") {
+        connectionItems.panel_modbus = modbusPanel;
+      }
     }
-    if (key === "cycleOptimizationTab") {
-      newItems.copTab = copTab;
+    if (!connectionItems.panel_modbus) {
+      connectionItems.panel_modbus = modbusPanel;
     }
-    if (key === "objectsSettings") {
-      newItems[key] = objectsSettings;
-    } else if (key !== "copTab" && key !== "modbusTab") {
-      newItems[key] = currentConfig.items[key];
+    currentConfig.items = {
+      connectionTab: {
+        type: "panel",
+        label: "Connection",
+        icon: old.connectionTab.icon,
+        items: connectionItems
+      },
+      controlTab: {
+        type: "panel",
+        disabled: "data.operation_mode === 'readonly'",
+        label: "Control & Pumps",
+        icon: old.hupTab.icon,
+        items: {
+          panel_idle: makeCollapsablePanel("Idle Defaults", old.idleTab.items),
+          panel_hup: makeCollapsablePanel("HUP control", old.hupTab.items),
+          panel_zip: makeCollapsablePanel("Circulation pump", old.zipTab.items)
+        }
+      },
+      automationTab: {
+        type: "panel",
+        disabled: "data.operation_mode === 'readonly'",
+        label: "Automation & PV",
+        icon: old.pvTab.icon,
+        items: {
+          panel_pv: makeCollapsablePanel("PV / Surplus", old.pvTab.items),
+          panel_cycle_optimization: makeCollapsablePanel(
+            "Cycle Optimization",
+            old.cycleOptimizationTab.items
+          )
+        }
+      },
+      analyticsTab: {
+        type: "panel",
+        label: "Analytics & Circuits",
+        icon: old.copTab.icon,
+        items: {
+          panel_cop: copPanel,
+          panel_heating_circuits: heatingCircuitsPanel
+        }
+      },
+      dataTab: {
+        type: "panel",
+        label: "Data & History",
+        icon: old.historyTab.icon,
+        items: {
+          panel_history: makeCollapsablePanel("History & Charts (InfluxDB / SQL)", old.historyTab.items),
+          panel_custom_values: makeCollapsablePanel("Custom values", old.customValuesTab.items),
+          panel_objects_settings: objectsPanel
+        }
+      },
+      systemTab: {
+        type: "panel",
+        label: "System & Maintenance",
+        icon: SYSTEM_ICON,
+        items: {
+          panel_notifications: makeCollapsablePanel("Notifications", old.notifications.items),
+          panel_updates: makeCollapsablePanel("Updates", old.tab_updates.items),
+          panel_backup: makeCollapsablePanel("Backup & Diagnostics", old.backupTab.items)
+        }
+      }
+    };
+    console.log("\u2705 admin/jsonConfig.json erfolgreich von 14 auf 6 Haupt-Tabs migriert und gepatcht!");
+  } else {
+    if ((_a = old.connectionTab) == null ? void 0 : _a.items) {
+      if (old.connectionTab.items.panel_modbus) {
+        old.connectionTab.items.panel_modbus = modbusPanel;
+      } else {
+        const rebuilt = {};
+        for (const [k, v] of Object.entries(old.connectionTab.items)) {
+          rebuilt[k] = v;
+          if (k === "infoModeModbus") {
+            rebuilt.panel_modbus = modbusPanel;
+          }
+        }
+        if (!rebuilt.panel_modbus) {
+          rebuilt.panel_modbus = modbusPanel;
+        }
+        old.connectionTab.items = rebuilt;
+      }
     }
+    if ((_b = old.dataTab) == null ? void 0 : _b.items) {
+      old.dataTab.items.panel_objects_settings = objectsPanel;
+    }
+    if ((_c = old.analyticsTab) == null ? void 0 : _c.items) {
+      old.analyticsTab.items.panel_cop = copPanel;
+      old.analyticsTab.items.panel_heating_circuits = heatingCircuitsPanel;
+    }
+    console.log("\u2705 admin/jsonConfig.json erfolgreich im 6-Tab-Layout aktualisiert!");
   }
-  if (!newItems.copTab) {
-    newItems.copTab = copTab;
-  }
-  currentConfig.items = newItems;
-  fs.writeFileSync(configPath, JSON.stringify(currentConfig, null, "	"));
-  console.log("\u2705 admin/jsonConfig.json wurde erfolgreich automatisch gepatcht und sortiert!");
+  fs.writeFileSync(configPath, `${JSON.stringify(currentConfig, null, "	")}
+`, "utf8");
 } catch (err) {
   console.error("\u274C Fehler beim Patchen der jsonConfig.json:", err);
+  process.exit(1);
 }
 //# sourceMappingURL=generateConfig.js.map

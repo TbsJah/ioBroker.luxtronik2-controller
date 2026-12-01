@@ -1,0 +1,52 @@
+{
+	"manifestVersion": 1,
+	"tag": "luxtronik-heating-circuits",
+	"module": "./luxtronik-heating-circuits.js",
+	"name": {
+		"en": "Luxtronik Heating Circuits & Balancing",
+		"de": "Luxtronik Heizkreise & Abgleich"
+	},
+	"size": {
+		"width": 580,
+		"height": 380
+	},
+	"settings": {
+		"type": "panel",
+		"items": {
+			"instance": {
+				"type": "instance",
+				"adapter": "luxtronik2-controller",
+				"label": {
+					"en": "Adapter instance",
+					"de": "Adapter-Instanz"
+				}
+			},
+			"title": {
+				"type": "text",
+				"default": "Heizkreise & Thermischer Abgleich",
+				"label": {
+					"en": "Title",
+					"de": "Titel"
+				}
+			},
+			"defaultMode": {
+				"type": "select",
+				"default": "snapshot",
+				"options": [
+					{
+						"label": { "en": "Stable Snapshot", "de": "Stabiler Snapshot" },
+						"value": "snapshot"
+					},
+					{
+						"label": { "en": "Live values", "de": "Live-Werte" },
+						"value": "live"
+					}
+				],
+				"label": {
+					"en": "Default view",
+					"de": "Standard-Ansicht"
+				}
+			}
+		}
+	}
+}

@@ -34,6 +34,7 @@ import {
 	pvWaitingForCycleEnd,
 } from './pvManager';
 
+import { HeatingCircuitManager } from './heatingCircuitManager';
 import { syncHistoryLogging } from './historyConfigurator';
 import { dumpAllRawToLog, queueWrite, readAllRaw } from './rawFunctions';
 import { STATE_MAPPING, getDpPath } from './stateMapping';
@@ -109,7 +110,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	private forcedHeatingReason: string = '';
 	/** Merkt sich den ursprünglichen WW-Sollwert, falls forceSoll temporär erhöht hat */
 	public forcedWwOriginalTarget: number | null = null;
-
+	/** Verwaltet optionale externe Heizkreis-Sensoren für den hydraulisch-thermischen Abgleich */
+	private heatingCircuitManager: HeatingCircuitManager | null = null;
 	/**
 	 * Initializes a new instance of the Luxtronik2Controller class.
 	 *
@@ -352,6 +354,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			);
 		}
 		await syncHistoryLogging(this);
+		this.heatingCircuitManager = new HeatingCircuitManager(this);
+		await this.heatingCircuitManager.init();
 
 		if (config.update_check_active === true) {
 			this.setTimeout(() => {
@@ -1400,6 +1404,19 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			await processCopData(this, currentBzVal);
 
 			await this.runOptimizationSchedule(rawValues, rawParams);
+			if (this.heatingCircuitManager) {
+				const [bzSt, vd1St, vlSt, rlSt] = await Promise.all([
+					this.getStateAsync('Information.08_OperatingState.WP_BZ_akt'),
+					this.getStateAsync('Information.03_Outputs.VD1out'),
+					this.getStateAsync('Information.01_Temperatures.temperature_supply'),
+					this.getStateAsync('Information.01_Temperatures.temperature_return'),
+				]);
+				const bzAkt = typeof bzSt?.val === 'number' ? bzSt.val : null;
+				const vd1Active = Boolean(vd1St?.val);
+				const supplyTemp = typeof vlSt?.val === 'number' ? vlSt.val : null;
+				const returnTemp = typeof rlSt?.val === 'number' ? rlSt.val : null;
+				await this.heatingCircuitManager.onHeatpumpPoll(bzAkt, vd1Active, supplyTemp, returnTemp);
+			}
 		} catch (err: any) {
 			this.errorCount++;
 			writeLog(
@@ -1664,6 +1681,10 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 				await this.modbusManager.writeRegister(register, Number(valueToWrite), isCoil);
 				return;
+			}
+
+			if (this.heatingCircuitManager) {
+				await this.heatingCircuitManager.handleForeignStateChange(id, state);
 			}
 
 			const targetWriteId = parseInt(definition.luxWriteId, 10);

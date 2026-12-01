@@ -33,6 +33,7 @@ var import_modbusManager = require("./modbusManager");
 var import_notificationManager = require("./notificationManager");
 var import_objectManager = require("./objectManager");
 var import_pvManager = require("./pvManager");
+var import_heatingCircuitManager = require("./heatingCircuitManager");
 var import_historyConfigurator = require("./historyConfigurator");
 var import_rawFunctions = require("./rawFunctions");
 var import_stateMapping = require("./stateMapping");
@@ -88,6 +89,8 @@ class Luxtronik2Controller extends utils.Adapter {
   forcedHeatingReason = "";
   /** Merkt sich den ursprünglichen WW-Sollwert, falls forceSoll temporär erhöht hat */
   forcedWwOriginalTarget = null;
+  /** Verwaltet optionale externe Heizkreis-Sensoren für den hydraulisch-thermischen Abgleich */
+  heatingCircuitManager = null;
   /**
    * Initializes a new instance of the Luxtronik2Controller class.
    *
@@ -287,6 +290,8 @@ class Luxtronik2Controller extends utils.Adapter {
       );
     }
     await (0, import_historyConfigurator.syncHistoryLogging)(this);
+    this.heatingCircuitManager = new import_heatingCircuitManager.HeatingCircuitManager(this);
+    await this.heatingCircuitManager.init();
     if (config.update_check_active === true) {
       this.setTimeout(() => {
         void (0, import_updateManager.checkFirmwareUpdate)(this);
@@ -1090,6 +1095,19 @@ class Luxtronik2Controller extends utils.Adapter {
       (0, import_logger.writeLog)(`=> Rufe jetzt den COP Manager auf. BZ ist: ${currentBzVal}`, "debug");
       await (0, import_copManager.processCopData)(this, currentBzVal);
       await this.runOptimizationSchedule(rawValues, rawParams);
+      if (this.heatingCircuitManager) {
+        const [bzSt, vd1St, vlSt, rlSt] = await Promise.all([
+          this.getStateAsync("Information.08_OperatingState.WP_BZ_akt"),
+          this.getStateAsync("Information.03_Outputs.VD1out"),
+          this.getStateAsync("Information.01_Temperatures.temperature_supply"),
+          this.getStateAsync("Information.01_Temperatures.temperature_return")
+        ]);
+        const bzAkt = typeof (bzSt == null ? void 0 : bzSt.val) === "number" ? bzSt.val : null;
+        const vd1Active = Boolean(vd1St == null ? void 0 : vd1St.val);
+        const supplyTemp = typeof (vlSt == null ? void 0 : vlSt.val) === "number" ? vlSt.val : null;
+        const returnTemp = typeof (rlSt == null ? void 0 : rlSt.val) === "number" ? rlSt.val : null;
+        await this.heatingCircuitManager.onHeatpumpPoll(bzAkt, vd1Active, supplyTemp, returnTemp);
+      }
     } catch (err) {
       this.errorCount++;
       (0, import_logger.writeLog)(
@@ -1304,6 +1322,9 @@ class Luxtronik2Controller extends utils.Adapter {
         const register = definition.modbus.register;
         await this.modbusManager.writeRegister(register, Number(valueToWrite), isCoil);
         return;
+      }
+      if (this.heatingCircuitManager) {
+        await this.heatingCircuitManager.handleForeignStateChange(id, state);
       }
       const targetWriteId = parseInt(definition.luxWriteId, 10);
       if (isNaN(targetWriteId) || targetWriteId >= 9990) {
