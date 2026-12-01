@@ -103,6 +103,12 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- Fixed false short-circuit warnings in `HeatingCircuitManager` during heat pump idle/standstill by gating hydraulic evaluations behind a valid snapshot or active stable heating cycle (added `waiting_cycle` status) and requiring a positive return temperature deviation above average instead of triggering on low spread alone
+- Updated `<luxtronik-heating-circuits>` to display a neutral `Warte auf Takt` badge for `waiting_cycle` and exclude waiting circuits from the issues-only filter
+
 ### 1.5.0 (2026-12-01)
 
 - Added optional **Heating Circuits & Balancing Assistant** (`Information.18_HeatingCircuits.*`) supporting external return and room temperature sensors (MQTT, Zigbee, ESPHome, 1-Wire, etc.) with per-sensor calibration offsets

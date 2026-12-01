@@ -418,7 +418,14 @@ class HeatingCircuitManager {
       const flowVelocityMs = flowForTransit !== null && flowForTransit > 0 ? roundTo(flowForTransit / 60 / literPerMeter, 2) : null;
       const expectedArrivalTs = this.heatingStartTs !== null && transitTimeMin !== null ? Math.round(this.heatingStartTs + transitTimeMin * 6e4) : null;
       const frontArrived = expectedArrivalTs !== null && now >= expectedArrivalTs;
-      const { status, recommendation } = this.evaluateCircuit(devToAvg, evalSpread, roomDev, targetSpread);
+      const hasValidHydraulicBasis = c.stableReturn !== null || this.isStableHeating;
+      const { status, recommendation } = this.evaluateCircuit(
+        devToAvg,
+        evalSpread,
+        roomDev,
+        targetSpread,
+        hasValidHydraulicBasis
+      );
       const entry = {
         id: c.id,
         name: c.cfg.name || c.id,
@@ -624,10 +631,26 @@ class HeatingCircuitManager {
    * @param spread - Spreizung ΔT des Kreises (K)
    * @param roomDev - Abweichung der Raumtemperatur zur Zieltemperatur (K)
    * @param targetSpread - Konfigurierte Ziel-Spreizung (K)
+   * @param hasValidHydraulicBasis - True, wenn ein stabiler Snapshot oder aktiver stabiler Heiztakt vorliegt
    */
-  evaluateCircuit(devToAvg, spread, roomDev, targetSpread) {
+  evaluateCircuit(devToAvg, spread, roomDev, targetSpread, hasValidHydraulicBasis) {
     if (devToAvg === null && roomDev === null) {
       return { status: "no_data", recommendation: "Warte auf Messwerte" };
+    }
+    if (!hasValidHydraulicBasis) {
+      if (roomDev !== null) {
+        if (roomDev >= 0.5) {
+          return {
+            status: "throttle_room_warm",
+            recommendation: "Raum zu warm (Hydraulik wartet auf Heiztakt)"
+          };
+        }
+        if (roomDev <= -0.5) {
+          return { status: "open_room_cold", recommendation: "Raum zu kalt (Hydraulik wartet auf Heiztakt)" };
+        }
+        return { status: "waiting_cycle", recommendation: "Raum im Ziel \u2013 Hydraulik wartet auf Heiztakt" };
+      }
+      return { status: "waiting_cycle", recommendation: "Warte auf stabilen Heiztakt f\xFCr Hydraulik-Abgleich" };
     }
     if (roomDev !== null) {
       if (roomDev >= 0.5) {
@@ -645,7 +668,7 @@ class HeatingCircuitManager {
           recommendation: "Raum zu kalt trotz gutem RL \u2192 Heizkurve pr\xFCfen"
         };
       }
-      if (devToAvg !== null && devToAvg >= 1.5 || spread !== null && spread <= 2) {
+      if (devToAvg !== null && (devToAvg >= 1.5 || devToAvg >= 0.8 && spread !== null && spread <= 2)) {
         return {
           status: "warn_shortcircuit",
           recommendation: "Raum OK, aber Kurzschluss-Verdacht \u2192 leicht drosseln"
@@ -653,10 +676,11 @@ class HeatingCircuitManager {
       }
       return { status: "ok", recommendation: "Thermisch im Ziel" };
     }
-    if (devToAvg !== null && devToAvg >= 1 || spread !== null && spread <= targetSpread - 2) {
+    const lowSpreadLimit = Math.min(2, targetSpread - 2);
+    if (devToAvg !== null && (devToAvg >= 1 || devToAvg >= 0.5 && spread !== null && spread <= lowSpreadLimit)) {
       return { status: "throttle_shortcircuit", recommendation: "Kurzschluss / RL zu warm \u2192 drosseln" };
     }
-    if (devToAvg !== null && devToAvg <= -1 || spread !== null && spread >= targetSpread + 2) {
+    if (devToAvg !== null && (devToAvg <= -1 || devToAvg <= -0.5 && spread !== null && spread >= targetSpread + 2)) {
       return { status: "open_undersupplied", recommendation: "Unterversorgt / RL zu kalt \u2192 \xF6ffnen" };
     }
     return { status: "ok", recommendation: "Hydraulisch ausgeglichen" };

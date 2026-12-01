@@ -14,6 +14,7 @@ const STATUS_STYLE = {
 	open_room_cold: { cls: 'cold', short: 'Öffnen' },
 	check_curve_cold: { cls: 'warn', short: 'Heizkurve' },
 	no_data: { cls: 'muted', short: 'Keine Daten' },
+	waiting_cycle: { cls: 'muted', short: 'Warte auf Takt' },
 };
 
 class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
@@ -543,7 +544,9 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 				data.maxTransitTimeMin > 0 ? `Einschwingz. ${data.effectiveStabilizeMin} m` : 'Kein Heiztakt';
 		}
 
-		const visible = this._onlyIssues ? data.circuits.filter(c => c.status !== 'ok') : data.circuits;
+		const visible = this._onlyIssues
+			? data.circuits.filter(c => c.status !== 'ok' && c.status !== 'waiting_cycle')
+			: data.circuits;
 		if (visible.length === 0) {
 			const empty = document.createElement('div');
 			empty.className = 'empty';
