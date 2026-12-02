@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 1.6.0 (2026-12-02)
 
 - Added missing cooling configuration parameters (`cooling_release_temperature` `P0110`, `cooling_start_after_hours` `P0850`, `cooling_stop_after_hours` `P0851`) under `Settings.12_Cooling`
 - Improved cooling visibility detection (`visiIndex: 5`): automatically keeps cooling datapoints visible even when the controller reports `RAW 3005 [5] = 0` (e.g. while `cooling_operation_mode = 0`) if cooling operating hours (`C0066`), active cooling status, cooling mode, or cooling energy counters are present, and added a clarifying help hint to `filter_visibility`
@@ -139,10 +138,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 - Added **History & Charts (InfluxDB / SQL)** configuration tab (`src/historyConfigurator.ts`, `admin/jsonConfig.json`) to automatically enable or disable history logging for timeline and chart datapoints while preserving existing retention and interval settings
 - Added `@iobroker/web-components` widget `<luxtronik-cycle-timeline>` for Aura, VIS-2, and WebUI displaying a 3-track live timeline (Compressor 1, Operating Mode, and Adapter/PV Override) with configurable timeframes (`1h`–`24h`), duration tooltips, and color legend
-
-### 1.3.4 (2026-11-28)
-
-- (Thanks igorz2208) * Fixed monotonic counter guard in `updateData()` (`src/main.ts`) to apply only to read-only `kWh` energy counters so live power values (`current_power_consumption`) and power limit settings (`power_limit_value`, `thermal_power_limit_*`) properly follow decreasing values
 
 ## License
 
