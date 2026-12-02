@@ -349,11 +349,16 @@ export async function cleanupCustomStates(
 	const config = adapter.config;
 	const customStates = (config.custom_states as CustomStateConfig[]) || [];
 
-	const activeIds = new Set(
-		customStates
-			.filter(c => c.active && c.luxId !== undefined && c.luxId !== '' && !isNaN(Number(c.luxId)) && c.name)
-			.map(c => `Custom.${sanitizeName(c.name)}`),
-	);
+	const activeIds = new Set<string>();
+	for (const c of customStates) {
+		if (!c.active || c.luxId === undefined || c.luxId === '' || isNaN(Number(c.luxId)) || !c.name) {
+			continue;
+		}
+		const clean = sanitizeName(c.name);
+		if (clean) {
+			activeIds.add(`Custom.${clean}`);
+		}
+	}
 
 	try {
 		const objects = cachedObjects ?? (await adapter.getAdapterObjectsAsync());
@@ -559,21 +564,35 @@ export async function ensureAllObjectsExist(
 
 /**
  * Erzeugt die vom Benutzer in der Konfiguration definierten Custom-Datenpunkte.
+ * Erkennt Namenskollisionen nach ID-Bereinigung und aktualisiert Objekte nur bei echten Änderungen.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param cachedObjects Optionaler, bereits geladener Objektbaum zur Vermeidung mehrfacher DB-Reads.
  * @returns Ein Promise, das nach Abschluss der Erstellung aufgelöst wird.
  */
-export async function ensureCustomObjectsExist(adapter: LuxtronikAdapter): Promise<void> {
+export async function ensureCustomObjectsExist(
+	adapter: LuxtronikAdapter,
+	cachedObjects?: Record<string, ioBroker.Object>,
+): Promise<void> {
 	const config = adapter.config;
 	const customStates = (config.custom_states as CustomStateConfig[]) || [];
 
+	const existingObjects = cachedObjects ?? (await adapter.getAdapterObjectsAsync());
+
 	if (customStates.some(c => c.active)) {
-		await adapter.setObjectNotExistsAsync('Custom', {
-			type: 'channel',
-			common: { name: 'Custom values' },
-			native: {},
-		});
+		const customRootFullId = `${adapter.namespace}.Custom`;
+		if (!existingObjects[customRootFullId]) {
+			const rootObj: ioBroker.SettableObject = {
+				type: 'channel',
+				common: { name: 'Custom values' },
+				native: {},
+			};
+			await adapter.setObjectNotExistsAsync('Custom', rootObj);
+			existingObjects[customRootFullId] = { ...rootObj, _id: customRootFullId } as ioBroker.Object;
+		}
 	}
+
+	const seenCustomIds = new Map<string, string>();
 
 	for (const custom of customStates) {
 		if (
@@ -586,7 +605,27 @@ export async function ensureCustomObjectsExist(adapter: LuxtronikAdapter): Promi
 			continue;
 		}
 
-		const stateId = `Custom.${sanitizeName(custom.name)}`;
+		const sanitized = sanitizeName(custom.name);
+		if (!sanitized) {
+			writeLog(
+				`[Custom] Skipping custom datapoint '${custom.name}' because sanitized ID is empty.`,
+				'warn',
+			);
+			continue;
+		}
+
+		const stateId = `Custom.${sanitized}`;
+		const prevName = seenCustomIds.get(stateId);
+		if (prevName !== undefined) {
+			writeLog(
+				`[Custom] Naming collision detected: '${custom.name}' and '${prevName}' both resolve to '${stateId}'. Skipping duplicate entry!`,
+				'warn',
+			);
+			continue;
+		}
+		seenCustomIds.set(stateId, custom.name);
+
+		const fullId = `${adapter.namespace}.${stateId}`;
 		let role = 'state';
 		const targetType: ioBroker.CommonType = custom.type === 'datetime' ? 'string' : custom.type;
 		const isWritable = custom.source === 'parameter';
@@ -601,6 +640,11 @@ export async function ensureCustomObjectsExist(adapter: LuxtronikAdapter): Promi
 			role = 'value.time';
 		}
 
+		const parsedFactor =
+			custom.factor !== undefined && custom.factor !== null && custom.factor !== ''
+				? parseCustomFactor(custom.factor)
+				: null;
+
 		const objDef = {
 			type: 'state' as const,
 			common: {
@@ -614,19 +658,40 @@ export async function ensureCustomObjectsExist(adapter: LuxtronikAdapter): Promi
 			native: {
 				luxId: Number(custom.luxId),
 				source: custom.source,
-				factor:
-					custom.factor !== undefined && custom.factor !== null && custom.factor !== ''
-						? parseCustomFactor(custom.factor)
-						: null,
+				factor: parsedFactor,
 				customType: custom.type,
 			},
 		};
 
-		if (!adapter.createdStates.has(stateId)) {
+		const existingObj = existingObjects[fullId];
+		if (!existingObj) {
 			await adapter.setObjectNotExistsAsync(stateId, objDef);
-			adapter.createdStates.add(stateId);
+			existingObjects[fullId] = { ...objDef, _id: fullId } as ioBroker.Object;
+		} else {
+			const exCommon = (existingObj.common || {}) as Record<string, any>;
+			const exNative = (existingObj.native || {}) as Record<string, any>;
+
+			const needsUpdate =
+				exCommon.name !== objDef.common.name ||
+				exCommon.type !== objDef.common.type ||
+				exCommon.role !== objDef.common.role ||
+				(exCommon.unit || '') !== objDef.common.unit ||
+				exCommon.read !== objDef.common.read ||
+				exCommon.write !== objDef.common.write ||
+				exNative.luxId !== objDef.native.luxId ||
+				exNative.source !== objDef.native.source ||
+				exNative.factor !== objDef.native.factor ||
+				exNative.customType !== objDef.native.customType;
+
+			if (needsUpdate) {
+				await adapter.extendObject(stateId, { common: objDef.common, native: objDef.native });
+				existingObj.common = { ...existingObj.common, ...objDef.common };
+				existingObj.native = { ...existingObj.native, ...objDef.native };
+				writeLog(`[Custom] Properties of '${stateId}' updated.`, 'debug');
+			}
 		}
-		await adapter.extendObject(stateId, { common: objDef.common, native: objDef.native });
+
+		adapter.createdStates.add(stateId);
 
 		if (isWritable) {
 			adapter.subscribeStates(stateId);
