@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 1.7.0 (2026-12-02)
 
 - Hardened hardware write safety across `rawFunctions.ts`, `modbusManager.ts`, and `main.ts`: added central input validation (rejecting `NaN`, `Infinity`, invalid parameter IDs, and Int32/Int16 overflows instead of serializing `0`), explicit error propagation for firmware-protected (`V1.90`/`V2.90`) and failed Modbus/TCP writes, serialized TCP read/write queuing, and proper buffering for fragmented TCP write responses
 - Hardened circulation pump (ZIP) control in `zipManager.ts` and `main.ts`: serialized concurrent ZIP operations to prevent corrupting `originalZipConfig`, enforced persistent crash-recovery storage (`hidden.zip_original_config`) before any controller modification with automatic startup recovery, added rollback for partial deaeration writes, isolated per-relay shutdown error handling (keeping `Virtual_ZIP_Status = true` on unconfirmed stops), prioritized ZIP shutdown during `onUnload()`, and fixed overnight schedule windows (`22:00–06:00`) including previous-day overhang
@@ -146,11 +145,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Added `@iobroker/web-components` widget `<luxtronik-cycle-timeline>` for Aura, VIS-2, and WebUI displaying a 3-track live timeline (Compressor 1, Operating Mode, and Adapter/PV Override) with selectable timeframes (`1h`–`24h`), duration tooltips, color legend, and automatic history instance detection
 - Fixed monotonic counter guard in `updateData()` (`src/main.ts`) to apply only to read-only `kWh` energy counters so live power consumption (`current_power_consumption`) and power limit settings properly follow decreasing values
 - Updated `@iobroker/testing` to `6.3.4` for CI workflow compatibility
-
-### 1.4.0 (2026-11-30)
-
-- Added **History & Charts (InfluxDB / SQL)** configuration tab (`src/historyConfigurator.ts`, `admin/jsonConfig.json`) to automatically enable or disable history logging for timeline and chart datapoints while preserving existing retention and interval settings
-- Added `@iobroker/web-components` widget `<luxtronik-cycle-timeline>` for Aura, VIS-2, and WebUI displaying a 3-track live timeline (Compressor 1, Operating Mode, and Adapter/PV Override) with configurable timeframes (`1h`–`24h`), duration tooltips, and color legend
 
 ## License
 
