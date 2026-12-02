@@ -1924,7 +1924,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				definition.role === 'value.datetime' ||
 				definition.role === 'value.time'
 			) {
-				valueToWrite = timeStringToSeconds(state.val);
+				valueToWrite = timeStringToSeconds(state.val, definition.isDurationFormat === true);
 			} else if (appliedFactor && typeof state.val === 'number') {
 				valueToWrite = state.val * appliedFactor;
 			}
