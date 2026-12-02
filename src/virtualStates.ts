@@ -3,6 +3,60 @@ import { ERROR_CODES, HP_TYPES, OUTAGE_CODES, STATE_HEATING, STATE_LINE_1, STATE
 import { writeLog } from './logger';
 import { type CustomStateConfig, parseCustomFactor, sanitizeName } from './objectManager';
 import { getDpPath, getLuxIdByKey } from './stateMapping';
+
+const SUM_ZERO_RESET_CONFIRM_POLLS = 3;
+
+/** Entprellung gegen kurzzeitige 0-Ausreißer bei Summenzählern je Adapter-Instanz */
+const sumZeroDropStreaks = new WeakMap<AdapterInstance, Map<string, number>>();
+/** Cache der zuletzt geschriebenen Timer-Tabellen-JSONs je Adapter-Instanz (spart 30 DB-Aufrufe pro Poll) */
+const timerTableJsonCache = new WeakMap<AdapterInstance, Map<string, string>>();
+
+function getSumZeroStreakMap(adapter: AdapterInstance): Map<string, number> {
+	let map = sumZeroDropStreaks.get(adapter);
+	if (!map) {
+		map = new Map<string, number>();
+		sumZeroDropStreaks.set(adapter, map);
+	}
+	return map;
+}
+
+function getTimerCacheMap(adapter: AdapterInstance): Map<string, string> {
+	let map = timerTableJsonCache.get(adapter);
+	if (!map) {
+		map = new Map<string, string>();
+		timerTableJsonCache.set(adapter, map);
+	}
+	return map;
+}
+
+function readFiniteNonNegative(state: ioBroker.State | null | undefined): number | null {
+	if (!state || state.val === null || state.val === undefined || state.val === '') {
+		return null;
+	}
+	if (typeof state.val === 'number') {
+		return Number.isFinite(state.val) && state.val >= 0 ? state.val : null;
+	}
+	if (typeof state.val === 'string') {
+		const parsed = Number(state.val.trim().replace(',', '.'));
+		return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+	}
+	return null;
+}
+
+function formatSecondsToHHMM(seconds: number): string {
+	if (!Number.isFinite(seconds) || seconds < 0) {
+		return '00:00';
+	}
+	const clamped = Math.min(86400, Math.floor(seconds));
+	const h = Math.floor(clamped / 3600)
+		.toString()
+		.padStart(2, '0');
+	const m = Math.floor((clamped % 3600) / 60)
+		.toString()
+		.padStart(2, '0');
+	return `${h}:${m}`;
+}
+
 // ==========================================
 // CALCULATIONS (DRY-Principle)
 // ==========================================
@@ -10,6 +64,7 @@ import { getDpPath, getLuxIdByKey } from './stateMapping';
 /**
  * Universal helper function to add two values from the ioBroker state tree,
  * with an automatic fallback to raw values if individual states are disabled.
+ * Distinguishes missing states from genuine meter resets instead of freezing sums permanently.
  *
  * @param adapter - ioBroker adapter instance
  * @param sourceId1 - Path of the first source state
@@ -40,25 +95,75 @@ async function calculateSum(
 			adapter.getStateAsync(targetId),
 		]);
 
-		let val1 = state1 && typeof state1.val === 'number' ? state1.val : 0;
-		let val2 = state2 && typeof state2.val === 'number' ? state2.val : 0;
+		let val1 = readFiniteNonNegative(state1);
+		let val2 = readFiniteNonNegative(state2);
 
-		// Fallback auf rawValues, falls die Einzel-States im Baum deaktiviert sind oder 0 liefern
-		if ((val1 === 0 || val2 === 0) && rawValues && rawIndex1 !== undefined && rawIndex2 !== undefined) {
+		const config = adapter.config as Record<string, any>;
+		const rawParamsCache = (adapter as any).currentRawParams as number[] | undefined;
+		const includeZwe = config.include_zwe_in_heating_energy === true;
+		const zweKwh =
+			includeZwe &&
+			rawParamsCache &&
+			typeof rawParamsCache[1059] === 'number' &&
+			Number.isFinite(rawParamsCache[1059]) &&
+			rawParamsCache[1059] > 0
+				? Math.round((rawParamsCache[1059] / 10) * 100) / 100
+				: 0;
+
+		// Fallback auf rawValues nur für fehlende (deaktivierte) Einzel-States
+		if (rawValues && rawIndex1 !== undefined && val1 === null) {
 			const rawVal1 = rawValues[rawIndex1];
-			const rawVal2 = rawValues[rawIndex2];
-			if (rawVal1 !== undefined && rawVal2 !== undefined) {
+			if (typeof rawVal1 === 'number' && Number.isFinite(rawVal1) && rawVal1 >= 0) {
 				val1 = rawVal1 * factor;
+				if (zweKwh > 0 && (rawIndex1 === 151 || rawIndex1 === 1136)) {
+					val1 += zweKwh;
+				}
+			}
+		}
+
+		if (rawValues && rawIndex2 !== undefined && val2 === null) {
+			const rawVal2 = rawValues[rawIndex2];
+			if (typeof rawVal2 === 'number' && Number.isFinite(rawVal2) && rawVal2 >= 0) {
 				val2 = rawVal2 * factor;
 			}
 		}
 
-		const newSum = Math.round((val1 + val2) * 100) / 100;
-		const currentVal = currentState && typeof currentState.val === 'number' ? currentState.val : 0;
-
-		if (newSum >= currentVal) {
-			await adapter.setStateChangedAsync(targetId, newSum, true);
+		// Fehlt eine der beiden Quellen komplett, Gesamtsumme nicht mit einer Teilsumme verfälschen
+		if (val1 === null || val2 === null) {
+			return;
 		}
+
+		const newSum = Math.round((val1 + val2) * 100) / 100;
+		const currentVal = readFiniteNonNegative(currentState);
+		const streaks = getSumZeroStreakMap(adapter);
+
+		if (currentVal !== null && newSum < currentVal) {
+			if (newSum === 0) {
+				// Reiner 0-Einbruch: gegen kurzzeitige Auslese-Ausreißer entprellen
+				const nextStreak = (streaks.get(targetId) ?? 0) + 1;
+				if (nextStreak < SUM_ZERO_RESET_CONFIRM_POLLS) {
+					streaks.set(targetId, nextStreak);
+					writeLog(
+						`Ignored transient zero drop for ${logName} (${currentVal} -> 0 kWh, ${nextStreak}/${SUM_ZERO_RESET_CONFIRM_POLLS}).`,
+						'debug',
+					);
+					return;
+				}
+				streaks.delete(targetId);
+				writeLog(`Confirmed zero meter reset for ${logName} (${currentVal} -> 0 kWh). Updating total.`, 'info');
+			} else {
+				// Beide Quellen liefern gültige positive Werte (z. B. nach echtem Zähler-Reset oder ZWE-Umschaltung)
+				streaks.delete(targetId);
+				writeLog(
+					`Detected meter reset or adjustment for ${logName} (${currentVal} -> ${newSum} kWh). Updating total.`,
+					'info',
+				);
+			}
+		} else {
+			streaks.delete(targetId);
+		}
+
+		await adapter.setStateChangedAsync(targetId, newSum, true);
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`Error calculating ${logName}: ${msg}`, 'error');
@@ -250,8 +355,15 @@ export async function calculateTemperatureSpread(adapter: AdapterInstance): Prom
 			adapter.getStateAsync(ruecklaufPath),
 		]);
 
-		if (vorlaufState && ruecklaufState && vorlaufState.val !== null && ruecklaufState.val !== null) {
-			const spreizung = parseFloat((Number(vorlaufState.val) - Number(ruecklaufState.val)).toFixed(2));
+		if (
+			vorlaufState &&
+			ruecklaufState &&
+			typeof vorlaufState.val === 'number' &&
+			typeof ruecklaufState.val === 'number' &&
+			Number.isFinite(vorlaufState.val) &&
+			Number.isFinite(ruecklaufState.val)
+		) {
+			const spreizung = parseFloat((vorlaufState.val - ruecklaufState.val).toFixed(2));
 			const targetSpreadPath = getDpPath('spreizung_vorlauf_ruecklauf');
 			if (targetSpreadPath) {
 				await adapter.setStateChangedAsync(targetSpreadPath, spreizung, true);
@@ -329,7 +441,7 @@ export async function updateStatusStrings(
 		const thresholdHeatingLimit = (rawParams[getLuxIdByKey('thresholdHeatingLimit')] ?? 15) / 10;
 		const temperature_target_return = (rawValues[getLuxIdByKey('temperature_target_return')] ?? 15) / 10;
 
-		// NEU: Parallelverschiebung auslesen
+		// Parallelverschiebung auslesen
 		const Parallelverschiebung = (rawParams[getLuxIdByKey('heating_temperature')] ?? 0) / 10;
 
 		let heatingStr = stateHeatingMap[opStateHeatingVal] || `Unknown (${opStateHeatingVal})`;
@@ -351,18 +463,15 @@ export async function updateStatusStrings(
 			} else if (opStateHeatingVal === 0) {
 				// Zustand 0: Laut Luxtronik-Uhrzeit befindet sich die Anlage im "Absenk"-Zeitfenster
 				if (Absenkung !== 0) {
-					// Es ist wirklich eine Absenkung konfiguriert
 					const vorzeichen = Absenkung > 0 ? '-' : '+';
 					heatingStr = `${stateHeatingMap[0]} ${vorzeichen}${Math.abs(Absenkung)} °C`;
 				} else {
-					// Absenkung steht auf 0K (Anlage läuft einfach regulär weiter)
 					heatingStr = lang === 'de' ? 'Normal (Zeitprogramm)' : 'Normal (Timer)';
 				}
 			} else if (opStateHeatingVal === 1) {
 				// Zustand 1: Laut Luxtronik-Uhrzeit befindet sich die Anlage im "Normal"-Zeitfenster
 				heatingStr = stateHeatingMap[1] || 'Normal';
 
-				// Zusatzinfo: War die Anlage eigentlich abgesenkt, heizt aber wegen der Außentemperatur trotzdem normal?
 				if (BetriebsartHeizung === 0 && Außentemperatur < AbsenkungMax) {
 					const textNormal = lang === 'de' ? ' da AT' : ' because outside temp';
 					heatingStr += `${textNormal} < ${AbsenkungMax} °C`;
@@ -477,7 +586,6 @@ export async function updateStatusStrings(
 
 		// Boolean Prüfung für Freigabe (Index 146 / ID_WEB_FreigabKuehl)
 		const rawFreigabe = rawValues[getLuxIdByKey('ID_WEB_FreigabKuehl') ?? 146];
-		// Fängt sowohl '1/0' als Zahl als auch echte true/false Booleans sicher ab
 		const isReleased = rawFreigabe === 1 || String(rawFreigabe).toLowerCase() === 'true';
 
 		// Aktueller Betriebszustand der Wärmepumpe (Index 80 / WP_BZ_akt)
@@ -489,17 +597,13 @@ export async function updateStatusStrings(
 			coolingStr = lang === 'de' ? 'Aus' : 'Off';
 		} else if (coolingOpMode === 1) {
 			if (currentStateCode === 7) {
-				// PRIORITÄT 1: Betriebszustand ist 7 (Wärmepumpe kühlt AKTIV)
 				coolingStr = lang === 'de' ? `Kühlen seit ${zeitStringText}` : `Cooling since ${zeitStringText}`;
 			} else if (coolingReleaseTemp > Außentemperatur) {
-				// PRIORITÄT 2: Zu kalt draußen (Außentemperatur unter Freigabetemperatur)
 				const textKuehlgrenze = lang === 'de' ? 'Kühlgrenze' : 'Cooling limit';
 				coolingStr = `${textKuehlgrenze} (${coolingReleaseTemp.toFixed(1)} °C)`;
 			} else if (!isReleased) {
-				// PRIORITÄT 3: Warm genug, aber Freigabe-Boolean ist noch false (Timer zählt noch runter)
 				coolingStr = lang === 'de' ? 'Wartet auf Timer-Freigabe' : 'Waiting for timer release';
 			} else {
-				// PRIORITÄT 4: Warm genug UND Freigabe ist erteilt, aber Anlage kühlt gerade nicht (Kein Bedarf im Haus)
 				coolingStr = lang === 'de' ? 'Keine Anforderung / Bereit' : 'No demand / Ready';
 			}
 		}
@@ -515,24 +619,41 @@ export async function updateStatusStrings(
 }
 
 /**
- * Reads individual start/end times from the settings and generates a formatted JSON array.
+ * Generates formatted JSON timer tables directly from the in-memory raw parameter snapshot (CMD 3003)
+ * and only writes to ioBroker when a table actually changed (avoids 260 DB reads per poll).
+ * Falls back to state reads only when no raw parameter snapshot is available.
  *
  * @param adapter The adapter instance
+ * @param rawParams Optional raw parameters array (CMD 3003); defaults to adapter.currentRawParams
  * @returns A promise resolving upon completion
  */
-export async function updateTimerTables(adapter: AdapterInstance): Promise<void> {
+export async function updateTimerTables(adapter: AdapterInstance, rawParams?: number[]): Promise<void> {
 	try {
-		const timeCache = new Map<string, string>();
+		const effectiveRawParams =
+			rawParams && rawParams.length > 0
+				? rawParams
+				: ((adapter as any).currentRawParams as number[] | undefined);
+		const hasRawSnapshot = Boolean(effectiveRawParams && effectiveRawParams.length > 0);
+		const createdStates = (adapter as any).createdStates as Set<string> | undefined;
+		const jsonCache = getTimerCacheMap(adapter);
+		const fallbackTimeCache = new Map<string, string>();
 
 		/**
-		 * Internal helper to fetch and parse a specific time string.
+		 * Internal helper to fetch and parse a specific timer slot value.
 		 *
-		 * @param key The state key to fetch
-		 * @returns A promise resolving to the formatted time string
+		 * @param key The state key to resolve
+		 * @returns A promise resolving to the formatted HH:MM string
 		 */
 		const getTime = async (key: string): Promise<string> => {
-			if (timeCache.has(key)) {
-				return timeCache.get(key) || '00:00';
+			if (hasRawSnapshot && effectiveRawParams) {
+				const luxIdx = getLuxIdByKey(key);
+				if (luxIdx !== undefined && luxIdx >= 0 && effectiveRawParams[luxIdx] !== undefined) {
+					return formatSecondsToHHMM(effectiveRawParams[luxIdx]);
+				}
+			}
+
+			if (fallbackTimeCache.has(key)) {
+				return fallbackTimeCache.get(key) || '00:00';
 			}
 
 			try {
@@ -546,7 +667,7 @@ export async function updateTimerTables(adapter: AdapterInstance): Promise<void>
 					const match = state.val.match(/^(\d{1,2}):(\d{1,2})/);
 					if (match) {
 						const formatted = `${match[1].padStart(2, '0')}:${match[2].padStart(2, '0')}`;
-						timeCache.set(key, formatted);
+						fallbackTimeCache.set(key, formatted);
 						return formatted;
 					}
 				}
@@ -557,7 +678,7 @@ export async function updateTimerTables(adapter: AdapterInstance): Promise<void>
 		};
 
 		/**
-		 * Internal helper to compile and save a single timer table array.
+		 * Internal helper to compile and save a single timer table array only when changed.
 		 *
 		 * @param targetKey The target state key for the JSON string
 		 * @param prefix The prefix identifying the associated timer slots
@@ -572,6 +693,14 @@ export async function updateTimerTables(adapter: AdapterInstance): Promise<void>
 			slots: number,
 		): Promise<void> => {
 			try {
+				const targetPath = getDpPath(targetKey);
+				if (!targetPath) {
+					return;
+				}
+				if (createdStates && createdStates.size > 0 && !createdStates.has(targetPath)) {
+					return;
+				}
+
 				const table: { on: string; off: string }[] = [];
 
 				for (let i = 1; i <= slots; i++) {
@@ -582,11 +711,13 @@ export async function updateTimerTables(adapter: AdapterInstance): Promise<void>
 					table.push({ on: onTime, off: offTime });
 				}
 
-				const targetPath = getDpPath(targetKey);
-				if (targetPath) {
-					const jsonStr = JSON.stringify(table, null, 2);
-					await adapter.setStateChangedAsync(targetPath, jsonStr, true);
+				const jsonStr = JSON.stringify(table, null, 2);
+				if (jsonCache.get(targetPath) === jsonStr) {
+					return;
 				}
+
+				await adapter.setStateChangedAsync(targetPath, jsonStr, true);
+				jsonCache.set(targetPath, jsonStr);
 			} catch {
 				void 0;
 			}
