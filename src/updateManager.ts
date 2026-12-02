@@ -254,7 +254,8 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<vo
 
 	try {
 		const firmwareState = await adapter.getStateAsync(getDpPath('firmware'));
-		const currentFirmware = firmwareState && typeof firmwareState.val === 'string' ? firmwareState.val.trim() : null;
+		const currentFirmware =
+			firmwareState && typeof firmwareState.val === 'string' ? firmwareState.val.trim() : null;
 
 		if (!currentFirmware) {
 			writeLog('Update-Prüfung abgebrochen: Aktuelle Firmware-Version ist noch nicht bekannt.', 'debug');

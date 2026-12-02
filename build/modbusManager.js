@@ -101,7 +101,9 @@ class ModbusManager {
     }
     if (isCoil) {
       if (typeof value === "number" && !Number.isFinite(value)) {
-        throw new Error(`[Modbus] Refusing to write non-finite coil value (${String(value)}) to coil ${register}`);
+        throw new Error(
+          `[Modbus] Refusing to write non-finite coil value (${String(value)}) to coil ${register}`
+        );
       }
       const coilVal = value === 1 || Boolean(value);
       return { rounded: coilVal ? 1 : 0, wireValue: coilVal ? 1 : 0, coilVal };
