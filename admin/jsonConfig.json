@@ -12351,6 +12351,37 @@
 							"lg": 4,
 							"xl": 4
 						},
+						"autoBackupMaxFiles": {
+							"type": "number",
+							"label": "Max. number of backup files (0 = unlimited)",
+							"help": "Deletes the oldest DTA backups once this limit is exceeded. Set to 0 to keep all files.",
+							"default": 0,
+							"min": 0,
+							"max": 3650,
+							"step": 1,
+							"newLine": true,
+							"hidden": "!data.autoBackupActive",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 4,
+							"xl": 4
+						},
+						"autoBackupRetentionDays": {
+							"type": "number",
+							"label": "Retention period in days (0 = unlimited)",
+							"help": "Deletes DTA backups older than the specified number of days. Set to 0 to disable age-based cleanup.",
+							"default": 0,
+							"min": 0,
+							"max": 3650,
+							"step": 1,
+							"hidden": "!data.autoBackupActive",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 4,
+							"xl": 4
+						},
 						"backupLocationInfo": {
 							"type": "staticText",
 							"text": "Automated DTA backups are safely stored in the global ioBroker file system. You can find them in the main ioBroker menu under 'Files' in the folder <b>0_userdata.0.luxtronik_backups</b>. From there, you can easily download them to your PC and analyze them using tools like OpenDTA.",
