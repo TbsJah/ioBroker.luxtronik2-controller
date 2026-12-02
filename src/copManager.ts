@@ -10,11 +10,34 @@ const ensuredObjectsByAdapter = new WeakMap<LuxtronikAdapter, Set<string>>();
 const decreaseStreakByAdapter = new WeakMap<LuxtronikAdapter, Map<string, number>>();
 
 const COP_CATEGORIES = ['Total', 'Heating', 'HotWater', 'Cooling'] as const;
+type CopCategory = (typeof COP_CATEGORIES)[number];
 const RESET_CONFIRM_POLLS = 3;
 
 interface History7dEntry {
 	power: number;
 	thermal: number;
+}
+
+interface MeterDeltaPlan {
+	id: string;
+	delta: number;
+	shouldCommitRef: boolean;
+	nextRef: number | null;
+	prevRef: number | null;
+	resetConfirmed: boolean;
+	nextDecreaseStreak: number;
+}
+
+interface BucketBooking {
+	category: CopCategory;
+	deltaPower: number;
+	deltaThermal: number;
+}
+
+interface AppliedBucketRollback {
+	category: CopCategory;
+	prevPower: number;
+	prevThermal: number;
 }
 
 /**
@@ -147,61 +170,181 @@ async function ensureCopObject(adapter: LuxtronikAdapter, id: string, obj: ioBro
 }
 
 /**
- * Berechnet das Zählerdelta sicher, ohne fehlende Werte (null) als 0 zu verbuchen.
- * Schützt vor Einzel-Ausreißern und erkennt echte Zähler-Resets nach konsistenter Bestätigung.
+ * Berechnet das Zählerdelta rein lesend (OHNE den Referenzzähler vorab zu überschreiben).
+ * Der Referenzzähler wird erst nach erfolgreicher Buchung aller Verbrauchsspeicher fortgeschrieben.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param id Die interne Referenz-State-ID.
  * @param currentVal Der aktuelle Zählerstand oder null bei Nichtverfügbarkeit.
- * @returns Das gültige positive Delta in kWh.
+ * @returns Der berechnete Buchungs- und Referenzplan.
  */
-async function readAndCalcDelta(
+async function planMeterDelta(
 	adapter: LuxtronikAdapter,
 	id: string,
 	currentVal: number | null,
-): Promise<number> {
+): Promise<MeterDeltaPlan> {
+	const streaks = getDecreaseStreakMap(adapter);
+	const currentStreak = streaks.get(id) ?? 0;
+
 	if (currentVal === null) {
 		// Fehlender/nicht verfügbarer Zähler darf den Referenzwert niemals überschreiben
-		return 0;
+		return {
+			id,
+			delta: 0,
+			shouldCommitRef: false,
+			nextRef: null,
+			prevRef: null,
+			resetConfirmed: false,
+			nextDecreaseStreak: currentStreak,
+		};
 	}
 
-	const streaks = getDecreaseStreakMap(adapter);
 	const lastState = await adapter.getStateAsync(id);
 	const lastVal = readFiniteMeter(lastState);
 
 	if (lastVal === null) {
-		streaks.delete(id);
-		await adapter.setState(id, { val: currentVal, ack: true });
-		return 0;
+		return {
+			id,
+			delta: 0,
+			shouldCommitRef: true,
+			nextRef: currentVal,
+			prevRef: null,
+			resetConfirmed: false,
+			nextDecreaseStreak: 0,
+		};
 	}
 
 	if (currentVal >= lastVal) {
-		streaks.delete(id);
 		const delta = currentVal - lastVal;
-		if (currentVal !== lastVal) {
-			await adapter.setState(id, { val: currentVal, ack: true });
-		}
-		return delta;
+		return {
+			id,
+			delta,
+			shouldCommitRef: currentVal !== lastVal,
+			nextRef: currentVal,
+			prevRef: lastVal,
+			resetConfirmed: false,
+			nextDecreaseStreak: 0,
+		};
 	}
 
 	// Zählerstand kleiner als Referenz: Entprellen gegen kurzzeitige 0-Ausreißer, echte Resets nach 3 Polls übernehmen
-	const nextStreak = (streaks.get(id) ?? 0) + 1;
+	const nextStreak = currentStreak + 1;
 	if (nextStreak >= RESET_CONFIRM_POLLS) {
-		streaks.delete(id);
-		writeLog(
-			`[COP] Meter reset confirmed for '${id}' (${lastVal} -> ${currentVal} kWh). Re-seeding reference value.`,
-			'info',
-		);
-		await adapter.setState(id, { val: currentVal, ack: true });
-		return 0;
+		return {
+			id,
+			delta: 0,
+			shouldCommitRef: true,
+			nextRef: currentVal,
+			prevRef: lastVal,
+			resetConfirmed: true,
+			nextDecreaseStreak: 0,
+		};
 	}
 
-	streaks.set(id, nextStreak);
 	writeLog(
 		`[COP] Ignored transient meter drop for '${id}' (${lastVal} -> ${currentVal} kWh, ${nextStreak}/${RESET_CONFIRM_POLLS}).`,
 		'debug',
 	);
-	return 0;
+	return {
+		id,
+		delta: 0,
+		shouldCommitRef: false,
+		nextRef: null,
+		prevRef: lastVal,
+		resetConfirmed: false,
+		nextDecreaseStreak: nextStreak,
+	};
+}
+
+/**
+ * Schreibt die geplanten Referenzzähler erst nach erfolgreicher Buchung aller Buckets fort.
+ *
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param plans Alle berechneten Zählerpläne dieses Polls.
+ */
+async function commitMeterReferences(adapter: LuxtronikAdapter, plans: MeterDeltaPlan[]): Promise<void> {
+	const streaks = getDecreaseStreakMap(adapter);
+
+	for (const plan of plans) {
+		if (plan.shouldCommitRef && plan.nextRef !== null) {
+			await adapter.setState(plan.id, { val: plan.nextRef, ack: true });
+			if (plan.resetConfirmed) {
+				writeLog(
+					`[COP] Meter reset confirmed for '${plan.id}' (${plan.prevRef} -> ${plan.nextRef} kWh). Re-seeding reference value.`,
+					'info',
+				);
+			}
+		}
+
+		if (plan.nextDecreaseStreak > 0) {
+			streaks.set(plan.id, plan.nextDecreaseStreak);
+		} else {
+			streaks.delete(plan.id);
+		}
+	}
+}
+
+/**
+ * Führt alle Bucket-Buchungen und das anschließende Fortschreiben der Referenzzähler gemeinsam aus.
+ * Schlägt ein Datenbank-Schreibzugriff fehl, werden bereits gebuchte Buckets zurückgerollt und die
+ * Referenzzähler unverändert belassen, sodass der nächste Poll die Energieverlust-frei wiederholt.
+ *
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param bookings Liste der zu buchenden Energie-Deltas.
+ * @param plans Alle geplanten Zählerreferenz-Updates.
+ */
+async function executeAtomicBookingsAndCommit(
+	adapter: LuxtronikAdapter,
+	bookings: BucketBooking[],
+	plans: MeterDeltaPlan[],
+): Promise<void> {
+	const applied: AppliedBucketRollback[] = [];
+
+	try {
+		for (const booking of bookings) {
+			const prevPower = await getAbsoluteValue(adapter, booking.category, 'power');
+			const prevThermal = await getAbsoluteValue(adapter, booking.category, 'thermal');
+
+			const powerId = `hidden.cop_buckets.${booking.category}_power_absolute`;
+			const thermalId = `hidden.cop_buckets.${booking.category}_thermal_absolute`;
+
+			await adapter.setState(powerId, { val: prevPower + booking.deltaPower, ack: true });
+			try {
+				await adapter.setState(thermalId, { val: prevThermal + booking.deltaThermal, ack: true });
+			} catch (thermalErr: unknown) {
+				// Best-Effort-Rollback des bereits geschriebenen Strom-Buckets
+				try {
+					await adapter.setState(powerId, { val: prevPower, ack: true });
+				} catch {
+					/* ignore secondary rollback error */
+				}
+				throw thermalErr;
+			}
+
+			applied.push({ category: booking.category, prevPower, prevThermal });
+		}
+
+		// Erst nachdem ALLE Bucket-Buchungen erfolgreich waren, Referenzzähler fortschreiben
+		await commitMeterReferences(adapter, plans);
+	} catch (err: unknown) {
+		// Rollback aller in diesem Poll bereits geschriebenen Buckets, damit der nächste Poll exakt wiederholen kann
+		for (const entry of applied.reverse()) {
+			try {
+				await adapter.setState(`hidden.cop_buckets.${entry.category}_power_absolute`, {
+					val: entry.prevPower,
+					ack: true,
+				});
+				await adapter.setState(`hidden.cop_buckets.${entry.category}_thermal_absolute`, {
+					val: entry.prevThermal,
+					ack: true,
+				});
+			} catch (rbErr: unknown) {
+				const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
+				writeLog(`[COP] Rollback failed for bucket '${entry.category}': ${rbMsg}`, 'error');
+			}
+		}
+		throw err;
+	}
 }
 
 /**
@@ -373,7 +516,10 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			}
 
 			if (powerSourceChanged) {
-				writeLog(`[COP] Power meter source changed to '${powerSourceSignature}'. Reference values re-seeded.`, 'info');
+				writeLog(
+					`[COP] Power meter source changed to '${powerSourceSignature}'. Reference values re-seeded.`,
+					'info',
+				);
 			}
 			if (thermalSourceChanged) {
 				writeLog(
@@ -391,31 +537,44 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			return;
 		}
 
-		// 3. LETZTE ZÄHLERSTÄNDE PARALLEL LADEN & DELTAS ISOLIERT BERECHNEN
-		const [
-			deltaPowerTotal,
-			deltaPowerHeating,
-			deltaPowerWater,
-			deltaPowerCooling,
-			deltaThermalTotal,
-			deltaThermalHeating,
-			deltaThermalWater,
-			deltaThermalCooling,
-		] = await Promise.all([
-			readAndCalcDelta(adapter, rawPowerTotalId, currentPowerTotal),
-			readAndCalcDelta(adapter, rawPowerHeatId, currentPowerHeating),
-			readAndCalcDelta(adapter, rawPowerWaterId, currentPowerWater),
-			readAndCalcDelta(adapter, rawPowerCoolingId, currentPowerCooling),
-			readAndCalcDelta(adapter, rawThermalTotalId, currentThermalTotal),
-			readAndCalcDelta(adapter, rawThermalHeatId, currentThermalHeating),
-			readAndCalcDelta(adapter, rawThermalWaterId, currentThermalWater),
-			readAndCalcDelta(adapter, rawThermalCoolingId, currentThermalCooling),
-		]);
-
-		// 4. ZEITWECHSEL PRÜFEN
+		// 3. ZEITWECHSEL PRÜFEN (vor der Buchung, damit Tageswechsel-Snapshots sauber getrennt bleiben)
 		await handleTimeRollover(adapter);
 
-		// 5. INTELLIGENTE ZUORDNUNG MIT AUTOMATISCHEM FALLBACK AUF TOTAL (HEIZEN/WW) & TRENNUNG FÜR KÜHLEN
+		// 4. LETZTE ZÄHLERSTÄNDE PARALLEL LADEN & DELTAS REIN LESEND PLANEN (noch KEIN Schreiben der Referenzen!)
+		const plans = await Promise.all([
+			planMeterDelta(adapter, rawPowerTotalId, currentPowerTotal),
+			planMeterDelta(adapter, rawPowerHeatId, currentPowerHeating),
+			planMeterDelta(adapter, rawPowerWaterId, currentPowerWater),
+			planMeterDelta(adapter, rawPowerCoolingId, currentPowerCooling),
+			planMeterDelta(adapter, rawThermalTotalId, currentThermalTotal),
+			planMeterDelta(adapter, rawThermalHeatId, currentThermalHeating),
+			planMeterDelta(adapter, rawThermalWaterId, currentThermalWater),
+			planMeterDelta(adapter, rawThermalCoolingId, currentThermalCooling),
+		]);
+
+		const [
+			planPowerTotal,
+			planPowerHeating,
+			planPowerWater,
+			planPowerCooling,
+			planThermalTotal,
+			planThermalHeating,
+			planThermalWater,
+			planThermalCooling,
+		] = plans;
+
+		const deltaPowerTotal = planPowerTotal.delta;
+		const deltaPowerHeating = planPowerHeating.delta;
+		const deltaPowerWater = planPowerWater.delta;
+		const deltaPowerCooling = planPowerCooling.delta;
+
+		const deltaThermalTotal = planThermalTotal.delta;
+		const deltaThermalHeating = planThermalHeating.delta;
+		const deltaThermalWater = planThermalWater.delta;
+		const deltaThermalCooling = planThermalCooling.delta;
+
+		// 5. BUCHUNGSLISTE MIT INTELLIGENTEM FALLBACK AUF TOTAL (HEIZEN/WW) & TRENNUNG FÜR KÜHLEN AUFBAUEN
+		const bookings: BucketBooking[] = [];
 		let modeDeltaPower = 0;
 		let modeDeltaThermal = 0;
 
@@ -433,7 +592,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 					: deltaThermalTotal;
 
 			if (modeDeltaPower > 0 || modeDeltaThermal > 0) {
-				await addDeltaToBucket(adapter, 'Heating', modeDeltaPower, modeDeltaThermal);
+				bookings.push({ category: 'Heating', deltaPower: modeDeltaPower, deltaThermal: modeDeltaThermal });
 			}
 		} else if (bzVal === '1') {
 			// WARMWASSER: Einzelzähler nutzen; falls 0 (z.B. Novelan Bug) -> Fallback auf Gesamtzähler-Delta
@@ -462,7 +621,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			}
 
 			if (modeDeltaPower > 0 || modeDeltaThermal > 0) {
-				await addDeltaToBucket(adapter, 'HotWater', modeDeltaPower, modeDeltaThermal);
+				bookings.push({ category: 'HotWater', deltaPower: modeDeltaPower, deltaThermal: modeDeltaThermal });
 			}
 		} else if (bzVal === '7') {
 			// KÜHLEN (EER / SEER): strikt vom Heiz-/WW-Total getrennt halten
@@ -470,7 +629,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			const coolingThermal = isExternalThermal ? deltaThermalTotal : deltaThermalCooling;
 
 			if (coolingPower > 0 || coolingThermal > 0) {
-				await addDeltaToBucket(adapter, 'Cooling', coolingPower, coolingThermal);
+				bookings.push({ category: 'Cooling', deltaPower: coolingPower, deltaThermal: coolingThermal });
 			}
 		}
 
@@ -479,7 +638,11 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			const delayedCoolingPower = !isExternalPower ? deltaPowerCooling : 0;
 			const delayedCoolingThermal = !isExternalThermal ? deltaThermalCooling : 0;
 			if (delayedCoolingPower > 0 || delayedCoolingThermal > 0) {
-				await addDeltaToBucket(adapter, 'Cooling', delayedCoolingPower, delayedCoolingThermal);
+				bookings.push({
+					category: 'Cooling',
+					deltaPower: delayedCoolingPower,
+					deltaThermal: delayedCoolingThermal,
+				});
 			}
 
 			// TOTAL-BUCKET (Heizen + WW JAZ): im Kühlbetrieb (bzVal === '7') bewusst ausklammern
@@ -487,11 +650,18 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			const totalBucketThermal = deltaThermalTotal > 0 ? deltaThermalTotal : modeDeltaThermal;
 
 			if (totalBucketPower > 0 || totalBucketThermal > 0) {
-				await addDeltaToBucket(adapter, 'Total', totalBucketPower, totalBucketThermal);
+				bookings.push({
+					category: 'Total',
+					deltaPower: totalBucketPower,
+					deltaThermal: totalBucketThermal,
+				});
 			}
 		}
 
-		// 6. LIVE COP / EER BERECHNEN UND SCHREIBEN
+		// 6. ATOMARE BUCHUNG & REFERENZ-COMMIT (bei DB-Fehler Rollback -> kein dauerhafter kWh-Verlust)
+		await executeAtomicBookingsAndCommit(adapter, bookings, plans);
+
+		// 7. LIVE COP / EER BERECHNEN UND SCHREIBEN
 		await Promise.all(COP_CATEGORIES.map(cat => calculateAndWriteCop(adapter, cat)));
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -704,34 +874,6 @@ async function update7DaysHistory(
 	}
 
 	await adapter.setState(historyId, { val: JSON.stringify(history), ack: true });
-}
-
-/**
- * Addiert die neuen kWh-Deltas auf die internen Endloszähler.
- *
- * @param adapter Die Instanz des ioBroker-Adapters.
- * @param category Die zu aktualisierende Kategorie.
- * @param deltaPower Die verbrauchte elektrische Energie.
- * @param deltaThermal Die erzeugte thermische Energie (Wärme oder Kälte).
- */
-async function addDeltaToBucket(
-	adapter: LuxtronikAdapter,
-	category: string,
-	deltaPower: number,
-	deltaThermal: number,
-): Promise<void> {
-	const powerId = `hidden.cop_buckets.${category}_power_absolute`;
-	const thermalId = `hidden.cop_buckets.${category}_thermal_absolute`;
-
-	const [currentPower, currentThermal] = await Promise.all([
-		getAbsoluteValue(adapter, category, 'power'),
-		getAbsoluteValue(adapter, category, 'thermal'),
-	]);
-
-	await Promise.all([
-		adapter.setState(powerId, { val: currentPower + deltaPower, ack: true }),
-		adapter.setState(thermalId, { val: currentThermal + deltaThermal, ack: true }),
-	]);
 }
 
 /**
