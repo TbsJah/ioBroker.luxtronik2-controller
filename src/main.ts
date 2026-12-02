@@ -5,7 +5,7 @@ import * as utils from '@iobroker/adapter-core';
 import * as schedule from 'node-schedule';
 import { handleZwangsheizen, handleZwangswarmwasser } from './actionHandlers';
 import { initAutoBackup, stopAutoBackup } from './backupManager';
-import { formatTimerSecondsToTime, timeStringToSeconds } from './convert';
+import { dateStringToUnixSeconds, formatTimerSecondsToTime, timeStringToSeconds } from './convert';
 import { processCopData } from './copManager';
 import { handleHupOptimization } from './hupManager';
 import { initLogger, setCustomDebug, writeLog } from './logger';
@@ -65,7 +65,7 @@ import {
 } from './zipManager';
 
 const ENERGY_RESET_CONFIRM_POLLS = 3;
-const SHUTDOWN_TIMEOUT_MS = 1500;
+const SHUTDOWN_TIMEOUT_MS = 4000;
 
 /**
  * Main class for the Luxtronik2 Controller ioBroker Adapter.
@@ -91,7 +91,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	private lastBzVal: string = '';
 	/** Lock flag preventing concurrent execution of the polling updates */
 	public updateRunning: boolean = false;
-	/** Lock flag specifically covering active TCP raw reads (CMD 3003/3004) for V1.x write queue coordination */
+	/** Lock flag specifically covering active TCP raw reads (CMD 3003/3004) */
 	public isReadingRaw: boolean = false;
 	/** Timestamp tracking the last dynamic pump voltage optimization execution */
 	private lastPumpOptimization: number = 0;
@@ -101,8 +101,10 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	public writeQueue: (() => Promise<void>)[] = [];
 	/** Lock flag indicating that the write queue is currently being processed */
 	public isWriting: boolean = false;
-	/** Counter tracking sequential communication timeouts/failures */
+	/** Counter tracking sequential full communication failures */
 	private errorCount: number = 0;
+	/** Counter tracking sequential live-telemetry failures (CMD 3004), including partial polls */
+	private telemetryErrorCount: number = 0;
 	/** Prevents repeated offline notifications on every consecutive failed poll */
 	private offlineNotified: boolean = false;
 	/** Maximum allowed sequential request failures before connection is flagged as interrupted */
@@ -335,7 +337,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		await cleanupCustomStates(this, adapterObjects);
 		await cleanupEmptyFolders(this, adapterObjects);
 		await ensureAllObjectsExist(this, adapterObjects);
-		await ensureCustomObjectsExist(this);
+		await ensureCustomObjectsExist(this, adapterObjects);
 
 		initAutoBackup(this);
 		await this.subscribeStatesAsync('Information.12_SystemInfo.check_firmware');
@@ -1348,14 +1350,27 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 			if (hasRawValues) {
 				this.errorCount = 0;
+				this.telemetryErrorCount = 0;
 				this.offlineNotified = false;
 				await this.setStateChangedAsync('info.connection', { val: true, ack: true });
 				await this.setState('info.lastUpdate', { val: new Date().toISOString(), ack: true });
 			} else {
+				this.telemetryErrorCount++;
+				this.errorCount++;
 				writeLog(
-					`Partial poll: Parameters (CMD 3003) loaded, but live telemetry (CMD 3004) failed (${valueReadError || 'empty response'}). Updating parameter display states only and skipping control/optimization.`,
+					`Partial poll (${this.telemetryErrorCount}/${this.MAX_ERRORS}): Parameters (CMD 3003) loaded, but live telemetry (CMD 3004) failed (${valueReadError || 'empty response'}). Updating parameter display states only and skipping control/optimization.`,
 					'warn',
 				);
+				if (this.telemetryErrorCount >= this.MAX_ERRORS) {
+					await this.setStateChangedAsync('info.connection', { val: false, ack: true });
+					if (!this.offlineNotified) {
+						this.offlineNotified = true;
+						const msg =
+							'Heat pump live telemetry (CMD 3004) repeatedly unavailable. Flagging connection status as disconnected and pausing control.';
+						writeLog(msg, 'warn');
+						sendTelegramNotification(this, msg);
+					}
+				}
 			}
 
 			const statePromises: Promise<any>[] = [];
@@ -1561,7 +1576,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 			if (hasRawParams) {
 				await calculateTotalEnergy(this, rawParams);
-				await updateTimerTables(this);
+				await updateTimerTables(this, rawParams);
 			}
 
 			if (hasRawValues || hasRawParams) {
@@ -1633,6 +1648,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			}
 		} catch (err: any) {
 			this.errorCount++;
+			this.telemetryErrorCount++;
 			writeLog(
 				`Communication error encountered (${this.errorCount}/${this.MAX_ERRORS}): ${err.message}`,
 				'error',
@@ -1656,7 +1672,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 	/**
 	 * Callback issued by the ioBroker framework during adapter shutdown sequences.
-	 * Stops active ZIP runs and restores temporary target overrides within a bounded shutdown window.
+	 * Prioritizes stopping active circulation pumps (ZIP) before restoring PV/forced target overrides.
 	 *
 	 * @param callback - Termination completion trigger function.
 	 */
@@ -1692,8 +1708,11 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		const shutdownWork = async (): Promise<void> => {
 			try {
 				if (!isReadOnly) {
-					await forceResetPvBoost(this);
+					// PRIORITÄT 1: Zirkulationspumpe (Relais/Modbus/Regler) sofort stoppen und Originalzeitplan sichern
 					await stopZipAndDeaeration(this, true);
+
+					// PRIORITÄT 2: Temporäre PV-/Zwangsheiz-/WW-Sollwerte zurücksetzen
+					await forceResetPvBoost(this);
 
 					if (this.forcedHeatingBoostActive) {
 						await this.resetForcedHeatingBoost(false);
@@ -1822,6 +1841,12 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 					if (obj.native.customType === 'boolean') {
 						valueToWrite = state.val ? 1 : 0;
+					} else if (obj.native.customType === 'datetime') {
+						valueToWrite = dateStringToUnixSeconds(state.val);
+						if (!Number.isFinite(valueToWrite)) {
+							writeLog(`Invalid datetime value for custom parameter '${id}': ${String(state.val)}`, 'warn');
+							return;
+						}
 					} else if (obj.native.customType === 'number' && typeof state.val === 'number') {
 						if (!Number.isFinite(state.val)) {
 							writeLog(`Invalid numeric value for custom parameter '${id}': ${String(state.val)}`, 'warn');
@@ -1920,12 +1945,15 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 			if (typeof valueToWrite === 'boolean') {
 				valueToWrite = valueToWrite ? 1 : 0;
-			} else if (
-				definition.isDurationFormat ||
-				definition.role === 'value.datetime' ||
-				definition.role === 'value.time'
-			) {
-				valueToWrite = timeStringToSeconds(state.val, definition.isDurationFormat === true);
+			} else if (definition.role === 'date') {
+				valueToWrite = dateStringToUnixSeconds(state.val);
+			} else if (definition.isDurationFormat) {
+				valueToWrite = timeStringToSeconds(state.val, true);
+			} else if (definition.role === 'value.time') {
+				valueToWrite = timeStringToSeconds(state.val, false);
+			} else if (definition.role === 'value.datetime') {
+				const parsedTime = timeStringToSeconds(state.val, false);
+				valueToWrite = Number.isFinite(parsedTime) ? parsedTime : dateStringToUnixSeconds(state.val);
 			} else if (appliedFactor && typeof state.val === 'number') {
 				valueToWrite = state.val * appliedFactor;
 			}
