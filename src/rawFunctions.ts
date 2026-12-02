@@ -17,28 +17,86 @@ const CONSTANTS = {
 	TIMEOUT_READ: 8000,
 	TIMEOUT_WRITE: 5000,
 	DELAY_RECONNECT: 1000,
+	INT32_MIN: -2147483648,
+	INT32_MAX: 2147483647,
+	MAX_PARAM_ID: 10000,
 };
+
+// =========================================================
+// ZENTRALE SCHREIB-VALIDIERUNG
+// =========================================================
+
+/**
+ * Validiert Parameter-ID und Schreibwert strikt vor jeder Hardware-Operation.
+ * Verhindert, dass NaN, Infinity oder ungültige IDs still als 0 serialisiert werden.
+ *
+ * @param cmd Die Parameter-ID (Register) als Zahl oder Ganzzahl-String
+ * @param val Der zu schreibende Wert
+ * @returns Validierte ganzzahlige Parameter-ID und gerundeter Int32-Wert
+ */
+function validateWriteArgs(cmd: string | number, val: unknown): { paramId: number; value: number } {
+	let paramId: number;
+	if (typeof cmd === 'number') {
+		paramId = cmd;
+	} else if (typeof cmd === 'string' && /^\d+$/.test(cmd.trim())) {
+		paramId = Number(cmd.trim());
+	} else {
+		throw new Error(`Invalid Luxtronik parameter ID: ${String(cmd)}`);
+	}
+
+	if (!Number.isInteger(paramId) || paramId < 0 || paramId > CONSTANTS.MAX_PARAM_ID) {
+		throw new Error(`Parameter ID out of valid range (0..${CONSTANTS.MAX_PARAM_ID}): ${paramId}`);
+	}
+
+	let numericValue: number;
+	if (typeof val === 'boolean') {
+		numericValue = val ? 1 : 0;
+	} else if (typeof val === 'number') {
+		if (!Number.isFinite(val)) {
+			throw new Error(`Refusing to write non-finite numeric value (${String(val)}) to parameter ${paramId}`);
+		}
+		// Zwingendes Runden: Luxtronik V1.x stürzt bei Fließkommazahlen ab.
+		numericValue = Math.round(val);
+	} else if (typeof val === 'string') {
+		const trimmed = val.trim();
+		if (trimmed === '') {
+			throw new Error(`Refusing to write empty string to parameter ${paramId}`);
+		}
+		const parsed = Number(trimmed.replace(',', '.'));
+		if (!Number.isFinite(parsed)) {
+			throw new Error(`Refusing to write non-numeric string ("${val}") to parameter ${paramId}`);
+		}
+		numericValue = Math.round(parsed);
+	} else {
+		throw new Error(`Refusing to write unsupported value type (${typeof val}) to parameter ${paramId}`);
+	}
+
+	if (
+		!Number.isInteger(numericValue) ||
+		numericValue < CONSTANTS.INT32_MIN ||
+		numericValue > CONSTANTS.INT32_MAX
+	) {
+		throw new Error(`Value ${numericValue} for parameter ${paramId} exceeds Int32 bounds`);
+	}
+
+	return { paramId, value: numericValue };
+}
 
 // =========================================================
 // INTELLIGENTE SCHREIB-FUNKTION (READ-BEFORE-WRITE)
 // =========================================================
+
 /**
  * Schreibt einen Wert nur dann über das Netzwerk, wenn er vom Ist-Zustand abweicht (Read-before-Write).
  * Erhöht außerdem die internen Schreibzähler.
  *
  * @param adapter Die ioBroker Adapter-Instanz
  * @param cmd Die Parameter-ID (Register)
- * @param val Der zu schreibende Wert (wird bei Bedarf gerundet)
+ * @param val Der zu schreibende Wert (wird validiert und bei Bedarf gerundet)
  * @returns Ein Promise, das nach Abschluss des Schreibvorgangs aufgelöst wird
  */
-export async function writePumpSafe(adapter: LuxtronikAdapter, cmd: string | number, val: any): Promise<void> {
-	const paramId = typeof cmd === 'string' ? parseInt(cmd, 10) : cmd;
-	// Zwingendes Runden: Luxtronik V1.x stürzt bei Fließkommazahlen ab.
-	let value = typeof val === 'string' ? Math.round(Number(val)) : typeof val === 'number' ? Math.round(val) : val;
-
-	if (typeof value === 'boolean') {
-		value = value ? 1 : 0;
-	}
+export async function writePumpSafe(adapter: LuxtronikAdapter, cmd: string | number, val: unknown): Promise<void> {
+	const { paramId, value } = validateWriteArgs(cmd, val);
 
 	if (adapter.currentRawParams && adapter.currentRawParams[paramId] === value) {
 		if (adapter.isDebugLogActive) {
@@ -79,7 +137,11 @@ export async function writePumpSafe(adapter: LuxtronikAdapter, cmd: string | num
 function createCommandBuffer(...values: number[]): Buffer {
 	const buffer = Buffer.alloc(values.length * 4);
 	for (let i = 0; i < values.length; i++) {
-		buffer.writeInt32BE(values[i], i * 4);
+		const v = values[i];
+		if (!Number.isInteger(v) || v < CONSTANTS.INT32_MIN || v > CONSTANTS.INT32_MAX) {
+			throw new Error(`Cannot serialize invalid Int32 command value at index ${i}: ${String(v)}`);
+		}
+		buffer.writeInt32BE(v, i * 4);
 	}
 	return buffer;
 }
@@ -170,7 +232,11 @@ export function readAllRaw(adapter: LuxtronikAdapter, command: number): Promise<
 		let totalLength = 0;
 
 		client.connect(port, host, () => {
-			client.write(createCommandBuffer(command, 0));
+			try {
+				client.write(createCommandBuffer(command, 0));
+			} catch (err: unknown) {
+				finish(err instanceof Error ? err : new Error(String(err)));
+			}
 		});
 
 		client.on('data', (chunk: Buffer) => {
@@ -200,6 +266,13 @@ export function readAllRaw(adapter: LuxtronikAdapter, command: number): Promise<
  * @returns Promise that resolves when write completes
  */
 export function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, value: number): Promise<void> {
+	let validated: { paramId: number; value: number };
+	try {
+		validated = validateWriteArgs(paramId, value);
+	} catch (err: unknown) {
+		return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+	}
+
 	return new Promise<void>((resolve, reject) => {
 		const host = adapter.config.host || '127.0.0.1';
 		const port = adapter.config.port ? Number(adapter.config.port) : CONSTANTS.PORT_TCP;
@@ -214,7 +287,7 @@ export function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, va
 			finished = true;
 			client.setTimeout(0);
 			client.destroy();
-			reject(new Error(`Timeout writing TCP parameter ${paramId}.`));
+			reject(new Error(`Timeout writing TCP parameter ${validated.paramId}.`));
 		}, CONSTANTS.TIMEOUT_WRITE);
 
 		const finish = (err?: Error): void => {
@@ -232,13 +305,33 @@ export function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, va
 			}
 		};
 
+		const chunks: Buffer[] = [];
+		let totalLength = 0;
+
 		client.connect(port, host, () => {
-			client.write(createCommandBuffer(CONSTANTS.CMD_WRITE, paramId, value));
+			try {
+				client.write(createCommandBuffer(CONSTANTS.CMD_WRITE, validated.paramId, validated.value));
+			} catch (err: unknown) {
+				finish(err instanceof Error ? err : new Error(String(err)));
+			}
 		});
 
 		client.on('data', (chunk: Buffer) => {
-			if (chunk.length >= 4 && chunk.readInt32BE(0) === CONSTANTS.CMD_WRITE) {
-				finish();
+			chunks.push(chunk);
+			totalLength += chunk.length;
+
+			if (totalLength >= 4) {
+				const response = Buffer.concat(chunks, totalLength);
+				const responseCommand = response.readInt32BE(0);
+				if (responseCommand === CONSTANTS.CMD_WRITE) {
+					finish();
+				} else {
+					finish(
+						new Error(
+							`Unexpected TCP write response for parameter ${validated.paramId}. Expected: ${CONSTANTS.CMD_WRITE}, received: ${responseCommand}`,
+						),
+					);
+				}
 			}
 		});
 
@@ -309,7 +402,10 @@ export async function dumpAllRawToLog(adapter: LuxtronikAdapter): Promise<void> 
  * @param val The value payload to map.
  * @returns A promise that completes once the queue executes this task.
  */
-export async function queueWrite(adapter: LuxtronikAdapter, cmd: string | number, val: any): Promise<void> {
+export async function queueWrite(adapter: LuxtronikAdapter, cmd: string | number, val: unknown): Promise<void> {
+	// Frühe Validierung vor dem Einreihen, damit ungültige Befehle gar nicht erst die Queue belasten
+	const { paramId, value } = validateWriteArgs(cmd, val);
+
 	let fw = adapter.systemFirmware || '';
 	if (!fw) {
 		const fwState = await adapter.getStateAsync('Information.12_SystemInfo.firmware');
@@ -317,7 +413,7 @@ export async function queueWrite(adapter: LuxtronikAdapter, cmd: string | number
 	}
 	if (fw.includes('1.90') || fw.includes('2.90')) {
 		adapter.log.warn(
-			`[PROTECTION] Write command to register ${cmd} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabstürze. Bitte auf <= V X.89 downgraden.`,
+			`[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabstürze. Bitte auf <= V X.89 downgraden.`,
 		);
 		return;
 	}
@@ -325,7 +421,7 @@ export async function queueWrite(adapter: LuxtronikAdapter, cmd: string | number
 	return new Promise((resolve, reject) => {
 		adapter.writeQueue.push(async () => {
 			try {
-				await writePumpSafe(adapter, cmd, val);
+				await writePumpSafe(adapter, paramId, value);
 				resolve();
 			} catch (err) {
 				reject(err instanceof Error ? err : new Error(String(err)));
@@ -333,6 +429,14 @@ export async function queueWrite(adapter: LuxtronikAdapter, cmd: string | number
 		});
 		void processQueue(adapter);
 	});
+}
+
+function isNetworkReadActive(adapter: LuxtronikAdapter): boolean {
+	const extended = adapter as LuxtronikAdapter & { isReadingRaw?: boolean };
+	if (typeof extended.isReadingRaw === 'boolean') {
+		return extended.isReadingRaw;
+	}
+	return false;
 }
 
 async function processQueue(adapter: LuxtronikAdapter): Promise<void> {
@@ -350,13 +454,14 @@ async function processQueue(adapter: LuxtronikAdapter): Promise<void> {
 	try {
 		while (adapter.writeQueue.length > 0) {
 			if (isOldFirmware) {
+				// Nur auf aktive TCP-Lesevorgänge (CMD 3003/3004) warten, nicht auf den gesamten Poll-/Optimierungszyklus
 				let waitCounter = 0;
-				while (adapter.updateRunning && waitCounter < 20) {
+				while (isNetworkReadActive(adapter) && waitCounter < 20) {
 					await new Promise<void>(resolve => adapter.setTimeout(resolve, 250));
 					waitCounter++;
 				}
 				if (waitCounter >= 20 && adapter.isDebugLogActive) {
-					writeLog('Queue wait timeout reached! Forcing write operation despite active read lock.', 'warn');
+					writeLog('Queue wait timeout reached! Forcing write operation despite active TCP read lock.', 'warn');
 				}
 			}
 
@@ -366,11 +471,9 @@ async function processQueue(adapter: LuxtronikAdapter): Promise<void> {
 				try {
 					await task();
 					await new Promise<void>(resolve => adapter.setTimeout(resolve, delayBetweenWrites));
-				} catch (taskError: any) {
-					writeLog(
-						`Error processing specific serial write task sequence in queue: ${taskError.message}`,
-						'error',
-					);
+				} catch (taskError: unknown) {
+					const msg = taskError instanceof Error ? taskError.message : String(taskError);
+					writeLog(`Error processing specific serial write task sequence in queue: ${msg}`, 'error');
 				}
 			}
 		}
