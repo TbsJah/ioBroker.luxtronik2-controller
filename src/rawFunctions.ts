@@ -22,6 +22,29 @@ const CONSTANTS = {
 	MAX_PARAM_ID: 10000,
 };
 
+/** Gemeinsame TCP-Warteschlange je Adapter-Instanz: verhindert parallele Reads und Writes auf Port 8889 ohne erzwungene Timeout-Umgehung */
+const tcpOperationQueues = new WeakMap<LuxtronikAdapter, Promise<void>>();
+
+/**
+ * Serialisiert alle TCP-Netzwerkzugriffe auf Port 8889 pro Adapter-Instanz.
+ *
+ * @param adapter Die ioBroker Adapter-Instanz
+ * @param task Die auszuführende TCP-Operation
+ * @returns Das Ergebnis der TCP-Operation
+ */
+function enqueueTcpOperation<T>(adapter: LuxtronikAdapter, task: () => Promise<T>): Promise<T> {
+	const previous = tcpOperationQueues.get(adapter) ?? Promise.resolve();
+	const next = previous.then(task, task);
+	tcpOperationQueues.set(
+		adapter,
+		next.then(
+			() => undefined,
+			() => undefined,
+		),
+	);
+	return next;
+}
+
 // =========================================================
 // ZENTRALE SCHREIB-VALIDIERUNG
 // =========================================================
@@ -185,80 +208,86 @@ function parseRawResponse(responseData: Buffer, command: number): number[] | nul
 }
 
 // =========================================================
-// LESE- & SCHREIB-FUNKTIONEN (REIN TCP)
+// LESE- & SCHREIB-FUNKTIONEN (REIN TCP, SERIALISIERT)
 // =========================================================
 
 /**
- * Reads all raw data for the given command via TCP.
+ * Reads all raw data for the given command via TCP using the shared per-adapter TCP queue.
  *
  * @param adapter The adapter instance
  * @param command The command number (e.g., 3003, 3004)
  * @returns Promise with the raw data as number array
  */
 export function readAllRaw(adapter: LuxtronikAdapter, command: number): Promise<number[]> {
-	return new Promise<number[]>((resolve, reject) => {
-		const host = adapter.config.host || '127.0.0.1';
-		const port = adapter.config.port ? Number(adapter.config.port) : CONSTANTS.PORT_TCP;
-		const client = new net.Socket();
+	return enqueueTcpOperation(
+		adapter,
+		() =>
+			new Promise<number[]>((resolve, reject) => {
+				const host = adapter.config.host || '127.0.0.1';
+				const port = adapter.config.port ? Number(adapter.config.port) : CONSTANTS.PORT_TCP;
+				const client = new net.Socket();
 
-		let finished = false;
+				let finished = false;
 
-		const timeout = adapter.setTimeout(() => {
-			if (finished) {
-				return;
-			}
-			finished = true;
-			client.setTimeout(0);
-			client.destroy();
-			reject(new Error(`Timeout reading TCP list ${command}.`));
-		}, CONSTANTS.TIMEOUT_READ);
+				const timeout = adapter.setTimeout(() => {
+					if (finished) {
+						return;
+					}
+					finished = true;
+					client.setTimeout(0);
+					client.destroy();
+					reject(new Error(`Timeout reading TCP list ${command}.`));
+				}, CONSTANTS.TIMEOUT_READ);
 
-		const finish = (err?: Error, data?: number[]): void => {
-			if (finished) {
-				return;
-			}
-			finished = true;
-			adapter.clearTimeout(timeout);
-			client.setTimeout(0);
-			client.destroy();
-			if (err) {
-				reject(err);
-			} else {
-				resolve(data as number[]);
-			}
-		};
+				const finish = (err?: Error, data?: number[]): void => {
+					if (finished) {
+						return;
+					}
+					finished = true;
+					adapter.clearTimeout(timeout);
+					client.setTimeout(0);
+					client.destroy();
+					if (err) {
+						reject(err);
+					} else {
+						resolve(data as number[]);
+					}
+				};
 
-		const chunks: Buffer[] = [];
-		let totalLength = 0;
+				const chunks: Buffer[] = [];
+				let totalLength = 0;
 
-		client.connect(port, host, () => {
-			try {
-				client.write(createCommandBuffer(command, 0));
-			} catch (err: unknown) {
-				finish(err instanceof Error ? err : new Error(String(err)));
-			}
-		});
+				client.connect(port, host, () => {
+					try {
+						client.write(createCommandBuffer(command, 0));
+					} catch (err: unknown) {
+						finish(err instanceof Error ? err : new Error(String(err)));
+					}
+				});
 
-		client.on('data', (chunk: Buffer) => {
-			chunks.push(chunk);
-			totalLength += chunk.length;
+				client.on('data', (chunk: Buffer) => {
+					chunks.push(chunk);
+					totalLength += chunk.length;
 
-			try {
-				const values = parseRawResponse(Buffer.concat(chunks, totalLength), command);
-				if (values !== null) {
-					finish(undefined, values);
-				}
-			} catch (err: unknown) {
-				finish(err instanceof Error ? err : new Error(String(err)));
-			}
-		});
-		client.on('error', (err: Error) => finish(err));
-		client.on('close', () => finish(new Error('TCP connection closed unexpectedly before response completed.')));
-	});
+					try {
+						const values = parseRawResponse(Buffer.concat(chunks, totalLength), command);
+						if (values !== null) {
+							finish(undefined, values);
+						}
+					} catch (err: unknown) {
+						finish(err instanceof Error ? err : new Error(String(err)));
+					}
+				});
+				client.on('error', (err: Error) => finish(err));
+				client.on('close', () =>
+					finish(new Error('TCP connection closed unexpectedly before response completed.')),
+				);
+			}),
+	);
 }
 
 /**
- * Write a raw parameter to the Luxtronik device via TCP.
+ * Write a raw parameter to the Luxtronik device via TCP using the shared per-adapter TCP queue.
  *
  * @param adapter The adapter instance
  * @param paramId Parameter ID to write
@@ -273,71 +302,77 @@ export function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, va
 		return Promise.reject(err instanceof Error ? err : new Error(String(err)));
 	}
 
-	return new Promise<void>((resolve, reject) => {
-		const host = adapter.config.host || '127.0.0.1';
-		const port = adapter.config.port ? Number(adapter.config.port) : CONSTANTS.PORT_TCP;
-		const client = new net.Socket();
+	return enqueueTcpOperation(
+		adapter,
+		() =>
+			new Promise<void>((resolve, reject) => {
+				const host = adapter.config.host || '127.0.0.1';
+				const port = adapter.config.port ? Number(adapter.config.port) : CONSTANTS.PORT_TCP;
+				const client = new net.Socket();
 
-		let finished = false;
+				let finished = false;
 
-		const timeout = adapter.setTimeout(() => {
-			if (finished) {
-				return;
-			}
-			finished = true;
-			client.setTimeout(0);
-			client.destroy();
-			reject(new Error(`Timeout writing TCP parameter ${validated.paramId}.`));
-		}, CONSTANTS.TIMEOUT_WRITE);
+				const timeout = adapter.setTimeout(() => {
+					if (finished) {
+						return;
+					}
+					finished = true;
+					client.setTimeout(0);
+					client.destroy();
+					reject(new Error(`Timeout writing TCP parameter ${validated.paramId}.`));
+				}, CONSTANTS.TIMEOUT_WRITE);
 
-		const finish = (err?: Error): void => {
-			if (finished) {
-				return;
-			}
-			finished = true;
-			adapter.clearTimeout(timeout);
-			client.setTimeout(0);
-			client.destroy();
-			if (err) {
-				reject(err);
-			} else {
-				resolve();
-			}
-		};
+				const finish = (err?: Error): void => {
+					if (finished) {
+						return;
+					}
+					finished = true;
+					adapter.clearTimeout(timeout);
+					client.setTimeout(0);
+					client.destroy();
+					if (err) {
+						reject(err);
+					} else {
+						resolve();
+					}
+				};
 
-		const chunks: Buffer[] = [];
-		let totalLength = 0;
+				const chunks: Buffer[] = [];
+				let totalLength = 0;
 
-		client.connect(port, host, () => {
-			try {
-				client.write(createCommandBuffer(CONSTANTS.CMD_WRITE, validated.paramId, validated.value));
-			} catch (err: unknown) {
-				finish(err instanceof Error ? err : new Error(String(err)));
-			}
-		});
+				client.connect(port, host, () => {
+					try {
+						client.write(createCommandBuffer(CONSTANTS.CMD_WRITE, validated.paramId, validated.value));
+					} catch (err: unknown) {
+						finish(err instanceof Error ? err : new Error(String(err)));
+					}
+				});
 
-		client.on('data', (chunk: Buffer) => {
-			chunks.push(chunk);
-			totalLength += chunk.length;
+				client.on('data', (chunk: Buffer) => {
+					chunks.push(chunk);
+					totalLength += chunk.length;
 
-			if (totalLength >= 4) {
-				const response = Buffer.concat(chunks, totalLength);
-				const responseCommand = response.readInt32BE(0);
-				if (responseCommand === CONSTANTS.CMD_WRITE) {
-					finish();
-				} else {
-					finish(
-						new Error(
-							`Unexpected TCP write response for parameter ${validated.paramId}. Expected: ${CONSTANTS.CMD_WRITE}, received: ${responseCommand}`,
-						),
-					);
-				}
-			}
-		});
+					if (totalLength >= 4) {
+						const response = Buffer.concat(chunks, totalLength);
+						const responseCommand = response.readInt32BE(0);
+						if (responseCommand === CONSTANTS.CMD_WRITE) {
+							finish();
+						} else {
+							finish(
+								new Error(
+									`Unexpected TCP write response for parameter ${validated.paramId}. Expected: ${CONSTANTS.CMD_WRITE}, received: ${responseCommand}`,
+								),
+							);
+						}
+					}
+				});
 
-		client.on('error', (err: Error) => finish(err));
-		client.on('close', () => finish(new Error('TCP connection closed unexpectedly before response completed.')));
-	});
+				client.on('error', (err: Error) => finish(err));
+				client.on('close', () =>
+					finish(new Error('TCP connection closed unexpectedly before response completed.')),
+				);
+			}),
+	);
 }
 
 // =========================================================
@@ -396,6 +431,7 @@ export async function dumpAllRawToLog(adapter: LuxtronikAdapter): Promise<void> 
 
 /**
  * Pushes a hardware write task into a single-threaded execution queue to guarantee transmission safety.
+ * Rejects explicitly if firmware write protection blocks the command so callers never acknowledge unwritten values.
  *
  * @param adapter The adapter instance.
  * @param cmd Target parameter register ID.
@@ -412,10 +448,9 @@ export async function queueWrite(adapter: LuxtronikAdapter, cmd: string | number
 		fw = typeof fwState?.val === 'string' ? fwState.val : '';
 	}
 	if (fw.includes('1.90') || fw.includes('2.90')) {
-		adapter.log.warn(
-			`[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabstürze. Bitte auf <= V X.89 downgraden.`,
-		);
-		return;
+		const protectionMsg = `[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabstürze. Bitte auf <= V X.89 downgraden.`;
+		adapter.log.warn(protectionMsg);
+		throw new Error(protectionMsg);
 	}
 
 	return new Promise((resolve, reject) => {
@@ -429,14 +464,6 @@ export async function queueWrite(adapter: LuxtronikAdapter, cmd: string | number
 		});
 		void processQueue(adapter);
 	});
-}
-
-function isNetworkReadActive(adapter: LuxtronikAdapter): boolean {
-	const extended = adapter as LuxtronikAdapter & { isReadingRaw?: boolean };
-	if (typeof extended.isReadingRaw === 'boolean') {
-		return extended.isReadingRaw;
-	}
-	return false;
 }
 
 async function processQueue(adapter: LuxtronikAdapter): Promise<void> {
@@ -453,18 +480,6 @@ async function processQueue(adapter: LuxtronikAdapter): Promise<void> {
 
 	try {
 		while (adapter.writeQueue.length > 0) {
-			if (isOldFirmware) {
-				// Nur auf aktive TCP-Lesevorgänge (CMD 3003/3004) warten, nicht auf den gesamten Poll-/Optimierungszyklus
-				let waitCounter = 0;
-				while (isNetworkReadActive(adapter) && waitCounter < 20) {
-					await new Promise<void>(resolve => adapter.setTimeout(resolve, 250));
-					waitCounter++;
-				}
-				if (waitCounter >= 20 && adapter.isDebugLogActive) {
-					writeLog('Queue wait timeout reached! Forcing write operation despite active TCP read lock.', 'warn');
-				}
-			}
-
 			const task = adapter.writeQueue.shift();
 
 			if (task) {
