@@ -2,7 +2,7 @@ import { writeLog } from './logger';
 import { pvIsBoostActive } from './pvManager';
 import { getDpPath } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
-import { getNumber } from './utils';
+
 // =========================================================
 // TYPEN & KONSTANTEN
 // =========================================================
@@ -10,7 +10,38 @@ import { getNumber } from './utils';
 const CONSTANTS = {
 	/** Status-Code für den Ruhezustand der Anlage */
 	STATE_IDLE: 5,
+	/** Plausibilitätsgrenzen für Warmwasser-Sensor (°C) */
+	WW_SENSOR_MIN: 5,
+	WW_SENSOR_MAX: 85,
+	/** Zulässiger Zieltemperatur-Bereich für Warmwasser (°C) */
+	MIN_WW_TEMP: 30,
+	MAX_WW_TEMP: 70,
+	/** Plausibilitätsgrenzen für Rücklauftemperaturen (°C) */
+	RETURN_SENSOR_MIN: 5,
+	RETURN_SENSOR_MAX: 80,
+	RETURN_TARGET_MIN: 10,
+	RETURN_TARGET_MAX: 70,
 };
+
+/**
+ * Extrahiert eine endliche Zahl aus einem ioBroker-State oder liefert null bei fehlendem/ungültigem Wert.
+ *
+ * @param state Der gelesene ioBroker-State.
+ * @returns Endliche Zahl oder null.
+ */
+function readFiniteNumber(state: ioBroker.State | null | undefined): number | null {
+	if (!state || state.val === null || state.val === undefined || state.val === '') {
+		return null;
+	}
+	if (typeof state.val === 'number') {
+		return Number.isFinite(state.val) ? state.val : null;
+	}
+	if (typeof state.val === 'string') {
+		const parsed = Number(state.val.trim().replace(',', '.'));
+		return Number.isFinite(parsed) ? parsed : null;
+	}
+	return null;
+}
 
 // =========================================================
 // AKTIONEN
@@ -34,9 +65,26 @@ export async function handleZwangswarmwasser(adapter: LuxtronikAdapter, id: stri
 			adapter.getStateAsync(getDpPath('hotWaterTemperatureHysteresis')),
 		]);
 
-		const wwIst = getNumber(wwIstState);
-		const wwSoll = getNumber(wwSollState);
-		const wwHysterese = getNumber(wwHystereseState, 2); // Fallback auf 2K, falls nicht gefunden
+		const wwIst = readFiniteNumber(wwIstState);
+		const wwSoll = readFiniteNumber(wwSollState);
+		const rawHysterese = readFiniteNumber(wwHystereseState);
+		const wwHysterese = rawHysterese !== null && rawHysterese >= 0.5 && rawHysterese <= 15 ? rawHysterese : 2;
+
+		if (wwIst === null || wwIst < CONSTANTS.WW_SENSOR_MIN || wwIst > CONSTANTS.WW_SENSOR_MAX) {
+			writeLog(
+				`Forced hot water: Aborted - Missing or implausible actual hot water temperature (${String(wwIstState?.val)}).`,
+				'warn',
+			);
+			return;
+		}
+
+		if (wwSoll === null || wwSoll < CONSTANTS.MIN_WW_TEMP || wwSoll > CONSTANTS.MAX_WW_TEMP) {
+			writeLog(
+				`Forced hot water: Aborted - Missing or implausible hot water target temperature (${String(wwSollState?.val)}).`,
+				'warn',
+			);
+			return;
+		}
 
 		if (wwIst >= wwSoll - 1) {
 			writeLog(
@@ -47,20 +95,25 @@ export async function handleZwangswarmwasser(adapter: LuxtronikAdapter, id: stri
 		}
 
 		// Neuen Sollwert berechnen: Ist-Wert + aktuelle Hysterese + 1.5K Puffer
-		let forceSoll = wwIst + wwHysterese + 1.5;
+		let forceSoll = Math.round((wwIst + wwHysterese + 1.5) * 10) / 10;
 
-		// Sicherheitsprüfung: Maximaltemperatur kappen, um Regler-Fehler zu vermeiden
-		const MAX_WW_TEMP = 70;
-		if (forceSoll > MAX_WW_TEMP) {
-			forceSoll = MAX_WW_TEMP;
+		// Sicherheitsprüfung: Sollwert auf zulässigen Parameterbereich (30..70 °C) begrenzen
+		if (forceSoll < CONSTANTS.MIN_WW_TEMP) {
+			forceSoll = CONSTANTS.MIN_WW_TEMP;
+		} else if (forceSoll > CONSTANTS.MAX_WW_TEMP) {
+			forceSoll = CONSTANTS.MAX_WW_TEMP;
 		}
 
-		// Auf eine Nachkommastelle runden für saubere Übergabe
-		forceSoll = Math.round(forceSoll * 10) / 10;
+		if (!Number.isFinite(forceSoll)) {
+			writeLog('Forced hot water: Aborted - Calculated target temperature is not finite.', 'error');
+			return;
+		}
 
 		if (adapter.forcedWwOriginalTarget === null || adapter.forcedWwOriginalTarget === undefined) {
-			const fallbackWw =
-				parseFloat(String(adapter.config.sync_warmwater_target_temperature ?? 54).replace(',', '.')) || 54;
+			const parsedFallback = parseFloat(
+				String(adapter.config.sync_warmwater_target_temperature ?? 54).replace(',', '.'),
+			);
+			const fallbackWw = Number.isFinite(parsedFallback) ? parsedFallback : 54;
 			adapter.forcedWwOriginalTarget =
 				adapter.config.idle_defaults_aktiv === true || pvIsBoostActive ? fallbackWw : wwSoll;
 		}
@@ -96,13 +149,43 @@ export async function handleZwangsheizen(adapter: LuxtronikAdapter, id: string):
 			adapter.getStateAsync(getDpPath('returnTemperatureHysteresis')),
 		]);
 
-		const bzVal = getNumber(bzState, -1);
-		const ruecklauf = getNumber(ruecklaufState);
-		const ruecklaufSoll = getNumber(ruecklaufSollState);
-		const hysterese = getNumber(hystereseState, 1.5);
+		const bzVal = readFiniteNumber(bzState);
+		const ruecklauf = readFiniteNumber(ruecklaufState);
+		const ruecklaufSoll = readFiniteNumber(ruecklaufSollState);
+		const rawHysterese = readFiniteNumber(hystereseState);
+		const hysterese = rawHysterese !== null && rawHysterese >= 0.5 && rawHysterese <= 10 ? rawHysterese : 1.5;
+
+		if (bzVal === null) {
+			writeLog('Forced heating: Aborted - Current operating state (WP_BZ_akt) is unavailable.', 'warn');
+			return;
+		}
 
 		if (bzVal !== CONSTANTS.STATE_IDLE) {
 			writeLog(`Forced heating: Ignored - System is not idle (Status: ${bzVal}).`, 'info');
+			return;
+		}
+
+		if (
+			ruecklauf === null ||
+			ruecklauf < CONSTANTS.RETURN_SENSOR_MIN ||
+			ruecklauf > CONSTANTS.RETURN_SENSOR_MAX
+		) {
+			writeLog(
+				`Forced heating: Aborted - Missing or implausible return temperature (${String(ruecklaufState?.val)}).`,
+				'warn',
+			);
+			return;
+		}
+
+		if (
+			ruecklaufSoll === null ||
+			ruecklaufSoll < CONSTANTS.RETURN_TARGET_MIN ||
+			ruecklaufSoll > CONSTANTS.RETURN_TARGET_MAX
+		) {
+			writeLog(
+				`Forced heating: Aborted - Missing or implausible target return temperature (${String(ruecklaufSollState?.val)}).`,
+				'warn',
+			);
 			return;
 		}
 
@@ -118,6 +201,11 @@ export async function handleZwangsheizen(adapter: LuxtronikAdapter, id: string):
 			hysterese + 0.5,
 			Math.ceil((ruecklauf - ruecklaufSoll + hysterese + 0.5) * 10) / 10,
 		);
+
+		if (!Number.isFinite(neededDeltaK)) {
+			writeLog('Forced heating: Aborted - Calculated heating offset delta is not finite.', 'error');
+			return;
+		}
 
 		await adapter.activateForcedHeatingBoost('ForcedHeating', neededDeltaK);
 		writeLog(
