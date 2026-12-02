@@ -848,6 +848,10 @@ export async function evaluatePvBoost(adapter: LuxtronikAdapter, forceReapply = 
  * @param adapter - Die aktuelle Adapter-Instanz.
  */
 async function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
+	if (isDeactivatingPv) {
+		return;
+	}
+	isDeactivatingPv = true;
 	try {
 		const config = adapter.config;
 
@@ -881,6 +885,8 @@ async function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`[PV] Error deactivating boost: ${msg}`, 'error');
+	} finally {
+		isDeactivatingPv = false;
 	}
 }
 
