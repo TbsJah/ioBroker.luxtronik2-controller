@@ -21,6 +21,7 @@ export let pvWaitingForCycleEnd = false;
 let activeBoostWwApplied = false;
 let activeBoostHzApplied = false;
 let isEvaluatingPv = false;
+let isDeactivatingPv = false;
 let pendingEvaluation = false;
 let pendingForceReapply = false;
 
@@ -493,6 +494,7 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 		activeBoostWwApplied = false;
 		activeBoostHzApplied = false;
 		isEvaluatingPv = false;
+		isDeactivatingPv = false;
 		pendingEvaluation = false;
 		pendingForceReapply = false;
 		originalWw = null;
