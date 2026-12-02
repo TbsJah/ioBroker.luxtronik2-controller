@@ -323,7 +323,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 			pvStartTimer = undefined;
 			writeLog('[PV] Cancelled pending PV start timer due to night lock.', 'debug');
 		}
-		if (pvIsBoostActive) {
+		if (pvIsBoostActive && !isDeactivatingPv) {
 			if (pvStopTimer) {
 				adapter.clearTimeout(pvStopTimer);
 				pvStopTimer = undefined;
