@@ -236,7 +236,9 @@
     "hc_pipe_inner_diameter_mm": 12,
     "heating_manifolds": [],
     "pv_grid_import_dp": "",
-    "pv_battery_discharge_dp": ""
+    "pv_battery_discharge_dp": "",
+    "autoBackupMaxFiles": 0,
+		"autoBackupRetentionDays": 0
   },
   "notifications": [
     {
