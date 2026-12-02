@@ -184,21 +184,21 @@ function roundTo(val: number, digits = 2): number {
 }
 
 /**
- * Wandelt einen beliebigen State-Wert typsicher in eine Zahl um.
+ * Wandelt einen beliebigen State-Wert typsicher in eine endliche Zahl um.
  *
  * @param val - State-Wert
  */
 function toNumber(val: unknown): number | null {
 	if (typeof val === 'number') {
-		return isNaN(val) ? null : val;
+		return Number.isFinite(val) ? val : null;
 	}
 	if (typeof val === 'string') {
 		const trimmed = val.trim();
 		if (trimmed === '') {
 			return null;
 		}
-		const n = parseFloat(trimmed.replace(',', '.'));
-		return isNaN(n) ? null : n;
+		const n = Number(trimmed.replace(',', '.'));
+		return Number.isFinite(n) ? n : null;
 	}
 	return null;
 }
@@ -221,11 +221,21 @@ export class HeatingCircuitManager {
 	private totalFlowDp = '';
 	private liveTotalFlowLpm: number | null = null;
 	private heatingStartTs: number | null = null;
+	private lastIsHeatingNow = false;
 	private isStableHeating = false;
 	private effectiveStabilizeMin = 15;
 	private lastStableSnapshotTs = 0;
 	private lastSupplyTemp: number | null = null;
 	private lastWpReturnTemp: number | null = null;
+
+	/** Cache zuletzt geschriebener State-Werte zur Reduzierung unnötiger DB-Writes */
+	private lastPublishedValues = new Map<string, ioBroker.StateValue>();
+	/** Serialisierungs- und Bündelungs-Zustand für parallele/schnelle Sensor-Updates */
+	private isRecalculating = false;
+	private recalcPending = false;
+	private pendingBatchPromise: Promise<void> | null = null;
+	private followUpPromise: Promise<void> | null = null;
+	private followUpResolvers: Array<() => void> = [];
 
 	/**
 	 * Erstellt eine neue Manager-Instanz.
@@ -264,6 +274,8 @@ export class HeatingCircuitManager {
 		this.watchedRoomIds.clear();
 		this.watchedManifoldSupplyIds.clear();
 		this.watchedManifoldFlowIds.clear();
+		this.lastPublishedValues.clear();
+		this.lastIsHeatingNow = false;
 
 		// 1. Heizkreisverteiler (EG, OG, ...) initialisieren
 		const rawManifolds = Array.isArray(cfg.heating_manifolds)
@@ -397,11 +409,12 @@ export class HeatingCircuitManager {
 		this.adapter.log.info(
 			`[HeatingCircuits] Initialized ${this.circuits.length} active heating circuits across ${this.manifolds.length} configured manifolds.`,
 		);
-		await this.recalculateAndPublish(false);
+		await this.scheduleRecalculate();
 	}
 
 	/**
 	 * Verarbeitet eingehende Änderungen abonnierter Fremd-States aus onStateChange().
+	 * Behält den zuletzt bekannten Heizbetrieb bei und bündelt/serialisiert parallele Updates.
 	 *
 	 * @param id - Vollständige ioBroker-State-ID
 	 * @param state - Neuer State
@@ -412,7 +425,7 @@ export class HeatingCircuitManager {
 		}
 		const matched = this.applyForeignValue(id, state);
 		if (matched) {
-			await this.recalculateAndPublish(false);
+			await this.scheduleRecalculate();
 		}
 		return matched;
 	}
@@ -440,6 +453,7 @@ export class HeatingCircuitManager {
 		this.lastWpReturnTemp = wpReturnTemp;
 
 		const isHeatingNow = modeCode === 0 && vd1Active;
+		this.lastIsHeatingNow = isHeatingNow;
 		const now = Date.now();
 
 		if (isHeatingNow) {
@@ -451,7 +465,80 @@ export class HeatingCircuitManager {
 			this.isStableHeating = false;
 		}
 
-		await this.recalculateAndPublish(isHeatingNow);
+		await this.scheduleRecalculate();
+	}
+
+	/**
+	 * Bündelt gleichzeitig eintreffende Neuberechnungen in einem Microtask und serialisiert
+	 * aufeinanderfolgende Läufe (Single-Flight mit maximal einem nachgelagerten Durchlauf).
+	 */
+	private scheduleRecalculate(): Promise<void> {
+		if (!this.pendingBatchPromise) {
+			this.pendingBatchPromise = new Promise<void>(resolve => {
+				queueMicrotask(() => {
+					this.pendingBatchPromise = null;
+					void this.runSerializedRecalculate().finally(resolve);
+				});
+			});
+		}
+		return this.pendingBatchPromise;
+	}
+
+	/**
+	 * Führt `recalculateAndPublish` exklusiv aus und stößt bei Bedarf exakt einen Sammel-Folgelauf an.
+	 */
+	private runSerializedRecalculate(): Promise<void> {
+		if (this.isRecalculating) {
+			this.recalcPending = true;
+			if (!this.followUpPromise) {
+				this.followUpPromise = new Promise<void>(resolve => {
+					this.followUpResolvers.push(resolve);
+				});
+			}
+			return this.followUpPromise;
+		}
+
+		this.isRecalculating = true;
+		return (async () => {
+			try {
+				await this.recalculateAndPublish(this.lastIsHeatingNow);
+			} catch (err: unknown) {
+				const msg = err instanceof Error ? err.message : String(err);
+				this.adapter.log.error(`[HeatingCircuits] Error during recalculation: ${msg}`);
+			} finally {
+				this.isRecalculating = false;
+				if (this.recalcPending) {
+					this.recalcPending = false;
+					const resolvers = this.followUpResolvers;
+					this.followUpResolvers = [];
+					this.followUpPromise = null;
+					void this.runSerializedRecalculate().finally(() => {
+						for (const resolve of resolvers) {
+							resolve();
+						}
+					});
+				}
+			}
+		})();
+	}
+
+	/**
+	 * Schreibt einen Datenpunkt nur dann in die ioBroker-DB, wenn sich der Wert gegenüber dem letzten Publish geändert hat.
+	 *
+	 * @param id - Relative State-ID
+	 * @param val - Neuer State-Wert
+	 */
+	private async publishStateIfChanged(id: string, val: ioBroker.StateValue): Promise<void> {
+		if (this.lastPublishedValues.has(id) && this.lastPublishedValues.get(id) === val) {
+			return;
+		}
+
+		if (typeof this.adapter.setStateChangedAsync === 'function') {
+			await this.adapter.setStateChangedAsync(id, { val, ack: true });
+		} else {
+			await this.adapter.setState(id, { val, ack: true });
+		}
+		this.lastPublishedValues.set(id, val);
 	}
 
 	/**
@@ -520,7 +607,7 @@ export class HeatingCircuitManager {
 	}
 
 	/**
-	 * Berechnet alle Hydraulik-, Durchlaufzeit- und Thermik-Kennzahlen und schreibt die States.
+	 * Berechnet alle Hydraulik-, Durchlaufzeit- und Thermik-Kennzahlen und schreibt geänderte States.
 	 *
 	 * @param isHeatingNow - Gibt an, ob gerade aktiver Heizbetrieb mit Verdichter läuft
 	 */
@@ -636,7 +723,7 @@ export class HeatingCircuitManager {
 		const maxReturnSpread =
 			refReturns.length >= 2 ? roundTo(Math.max(...refReturns) - Math.min(...refReturns), 2) : 0;
 
-		// 4. Einzelkreise bewerten & States schreiben
+		// 4. Einzelkreise bewerten & nur geänderte States schreiben
 		const summary: CircuitSnapshotEntry[] = [];
 		const writes: Promise<unknown>[] = [];
 
@@ -715,49 +802,47 @@ export class HeatingCircuitManager {
 
 			const base = `${BASE_FOLDER}.${c.id}`;
 			if (liveReturn !== null) {
-				writes.push(this.adapter.setState(`${base}.return_temp`, { val: liveReturn, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.return_temp`, liveReturn));
 			}
 			if (liveSpread !== null) {
-				writes.push(this.adapter.setState(`${base}.spread`, { val: liveSpread, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.spread`, liveSpread));
 			}
 			if (c.stableReturn !== null) {
-				writes.push(this.adapter.setState(`${base}.stable_return_temp`, { val: c.stableReturn, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.stable_return_temp`, c.stableReturn));
 			}
 			if (c.stableSpread !== null) {
-				writes.push(this.adapter.setState(`${base}.stable_spread`, { val: c.stableSpread, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.stable_spread`, c.stableSpread));
 			}
 			if (liveRoom !== null) {
-				writes.push(this.adapter.setState(`${base}.room_temp`, { val: liveRoom, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.room_temp`, liveRoom));
 			}
 			if (roomDev !== null) {
-				writes.push(this.adapter.setState(`${base}.room_deviation`, { val: roomDev, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.room_deviation`, roomDev));
 			}
 			if (devToAvg !== null) {
-				writes.push(this.adapter.setState(`${base}.deviation_to_avg`, { val: devToAvg, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.deviation_to_avg`, devToAvg));
 			}
 			if (sharePct !== null) {
-				writes.push(this.adapter.setState(`${base}.hydraulic_share_pct`, { val: sharePct, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.hydraulic_share_pct`, sharePct));
 			}
 			if (recFlow !== null) {
-				writes.push(this.adapter.setState(`${base}.recommended_flow_lpm`, { val: recFlow, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.recommended_flow_lpm`, recFlow));
 			}
 			if (waterVolumeL !== null) {
-				writes.push(this.adapter.setState(`${base}.water_volume_l`, { val: waterVolumeL, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.water_volume_l`, waterVolumeL));
 			}
 			if (transitTimeMin !== null) {
-				writes.push(this.adapter.setState(`${base}.transit_time_min`, { val: transitTimeMin, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.transit_time_min`, transitTimeMin));
 			}
 			if (flowVelocityMs !== null) {
-				writes.push(this.adapter.setState(`${base}.flow_velocity_ms`, { val: flowVelocityMs, ack: true }));
+				writes.push(this.publishStateIfChanged(`${base}.flow_velocity_ms`, flowVelocityMs));
 			}
-			writes.push(
-				this.adapter.setState(`${base}.expected_arrival_ts`, { val: expectedArrivalTs ?? 0, ack: true }),
-			);
-			writes.push(this.adapter.setState(`${base}.status`, { val: status, ack: true }));
-			writes.push(this.adapter.setState(`${base}.recommendation`, { val: recommendation, ack: true }));
+			writes.push(this.publishStateIfChanged(`${base}.expected_arrival_ts`, expectedArrivalTs ?? 0));
+			writes.push(this.publishStateIfChanged(`${base}.status`, status));
+			writes.push(this.publishStateIfChanged(`${base}.recommendation`, recommendation));
 		}
 
-		// 5. Verteiler-Zusammenfassung (EG, OG, ...) berechnen & States schreiben
+		// 5. Verteiler-Zusammenfassung (EG, OG, ...) berechnen & nur geänderte States schreiben
 		const manifoldSummaries: ManifoldSnapshotEntry[] = [];
 		const seenManifoldKeys = new Set<string>();
 
@@ -811,20 +896,14 @@ export class HeatingCircuitManager {
 
 			const mBase = `${BASE_FOLDER}.Manifolds.${m.id}`;
 			if (mEntry.supplyTemp !== null) {
-				writes.push(this.adapter.setState(`${mBase}.supply_temp`, { val: mEntry.supplyTemp, ack: true }));
+				writes.push(this.publishStateIfChanged(`${mBase}.supply_temp`, mEntry.supplyTemp));
 			}
 			if (mEntry.supplyDropVsWp !== null) {
-				writes.push(
-					this.adapter.setState(`${mBase}.supply_drop_vs_wp`, { val: mEntry.supplyDropVsWp, ack: true }),
-				);
+				writes.push(this.publishStateIfChanged(`${mBase}.supply_drop_vs_wp`, mEntry.supplyDropVsWp));
 			}
-			writes.push(
-				this.adapter.setState(`${mBase}.calculated_flow_lpm`, { val: mEntry.calculatedFlowLpm, ack: true }),
-			);
+			writes.push(this.publishStateIfChanged(`${mBase}.calculated_flow_lpm`, mEntry.calculatedFlowLpm));
 			if (mEntry.avgReturnTemp !== null) {
-				writes.push(
-					this.adapter.setState(`${mBase}.avg_return_temp`, { val: mEntry.avgReturnTemp, ack: true }),
-				);
+				writes.push(this.publishStateIfChanged(`${mBase}.avg_return_temp`, mEntry.avgReturnTemp));
 			}
 		}
 
@@ -842,42 +921,18 @@ export class HeatingCircuitManager {
 		const elapsedMin =
 			this.heatingStartTs !== null ? roundTo(Math.max(0, (now - this.heatingStartTs) / 60_000), 1) : 0;
 
-		writes.push(
-			this.adapter.setState(`${BASE_FOLDER}.is_stable_heating`, { val: this.isStableHeating, ack: true }),
-		);
-		writes.push(
-			this.adapter.setState(`${BASE_FOLDER}.calculated_total_flow_lpm`, {
-				val: calculatedTotalFlowLpm,
-				ack: true,
-			}),
-		);
-		writes.push(
-			this.adapter.setState(`${BASE_FOLDER}.calculated_total_flow_lph`, {
-				val: calculatedTotalFlowLph,
-				ack: true,
-			}),
-		);
-		writes.push(
-			this.adapter.setState(`${BASE_FOLDER}.max_transit_time_min`, { val: maxTransitRounded, ack: true }),
-		);
-		writes.push(
-			this.adapter.setState(`${BASE_FOLDER}.effective_stabilize_min`, {
-				val: this.effectiveStabilizeMin,
-				ack: true,
-			}),
-		);
+		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.is_stable_heating`, this.isStableHeating));
+		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.calculated_total_flow_lpm`, calculatedTotalFlowLpm));
+		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.calculated_total_flow_lph`, calculatedTotalFlowLph));
+		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.max_transit_time_min`, maxTransitRounded));
+		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.effective_stabilize_min`, this.effectiveStabilizeMin));
 		if (this.lastStableSnapshotTs > 0) {
-			writes.push(
-				this.adapter.setState(`${BASE_FOLDER}.last_stable_snapshot`, {
-					val: this.lastStableSnapshotTs,
-					ack: true,
-				}),
-			);
+			writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.last_stable_snapshot`, this.lastStableSnapshotTs));
 		}
 		if (avgReturn !== null) {
-			writes.push(this.adapter.setState(`${BASE_FOLDER}.avg_circuit_return`, { val: avgReturn, ack: true }));
+			writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.avg_circuit_return`, avgReturn));
 		}
-		writes.push(this.adapter.setState(`${BASE_FOLDER}.max_return_spread`, { val: maxReturnSpread, ack: true }));
+		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.max_return_spread`, maxReturnSpread));
 
 		const payload = {
 			isStableHeating: this.isStableHeating,
@@ -900,12 +955,7 @@ export class HeatingCircuitManager {
 			manifolds: manifoldSummaries,
 			circuits: summary,
 		};
-		writes.push(
-			this.adapter.setState(`${BASE_FOLDER}.circuits_summary_json`, {
-				val: JSON.stringify(payload),
-				ack: true,
-			}),
-		);
+		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.circuits_summary_json`, JSON.stringify(payload)));
 
 		await Promise.all(writes);
 	}
@@ -1001,13 +1051,17 @@ export class HeatingCircuitManager {
 			if (ts && ts > 0) {
 				this.lastStableSnapshotTs = ts;
 			}
-			for (const c of this.circuits) {
-				const base = `${BASE_FOLDER}.${c.id}`;
-				const sr = await this.adapter.getStateAsync(`${base}.stable_return_temp`);
-				const ss = await this.adapter.getStateAsync(`${base}.stable_spread`);
-				c.stableReturn = toNumber(sr?.val);
-				c.stableSpread = toNumber(ss?.val);
-			}
+			await Promise.all(
+				this.circuits.map(async c => {
+					const base = `${BASE_FOLDER}.${c.id}`;
+					const [sr, ss] = await Promise.all([
+						this.adapter.getStateAsync(`${base}.stable_return_temp`),
+						this.adapter.getStateAsync(`${base}.stable_spread`),
+					]);
+					c.stableReturn = toNumber(sr?.val);
+					c.stableSpread = toNumber(ss?.val);
+				}),
+			);
 		} catch {
 			// Ignorieren beim allerersten Start
 		}
