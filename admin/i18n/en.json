@@ -1068,5 +1068,9 @@
 	"Optional: Separate grid import datapoint (same unit as above)": "Optional: Separate grid import datapoint (same unit as above)",
 	"Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).": "Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).",
 	"Optional: Separate battery discharge datapoint (same unit as above)": "Optional: Separate battery discharge datapoint (same unit as above)",
-	"Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.": "Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values."
+	"Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.": "Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.",
+	"Max. number of backup files (0 = unlimited)": "Max. number of backup files (0 = unlimited)",
+	"Deletes the oldest DTA backups once this limit is exceeded. Set to 0 to keep all files.": "Deletes the oldest DTA backups once this limit is exceeded. Set to 0 to keep all files.",
+	"Retention period in days (0 = unlimited)": "Retention period in days (0 = unlimited)",
+	"Deletes DTA backups older than the specified number of days. Set to 0 to disable age-based cleanup.": "Deletes DTA backups older than the specified number of days. Set to 0 to disable age-based cleanup."
 }
