@@ -57,9 +57,15 @@ import {
 	checkAndHandleMotionSensor,
 	disableHardwareZipTimer,
 	handleActivateZip,
+	prepareZipShutdown,
+	recoverZipAfterCrash,
+	resetZipShutdownState,
 	stopZipAndDeaeration,
 	subscribeMotionSensors,
 } from './zipManager';
+
+const ENERGY_RESET_CONFIRM_POLLS = 3;
+const SHUTDOWN_TIMEOUT_MS = 1500;
 
 /**
  * Main class for the Luxtronik2 Controller ioBroker Adapter.
@@ -101,6 +107,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	private offlineNotified: boolean = false;
 	/** Maximum allowed sequential request failures before connection is flagged as interrupted */
 	private readonly MAX_ERRORS: number = 3;
+	/** Entprellung für echte Zähler-Resets (verhindert 0-Ausreißer, übernimmt aber konsistente Resets nach 3 Polls) */
+	private energyResetStreaks: Map<string, number> = new Map();
 	public writeCyclesToday: number = 0;
 	public writeCyclesTotal: number = 0;
 	private midnightTimer?: ioBroker.Timeout;
@@ -181,6 +189,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	 * @returns A promise that resolves when initialization completes.
 	 */
 	private async onReady(): Promise<void> {
+		resetZipShutdownState(this);
 		const config = this.config as Record<string, any>;
 
 		// =========================================================
@@ -263,7 +272,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 				// Sonderfall Kühlung (visiIndex 5):
 				// Viele Luxtronik-Firmwares melden Visi[5] = 0, sobald cooling_operation_mode auf Aus (0) steht.
-				// Prüfe daher Kühl-Betriebsstunden, aktiven Kühlstatus, Kühlmodus und Kälteenergie.
+				// Prüfe daher Kühl-Betriebsstunden (C0066), Kühlfreigabe (C0146 === 1), aktiven Kühlstatus (BZ === 7),
+				// Kühlmodus (P0108) und Kälteenergie (P1135/P1139) — ausdrücklich OHNE C0006!
 				if (this.currentVisibilities.length > 5 && this.currentVisibilities[5] === 0) {
 					try {
 						await new Promise<void>(resolve => {
@@ -272,8 +282,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						const initValues = await readAllRaw(this, 3004);
 
 						const hasCoolingHours = (initValues[66] ?? 0) > 0;
-						const isCoolingActive =
-							(initValues[6] ?? 0) > 0 || (initValues[146] ?? 0) > 0 || initValues[80] === 7;
+						const isCoolingActive = (initValues[146] ?? 0) === 1 || initValues[80] === 7;
 
 						let coolingDetected = hasCoolingHours || isCoolingActive;
 						let detectReason = hasCoolingHours
@@ -320,11 +329,14 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			this.currentVisibilities = [];
 		}
 
-		await cleanupStates(this);
-		await cleanupCustomStates(this);
-		await cleanupEmptyFolders(this);
-		await ensureAllObjectsExist(this);
+		// Objektbaum beim Start einmalig laden und über alle Cleanup-/Ensure-Schritte teilen
+		const adapterObjects = await this.getAdapterObjectsAsync();
+		await cleanupStates(this, adapterObjects);
+		await cleanupCustomStates(this, adapterObjects);
+		await cleanupEmptyFolders(this, adapterObjects);
+		await ensureAllObjectsExist(this, adapterObjects);
 		await ensureCustomObjectsExist(this);
+
 		initAutoBackup(this);
 		await this.subscribeStatesAsync('Information.12_SystemInfo.check_firmware');
 
@@ -373,6 +385,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		try {
 			await this.updateData();
 			if (!isReadOnly) {
+				await recoverZipAfterCrash(this);
 				await disableHardwareZipTimer(this);
 			}
 		} catch (error: any) {
@@ -864,14 +877,16 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	/**
 	 * Setzt eine temporäre WW-Anhebung (z.B. durch forceSoll) nach dem WW-Takt zurück,
 	 * ohne einen aktiven PV-Boost unnötig umzuschalten.
+	 *
+	 * @param reapplyPv - Ob ein aktiver PV-Boost anschließend erneut angewendet werden soll.
 	 */
-	private async restoreForcedWwTarget(): Promise<void> {
+	private async restoreForcedWwTarget(reapplyPv = true): Promise<void> {
 		const config = this.config as Record<string, any>;
 		const fallbackWw = parseFloat(String(config.sync_warmwater_target_temperature ?? 54).replace(',', '.')) || 54;
 		const targetWw = this.forcedWwOriginalTarget ?? fallbackWw;
 		this.forcedWwOriginalTarget = null;
 
-		if (pvIsBoostActive && !pvWaitingForCycleEnd) {
+		if (reapplyPv && pvIsBoostActive && !pvWaitingForCycleEnd) {
 			await evaluatePvBoost(this, true);
 			return;
 		}
@@ -1315,6 +1330,17 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 			const config = this.config as Record<string, any>;
 
+			// Optionale ZWE-Heizstab-Energie (P1059, Faktor 0.1 -> kWh) für WebUI-Parität
+			const effectiveParamsForZwe = hasRawParams ? rawParams : this.currentRawParams;
+			const includeZweInHeating = config.include_zwe_in_heating_energy === true;
+			const zweEnergyKwh =
+				includeZweInHeating &&
+				typeof effectiveParamsForZwe[1059] === 'number' &&
+				Number.isFinite(effectiveParamsForZwe[1059]) &&
+				effectiveParamsForZwe[1059] > 0
+					? Math.round((effectiveParamsForZwe[1059] / 10) * 100) / 100
+					: 0;
+
 			const modbusData =
 				config.modbus_active && this.modbusManager?.isAvailable
 					? await this.modbusManager.readAllRegisters()
@@ -1431,6 +1457,16 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				if (value !== undefined && typeof value === 'number' && (appliedFactor || definition.unit === '°C')) {
 					value = Math.round(value * 100) / 100;
 				}
+
+				// Optionale ZWE-Addition (P1059) für Heizungs-Strom & -Wärmemenge (1:1 Direktstrom)
+				if (
+					zweEnergyKwh > 0 &&
+					typeof value === 'number' &&
+					(key === 'energy_heating' || key === 'thermalenergy_heating')
+				) {
+					value = Math.round((value + zweEnergyKwh) * 100) / 100;
+				}
+
 				if (value !== undefined) {
 					if (definition.type === 'number' && typeof value === 'string') {
 						value =
@@ -1495,7 +1531,22 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 							(async () => {
 								const oldState = await this.getStateAsync(stateId);
 								if (oldState && typeof oldState.val === 'number' && value < oldState.val) {
-									return;
+									const nextStreak = (this.energyResetStreaks.get(stateId) ?? 0) + 1;
+									if (nextStreak < ENERGY_RESET_CONFIRM_POLLS) {
+										this.energyResetStreaks.set(stateId, nextStreak);
+										writeLog(
+											`Ignored transient energy counter drop for '${stateId}' (${oldState.val} -> ${value} kWh, ${nextStreak}/${ENERGY_RESET_CONFIRM_POLLS}).`,
+											'debug',
+										);
+										return;
+									}
+									this.energyResetStreaks.delete(stateId);
+									writeLog(
+										`Confirmed energy counter reset for '${stateId}' (${oldState.val} -> ${value} kWh). Applying new value.`,
+										'info',
+									);
+								} else {
+									this.energyResetStreaks.delete(stateId);
 								}
 								await this.setStateChangedAsync(stateId, { val: value, ack: true });
 							})(),
@@ -1605,41 +1656,89 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 	/**
 	 * Callback issued by the ioBroker framework during adapter shutdown sequences.
+	 * Stops active ZIP runs and restores temporary target overrides within a bounded shutdown window.
 	 *
 	 * @param callback - Termination completion trigger function.
 	 */
 	private onUnload(callback: () => void): void {
-		try {
-			if (this.pollingInterval) {
-				clearInterval(this.pollingInterval);
+		let callbackInvoked = false;
+		const finishUnload = (): void => {
+			if (!callbackInvoked) {
+				callbackInvoked = true;
+				callback();
 			}
-			if (this.zipTimer) {
-				this.clearTimeout(this.zipTimer);
-			}
-			if (this.zipCountdownInterval) {
-				this.clearInterval(this.zipCountdownInterval);
-			}
+		};
 
-			if (this.updateCronJob) {
-				this.updateCronJob.cancel();
-			}
+		// Neue ZIP-Aktivierungen sofort sperren und zyklische Timer stoppen
+		prepareZipShutdown(this);
 
-			stopAutoBackup(this);
-
-			if (this.midnightTimer) {
-				this.clearTimeout(this.midnightTimer);
-			}
-
-			void this.setState('info.connection', { val: false, ack: true });
-
-			writeLog(
-				'Adapter is shutting down. Cleared all active intervals and terminated open socket configurations cleanly.',
-				'info',
-			);
-			callback();
-		} catch {
-			callback();
+		if (this.pollingInterval) {
+			this.clearInterval(this.pollingInterval);
+			this.pollingInterval = undefined;
 		}
+		if (this.updateCronJob) {
+			this.updateCronJob.cancel();
+			this.updateCronJob = undefined;
+		}
+		stopAutoBackup(this);
+		if (this.midnightTimer) {
+			this.clearTimeout(this.midnightTimer);
+			this.midnightTimer = undefined;
+		}
+
+		const config = this.config as Record<string, any>;
+		const isReadOnly = config.operation_mode === 'readonly';
+
+		const shutdownWork = async (): Promise<void> => {
+			try {
+				if (!isReadOnly) {
+					await stopZipAndDeaeration(this, true);
+
+					if (this.forcedHeatingBoostActive) {
+						await this.resetForcedHeatingBoost(false);
+					}
+					if (this.forcedWwOriginalTarget !== null) {
+						await this.restoreForcedWwTarget(false);
+					}
+				} else {
+					if (this.zipTimer) {
+						this.clearTimeout(this.zipTimer);
+						this.zipTimer = undefined;
+					}
+					if (this.zipCountdownInterval) {
+						this.clearInterval(this.zipCountdownInterval);
+						this.zipCountdownInterval = undefined;
+					}
+				}
+
+				await this.setState('info.connection', { val: false, ack: true });
+				writeLog(
+					'Adapter is shutting down. Stopped active ZIP/overrides, cleared intervals, and terminated cleanly.',
+					'info',
+				);
+			} catch (err: unknown) {
+				const msg = err instanceof Error ? err.message : String(err);
+				writeLog(`Error during adapter shutdown cleanup: ${msg}`, 'warn');
+			}
+		};
+
+		let timeoutHandle: ReturnType<typeof global.setTimeout> | undefined;
+		const timeoutPromise = new Promise<void>(resolve => {
+			timeoutHandle = global.setTimeout(() => {
+				writeLog(
+					`Shutdown cleanup reached ${SHUTDOWN_TIMEOUT_MS}ms time limit. Completing unload; persisted state will recover on next start.`,
+					'warn',
+				);
+				resolve();
+			}, SHUTDOWN_TIMEOUT_MS);
+		});
+
+		void Promise.race([shutdownWork(), timeoutPromise]).finally(() => {
+			if (timeoutHandle) {
+				global.clearTimeout(timeoutHandle);
+			}
+			finishUnload();
+		});
 	}
 
 	/**
