@@ -2,6 +2,23 @@ import { writeLog } from './logger';
 import { STATE_MAPPING, type StateDefinition } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
 
+/** Dynamisch verwaltete Objekt-Präfixe, die nicht im statischen STATE_MAPPING stehen und vom Cleanup verschont bleiben */
+const PROTECTED_DYNAMIC_PREFIXES = ['Custom.', 'hidden.', 'Information.18_HeatingCircuits.'];
+const PROTECTED_DYNAMIC_ROOTS = new Set(['Custom', 'hidden', 'Information.18_HeatingCircuits']);
+
+/**
+ * Prüft, ob eine lokale ID zu einem dynamisch verwalteten Bereich gehört.
+ *
+ * @param localId Die relative Objekt-ID ohne Adapter-Namespace.
+ * @returns True, wenn das Objekt durch eigene Manager verwaltet wird.
+ */
+function isProtectedDynamicId(localId: string): boolean {
+	if (PROTECTED_DYNAMIC_ROOTS.has(localId)) {
+		return true;
+	}
+	return PROTECTED_DYNAMIC_PREFIXES.some(prefix => localId.startsWith(prefix));
+}
+
 /**
  * Konfiguration eines benutzerdefinierten Datenpunktes aus den Adapter-Einstellungen.
  */
@@ -192,11 +209,16 @@ export function sanitizeName(name: string): string {
 
 /**
  * Sucht und löscht Datenpunkte aus dem ioBroker-Baum, die in den Adapter-Einstellungen deaktiviert wurden.
+ * Dynamisch verwaltete Bereiche (Custom, hidden, Information.18_HeatingCircuits) bleiben erhalten.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param cachedObjects Optionaler, bereits geladener Objektbaum zur Vermeidung mehrfacher DB-Reads.
  * @returns Ein Promise, das nach Abschluss der Bereinigung aufgelöst wird.
  */
-export async function cleanupStates(adapter: LuxtronikAdapter): Promise<void> {
+export async function cleanupStates(
+	adapter: LuxtronikAdapter,
+	cachedObjects?: Record<string, ioBroker.Object>,
+): Promise<void> {
 	const config = adapter.config;
 	const activeStateIds = new Set<string>();
 
@@ -207,15 +229,15 @@ export async function cleanupStates(adapter: LuxtronikAdapter): Promise<void> {
 	}
 
 	try {
-		const objects = await adapter.getAdapterObjectsAsync();
+		const objects = cachedObjects ?? (await adapter.getAdapterObjectsAsync());
 		let deletedCount = 0;
 
 		for (const fullId in objects) {
 			const obj = objects[fullId];
 			if (obj && obj.type === 'state') {
 				const localId = fullId.replace(`${adapter.namespace}.`, '');
-				// 'hidden.' Ordner vom Löschen ausschließen (schützt unsere COP-Datenbank)
-				if (localId.startsWith('Custom.') || localId.startsWith('hidden.')) {
+				// Dynamisch verwaltete Bereiche schützen (Custom, hidden/COP/ZIP-Recovery, HeatingCircuits)
+				if (isProtectedDynamicId(localId)) {
 					continue;
 				}
 				if (!activeStateIds.has(localId)) {
@@ -231,6 +253,7 @@ export async function cleanupStates(adapter: LuxtronikAdapter): Promise<void> {
 						// Ignorieren, falls Objekt bereits nicht mehr existiert
 					}
 
+					delete objects[fullId];
 					adapter.createdStates.delete(localId);
 					writeLog(`Datapoint '${localId}' rigorously removed.`, 'debug');
 					deletedCount++;
@@ -251,11 +274,15 @@ export async function cleanupStates(adapter: LuxtronikAdapter): Promise<void> {
  * Sucht und löscht leere Ordner und Kanäle aus dem ioBroker-Baum, die keine Datenpunkte mehr enthalten.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param cachedObjects Optionaler, bereits geladener Objektbaum zur Vermeidung mehrfacher DB-Reads.
  * @returns Ein Promise, das nach Abschluss der Bereinigung aufgelöst wird.
  */
-export async function cleanupEmptyFolders(adapter: LuxtronikAdapter): Promise<void> {
+export async function cleanupEmptyFolders(
+	adapter: LuxtronikAdapter,
+	cachedObjects?: Record<string, ioBroker.Object>,
+): Promise<void> {
 	try {
-		const objects = await adapter.getAdapterObjectsAsync();
+		const objects = cachedObjects ?? (await adapter.getAdapterObjectsAsync());
 		const allIds = Object.keys(objects);
 
 		const folderIds = allIds.filter(id => {
@@ -281,13 +308,19 @@ export async function cleanupEmptyFolders(adapter: LuxtronikAdapter): Promise<vo
 				continue;
 			}
 
+			const localId = fullId.replace(`${adapter.namespace}.`, '');
+			// Dynamisch verwaltete Ordner nicht vor ihrer Manager-Initialisierung entfernen
+			if (isProtectedDynamicId(localId)) {
+				continue;
+			}
+
 			if (!existingParents.has(fullId)) {
-				const localId = fullId.replace(`${adapter.namespace}.`, '');
 				try {
 					await adapter.delObjectAsync(localId);
 				} catch {
 					// ignore
 				}
+				delete objects[fullId];
 				writeLog(`Empty folder '${localId}' cleaned up.`, 'debug');
 				deletedCount++;
 			}
@@ -306,13 +339,16 @@ export async function cleanupEmptyFolders(adapter: LuxtronikAdapter): Promise<vo
  * Bereinigt benutzerdefinierte Datenpunkte aus dem Custom-Ordner, die in den Einstellungen entfernt wurden.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param cachedObjects Optionaler, bereits geladener Objektbaum zur Vermeidung mehrfacher DB-Reads.
  * @returns Ein Promise, das nach Abschluss der Bereinigung aufgelöst wird.
  */
-export async function cleanupCustomStates(adapter: LuxtronikAdapter): Promise<void> {
+export async function cleanupCustomStates(
+	adapter: LuxtronikAdapter,
+	cachedObjects?: Record<string, ioBroker.Object>,
+): Promise<void> {
 	const config = adapter.config;
 	const customStates = (config.custom_states as CustomStateConfig[]) || [];
 
-	// cleanupCustomStates:
 	const activeIds = new Set(
 		customStates
 			.filter(c => c.active && c.luxId !== undefined && c.luxId !== '' && !isNaN(Number(c.luxId)) && c.name)
@@ -320,7 +356,7 @@ export async function cleanupCustomStates(adapter: LuxtronikAdapter): Promise<vo
 	);
 
 	try {
-		const objects = await adapter.getAdapterObjectsAsync();
+		const objects = cachedObjects ?? (await adapter.getAdapterObjectsAsync());
 		let deletedCount = 0;
 
 		for (const id in objects) {
@@ -341,6 +377,7 @@ export async function cleanupCustomStates(adapter: LuxtronikAdapter): Promise<vo
 					} catch {
 						// ignore
 					}
+					delete objects[id];
 					adapter.createdStates.delete(shortId);
 					writeLog(`Custom datapoint '${shortId}' removed.`, 'debug');
 					deletedCount++;
@@ -362,16 +399,27 @@ export async function cleanupCustomStates(adapter: LuxtronikAdapter): Promise<vo
  * Aktualisiert zudem fehlerhafte oder geänderte Eigenschaften existierender Objekte.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param cachedObjects Optionaler, bereits geladener Objektbaum zur Vermeidung mehrfacher DB-Reads.
  * @returns Ein Promise, das nach Abschluss der Erstellung aufgelöst wird.
  */
-export async function ensureAllObjectsExist(adapter: LuxtronikAdapter): Promise<void> {
+export async function ensureAllObjectsExist(
+	adapter: LuxtronikAdapter,
+	cachedObjects?: Record<string, ioBroker.Object>,
+): Promise<void> {
 	const config = adapter.config;
 
 	// Sprachauswahl aus den Settings (Fallback auf 'en')
 	const lang = config.language === 'de' ? 'de' : 'en';
 
 	try {
-		const existingObjects = await adapter.getAdapterObjectsAsync();
+		const existingObjects = cachedObjects ?? (await adapter.getAdapterObjectsAsync());
+		const ensuredFolders = new Set<string>();
+
+		for (const [fullId, obj] of Object.entries(existingObjects)) {
+			if (obj && (obj.type === 'folder' || obj.type === 'channel' || obj.type === 'device')) {
+				ensuredFolders.add(fullId.replace(`${adapter.namespace}.`, ''));
+			}
+		}
 
 		for (const [key, definition] of Object.entries(STATE_MAPPING)) {
 			if (!isStateEnabled(key, definition, config, adapter.currentVisibilities || [])) {
@@ -438,13 +486,23 @@ export async function ensureAllObjectsExist(adapter: LuxtronikAdapter): Promise<
 				let currentFolder = '';
 				for (const part of folderParts) {
 					currentFolder = currentFolder === '' ? part : `${currentFolder}.${part}`;
-					await adapter.setObjectNotExistsAsync(currentFolder, {
-						type: currentFolder.includes('.') ? 'channel' : 'folder',
-						common: { name: part },
-						native: {},
-					});
+					if (!ensuredFolders.has(currentFolder)) {
+						const folderObj: ioBroker.SettableObject = {
+							type: currentFolder.includes('.') ? 'channel' : 'folder',
+							common: { name: part },
+							native: {},
+						};
+						await adapter.setObjectNotExistsAsync(currentFolder, folderObj);
+						ensuredFolders.add(currentFolder);
+						existingObjects[`${adapter.namespace}.${currentFolder}`] = {
+							...folderObj,
+							_id: `${adapter.namespace}.${currentFolder}`,
+						} as ioBroker.Object;
+					}
 				}
-				await adapter.setObjectNotExistsAsync(stateId, { type: 'state', common: commonDef, native: {} });
+				const stateObj: ioBroker.SettableObject = { type: 'state', common: commonDef, native: {} };
+				await adapter.setObjectNotExistsAsync(stateId, stateObj);
+				existingObjects[fullId] = { ...stateObj, _id: fullId } as ioBroker.Object;
 			} else {
 				let needsUpdate = false;
 				const existingCommon = existingObj.common as Record<string, any>;
@@ -465,6 +523,7 @@ export async function ensureAllObjectsExist(adapter: LuxtronikAdapter): Promise<
 
 				if (needsUpdate) {
 					await adapter.extendObject(stateId, { type: 'state', common: commonDef });
+					existingObj.common = { ...existingObj.common, ...commonDef };
 					writeLog(`Properties of '${stateId}' synchronized (Repair).`, 'debug');
 				}
 			}
