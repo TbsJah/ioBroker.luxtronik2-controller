@@ -23,6 +23,15 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 1.5.0 (2026-12-01)
+
+- Added optional **Heating Circuits & Balancing Assistant** (`Information.18_HeatingCircuits.*`) supporting external return and room temperature sensors (MQTT, Zigbee, ESPHome, 1-Wire, etc.) with per-sensor calibration offsets
+- Added multi-manifold support (e.g. Ground Floor / Upper Floor) with dedicated manifold supply sensors, supply temperature drop calculation vs. heat pump, and optional per-manifold flow sensors
+- Added hydraulic pipe calculations based on standard pipe cross-sections (14×2, 16×2, 17×2, 20×2 mm), circuit lengths, and flow rates: automatic total flow sum (`l/min` & `l/h`), circuit water volume, flow velocity (`m/s`), estimated loop transit time, and expected thermal front arrival timestamps
+- Added automatic stable heating cycle snapshots (`WP_BZ_akt = 0` & `VD1out = true`) with dynamic stabilization time extended automatically for long loop transit times, combined thermal-first balancing recommendations, and snapshot persistence across restarts
+- Added new `@iobroker/web-components` widget `<luxtronik-heating-circuits>` for Aura, VIS-2, and WebUI featuring manifold grouping, Snapshot/Live toggle, issues-only filter, return deviation bars, room badges, thermal front arrival indicators, and flow velocity hints
+- Redesigned Admin UI (`admin/jsonConfig.json` & `generateConfig.ts`) from 14+ tabs into 6 clearly grouped main tabs (`Connection`, `Control & Pumps`, `Automation & PV`, `Analytics & Circuits`, `Data & History`, `System & Maintenance`) using collapsible panels and a heating circuit accordion (100% backwards-compatible with existing configurations)
+
 ## 1.4.1 (2026-11-30)
 
 - Added **History & Charts (InfluxDB / SQL)** configuration tab (`src/historyConfigurator.ts`, `admin/jsonConfig.json`) with a master toggle for full telemetry recording and granular group checkboxes (timeline states, core & source temperatures, pumps/valves, power, inverter frequency, COP/JAZ, energy meters, and counters) while preserving existing retention and interval settings

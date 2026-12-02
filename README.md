@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.0.0 (2026-12-02)
 
 - Added running heating cycle extension (`CycleOpt-Extend`) in `src/main.ts`: when an active heating cycle approaches its shutoff threshold (`return >= target + hysteresis - 0.5 K`) while a DHW lock time is ending within 25 minutes and DHW demand exists, the adapter gently extends the cycle via `heating_temperature` (wear-free via SHI Holding 23 / `10002` in Modbus Hybrid mode, capped at a 35-minute safety limit) until DHW seamlessly takes over without a compressor stop
 - Added virtual status datapoints `Information.08_OperatingState.cycle_optimization_active` (boolean) and `Information.08_OperatingState.adapter_override_state` (descriptive override state for cycle extension, pre-heat, after-DHW heating, DHW coupling, forced heating, and PV boost) for Grafana overlays and timeline visualizations
@@ -141,15 +140,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 - Fixed false short-circuit warnings in `HeatingCircuitManager` during heat pump idle/standstill by gating hydraulic evaluations behind a valid snapshot or active stable heating cycle (added `waiting_cycle` status) and requiring a positive return temperature deviation above average instead of triggering on low spread alone
 - Updated `<luxtronik-heating-circuits>` to display a neutral `Warte auf Takt` badge for `waiting_cycle` and exclude waiting circuits from the issues-only filter
-
-### 1.5.0 (2026-12-01)
-
-- Added optional **Heating Circuits & Balancing Assistant** (`Information.18_HeatingCircuits.*`) supporting external return and room temperature sensors (MQTT, Zigbee, ESPHome, 1-Wire, etc.) with per-sensor calibration offsets
-- Added multi-manifold support (e.g. Ground Floor / Upper Floor) with dedicated manifold supply sensors, supply temperature drop calculation vs. heat pump, and optional per-manifold flow sensors
-- Added hydraulic pipe calculations based on standard pipe cross-sections (14×2, 16×2, 17×2, 20×2 mm), circuit lengths, and flow rates: automatic total flow sum (`l/min` & `l/h`), circuit water volume, flow velocity (`m/s`), estimated loop transit time, and expected thermal front arrival timestamps
-- Added automatic stable heating cycle snapshots (`WP_BZ_akt = 0` & `VD1out = true`) with dynamic stabilization time extended automatically for long loop transit times, combined thermal-first balancing recommendations, and snapshot persistence across restarts
-- Added new `@iobroker/web-components` widget `<luxtronik-heating-circuits>` for Aura, VIS-2, and WebUI featuring manifold grouping, Snapshot/Live toggle, issues-only filter, return deviation bars, room badges, thermal front arrival indicators, and flow velocity hints
-- Redesigned Admin UI (`admin/jsonConfig.json` & `generateConfig.ts`) from 14+ tabs into 6 clearly grouped main tabs (`Connection`, `Control & Pumps`, `Automation & PV`, `Analytics & Circuits`, `Data & History`, `System & Maintenance`) using collapsible panels and a heating circuit accordion (100% backwards-compatible with existing configurations)
 
 ## License
 
