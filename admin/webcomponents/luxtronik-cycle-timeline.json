@@ -3,8 +3,8 @@
 	"tag": "luxtronik-cycle-timeline",
 	"module": "./luxtronik-cycle-timeline.js",
 	"name": {
-		"en": "Luxtronik Intelligent Cycle Optimization",
-		"de": "Luxtronik Intelligente Takt-Optimierung"
+		"en": "Luxtronik Cycle & Mode Timeline",
+		"de": "Luxtronik Takt- & Modus-Timeline"
 	},
 	"size": {
 		"width": 760,
@@ -31,10 +31,10 @@
 			},
 			"historyInstance": {
 				"type": "text",
-				"default": "influxdb.1",
+				"default": "",
 				"label": {
-					"en": "History adapter (e.g. influxdb.1)",
-					"de": "History-Adapter (z. B. influxdb.1)"
+					"en": "History adapter (empty = auto / system default)",
+					"de": "History-Adapter (leer = automatisch / System-Standard)"
 				}
 			},
 			"defaultHours": {
@@ -49,7 +49,7 @@
 			},
 			"track3State": {
 				"type": "text",
-				"default": "Information.17_PV_Surplus.pv_boost_active",
+				"default": "Information.08_OperatingState.adapter_override_state",
 				"label": {
 					"en": "Track 3 state (relative or full ID)",
 					"de": "Spur 3 Datenpunkt (relativ oder volle ID)"

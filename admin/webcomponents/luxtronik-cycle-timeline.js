@@ -2,9 +2,11 @@
 /**
  * <luxtronik-cycle-timeline>
  * 3-spurige Zustands-Timeline (Verdichter, Anlagen-Modus, Adapter-Eingriff)
- * mit History-Auswertung, Dauer-Tooltip und Farblegende für `@iobroker/web-components`.
+ * mit History-Auswertung, Live-Updates, Dauer-Tooltip und Farblegende für `@iobroker/web-components`.
  */
 import { LuxtronikBaseCard } from './luxtronik-base.js';
+
+const DEFAULT_TRACK3_RELATIVE = 'Information.08_OperatingState.adapter_override_state';
 
 const TIMEFRAMES = [
 	{ hours: 1, label: '1h', stepMin: 10 },
@@ -25,20 +27,14 @@ const MODE_MAP = {
 	7: { label: 'Kühlbetrieb', color: '#06b6d4' },
 };
 
-const CORE_LEGEND = [
-	{ label: 'EIN (Verdichter läuft)', color: '#579455' },
-	{ label: 'Heizen', color: '#4a7fd4' },
-	{ label: 'Warmwasser', color: '#c43140' },
-	{ label: 'Abtauen', color: '#9fb3d6' },
-	{ label: 'Adapter-Eingriff aktiv', color: '#d95f6b' },
-	{ label: 'Leerlauf / AUS', color: '#090d16' },
-];
+const EXTRA_PALETTE = ['#8b5cf6', '#14b8a6', '#f59e0b', '#ec4899', '#6366f1'];
 
 class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 	static get stateMap() {
 		return {
 			vd1: 'Information.03_Outputs.VD1out',
 			modeCode: 'Information.08_OperatingState.WP_BZ_akt',
+			overrideState: DEFAULT_TRACK3_RELATIVE,
 			pvBoost: 'Information.17_PV_Surplus.pv_boost_active',
 		};
 	}
@@ -50,61 +46,33 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		this._tracks = [];
 		this._rangeStart = 0;
 		this._rangeEnd = 0;
+		this._lastPrefix = '';
 		this._lastTrack3Id = '';
-		this._track3LiveVal = undefined;
+		this._subscribedTrack3Id = '';
+		this._track3Handler = null;
+		this._track3LiveVal = null;
 		this._refreshTimer = null;
 		this._resizeObserver = null;
 		this._isFetching = false;
 	}
 
-	set socket(value) {
-		super.socket = value;
-		if (value && this._connected) {
-			this._ensureTrack3Subscribed();
-			this._fetchHistory();
-		}
-	}
-
-	get socket() {
-		return super.socket;
-	}
-
-	set settings(value) {
-		super.settings = value;
-		if (this._connected) {
-			this._initTimeframeFromSettings();
-			this._ensureTrack3Subscribed();
-			this._updateView();
-			this._fetchHistory();
-		}
-	}
-
-	get settings() {
-		return super.settings;
-	}
-
-	_renderBase() {
-		this.shadowRoot.innerHTML = this._getTemplate();
-		this._collectRefs();
-		this._bindEvents();
-	}
-
 	connectedCallback() {
-		super.connectedCallback();
-		this._initTimeframeFromSettings();
-		this._ensureTrack3Subscribed();
-		this._startAutoRefresh();
+		if (super.connectedCallback) {
+			super.connectedCallback();
+		}
+		this._refreshTimer = setInterval(() => {
+			void this._fetchHistory();
+		}, 30000);
 
-		if (typeof ResizeObserver !== 'undefined' && this._refs.tracksContainer) {
+		if (typeof ResizeObserver !== 'undefined') {
 			this._resizeObserver = new ResizeObserver(() => {
 				this._renderTimeline();
 			});
-			this._resizeObserver.observe(this._refs.tracksContainer);
+			const hostCard = this.shadowRoot?.querySelector('.card');
+			if (hostCard) {
+				this._resizeObserver.observe(hostCard);
+			}
 		}
-
-		// Sofort initiale Timeline mit Live-Werten rendern, damit das Widget nicht leer bleibt
-		this._initDefaultTimeline();
-		this._fetchHistory();
 	}
 
 	disconnectedCallback() {
@@ -116,120 +84,47 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			this._resizeObserver.disconnect();
 			this._resizeObserver = null;
 		}
-		super.disconnectedCallback();
-	}
-
-	_initDefaultTimeline() {
-		const end = Date.now();
-		const start = end - this._hours * 3600 * 1000;
-		this._rangeStart = start;
-		this._rangeEnd = end;
-		const live3 = this._resolveTrack3LiveValue();
-
-		this._tracks = [
-			{ name: '1. Verdichter', segments: this._buildSegments(0, [], this._values.vd1 ?? 0, start, end) },
-			{ name: '2. Anlagen-Modus', segments: this._buildSegments(1, [], this._values.modeCode ?? 5, start, end) },
-			{ name: '3. Adapter-Eingriff', segments: this._buildSegments(2, [], live3 ?? false, start, end) },
-		];
-		this._renderTimeline();
-	}
-
-	_updateView() {
-		const r = this._refs;
-		if (!r || !r.title) {
-			return;
+		this._unsubscribeTrack3();
+		if (super.disconnectedCallback) {
+			super.disconnectedCallback();
 		}
-		r.title.textContent = this._settings?.title || 'Funktionsweise: Intelligente Takt-Optimierung (Live-Timeline)';
-		this._updateTfButtons();
-		this._updateLiveSegment();
-		this._renderTimeline();
 	}
 
-	_updateLiveSegment() {
-		if (!this._tracks || this._tracks.length < 3) {
-			return;
-		}
-		const now = Date.now();
-		this._rangeEnd = now;
-		this._rangeStart = now - this._hours * 3600 * 1000;
-
-		const liveVals = [this._values.vd1 ?? 0, this._values.modeCode ?? 5, this._resolveTrack3LiveValue() ?? false];
-
-		for (let t = 0; t < 3; t++) {
-			const track = this._tracks[t];
-			if (!track) {
-				continue;
-			}
-			const meta = this._mapTrackValue(t, liveVals[t]);
-			if (!track.segments || track.segments.length === 0) {
-				track.segments = [
-					{
-						start: this._rangeStart,
-						end: now,
-						label: meta.label,
-						color: meta.color,
-					},
-				];
-			} else {
-				const last = track.segments[track.segments.length - 1];
-				if (last.label === meta.label) {
-					last.end = now;
-				} else {
-					last.end = now;
-					track.segments.push({
-						start: now,
-						end: now,
-						label: meta.label,
-						color: meta.color,
-					});
-				}
+	_unsubscribeTrack3() {
+		if (this._subscribedTrack3Id && this.socket && typeof this.socket.unsubscribeState === 'function') {
+			try {
+				this.socket.unsubscribeState(this._subscribedTrack3Id, this._track3Handler || undefined);
+			} catch {
+				// Ignore unsubscribe errors
 			}
 		}
+		this._subscribedTrack3Id = '';
+		this._track3Handler = null;
 	}
 
-	_startAutoRefresh() {
-		if (this._refreshTimer) {
-			clearInterval(this._refreshTimer);
-		}
-		// Alle 45 Sekunden History aktualisieren
-		this._refreshTimer = setInterval(() => {
-			this._fetchHistory();
-		}, 45000);
-	}
-
-	_initTimeframeFromSettings() {
-		if (this._hoursInitialized) {
-			return;
-		}
-		const cfgHours = Number(this._settings?.defaultHours);
-		if (!Number.isNaN(cfgHours) && cfgHours > 0) {
-			const match = TIMEFRAMES.find(tf => tf.hours === cfgHours);
-			this._hours = match ? match.hours : cfgHours;
-			this._hoursInitialized = true;
-		}
-	}
-
-	_ensureTrack3Subscribed() {
-		const prefix = this._getInstancePrefix();
+	_ensureTrack3Subscribed(prefix) {
 		if (!prefix || !this.socket || typeof this.socket.subscribeState !== 'function') {
 			return;
 		}
 		const fullId = this._resolveTrack3FullId(prefix);
-		if (fullId && fullId !== this._lastTrack3Id) {
-			if (this._lastTrack3Id && typeof this.socket.unsubscribeState === 'function') {
-				try {
-					this.socket.unsubscribeState(this._lastTrack3Id);
-				} catch {
-					// Ignore unsubscribe errors
-				}
-			}
-			this._lastTrack3Id = fullId;
-			const handler = (_id, state) => {
+		const defaultId = `${prefix}.${DEFAULT_TRACK3_RELATIVE}`;
+		const pvId = `${prefix}.Information.17_PV_Surplus.pv_boost_active`;
+
+		// Standard-States laufen bereits über LuxtronikBaseCard.stateMap
+		if (fullId === defaultId || fullId === pvId) {
+			this._unsubscribeTrack3();
+			return;
+		}
+
+		if (fullId && fullId !== this._subscribedTrack3Id) {
+			this._unsubscribeTrack3();
+			this._subscribedTrack3Id = fullId;
+			this._track3Handler = (_id, state) => {
 				this._track3LiveVal = state ? state.val : null;
 				this._updateLiveSegment();
 				this._renderTimeline();
 			};
-			this.socket.subscribeState(fullId, handler);
+			this.socket.subscribeState(fullId, this._track3Handler);
 			if (typeof this.socket.getState === 'function') {
 				Promise.resolve(this.socket.getState(fullId))
 					.then(state => {
@@ -239,57 +134,88 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 							this._renderTimeline();
 						}
 					})
-					.catch(() => {});
+					.catch(() => {
+						// Ignore initial custom state read error
+					});
 			}
 		}
 	}
 
-	_resolveTrack3FullId(prefix) {
-		const raw = String(this._settings?.track3State || 'Information.17_PV_Surplus.pv_boost_active').trim();
-		if (!raw) {
-			return `${prefix}.Information.17_PV_Surplus.pv_boost_active`;
+	_getLiveTrack3Value(prefix) {
+		const fullId = this._resolveTrack3FullId(prefix);
+		if (fullId === `${prefix}.${DEFAULT_TRACK3_RELATIVE}`) {
+			return this._values.overrideState ?? (this._values.pvBoost ? '3. PV-Boost aktiv' : 'Leerlauf / Standard');
 		}
-		if (raw.includes('.')) {
-			const parts = raw.split('.');
-			if (
-				parts[0] === '0_userdata' ||
-				parts[0] === 'alias' ||
-				parts[0].includes('-') ||
-				parts[0].includes('controller')
-			) {
-				return raw;
-			}
-			if (/^\d+$/.test(parts[1])) {
-				return raw;
-			}
+		if (fullId === `${prefix}.Information.17_PV_Surplus.pv_boost_active`) {
+			return this._values.pvBoost;
 		}
-		return `${prefix}.${raw.replace(/^\.+/, '')}`;
+		return this._track3LiveVal;
 	}
 
-	_resolveTrack3LiveValue() {
-		return this._track3LiveVal !== undefined ? this._track3LiveVal : this._values.pvBoost;
+	_updateLiveSegment() {
+		const prefix = this._getInstancePrefix();
+		if (!prefix || this._tracks.length < 3 || !this._rangeEnd) {
+			return;
+		}
+		const now = Date.now();
+		this._rangeEnd = now;
+		this._rangeStart = now - this._hours * 3600 * 1000;
+
+		const liveValues = [this._values.vd1, this._values.modeCode, this._getLiveTrack3Value(prefix)];
+		for (let t = 0; t < 3; t++) {
+			const val = liveValues[t];
+			const segs = this._tracks[t]?.segments;
+			if (!segs || val === null || val === undefined) {
+				continue;
+			}
+			const meta = this._mapTrackValue(t, val);
+			const last = segs[segs.length - 1];
+			if (last && last.label === meta.label && last.color === meta.color) {
+				last.end = now;
+			} else if (last) {
+				last.end = now;
+				segs.push({ trackIdx: t, start: now, end: now, label: meta.label, color: meta.color });
+			} else {
+				segs.push({ trackIdx: t, start: this._rangeStart, end: now, label: meta.label, color: meta.color });
+			}
+		}
 	}
 
-	_getTemplate() {
-		return `
+	_renderBase() {
+		const btns = TIMEFRAMES.map(
+			tf => `<button type="button" class="tf-btn" data-hours="${tf.hours}">${tf.label}</button>`,
+		).join('');
+
+		const tpl = document.createElement('template');
+		tpl.innerHTML = `
 			<style>
 				:host {
+					--lux-bg: #14171c;
+					--lux-surface: #1b1f26;
+					--lux-border: rgba(255, 255, 255, 0.12);
+					--lux-text: #e2e8f0;
+					--lux-muted: #94a3b8;
 					display: block;
 					width: 100%;
+					height: 100%;
 					box-sizing: border-box;
-					font-family: var(--lux-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
-					color: var(--lux-text, #f1f5f9);
+					font-family: inherit;
+					color: var(--lux-text);
 				}
 
 				.card {
-					background: transparent !important;
-					border: none;
-					padding: 2px 0;
+					position: relative;
+					width: 100%;
+					height: 100%;
+					box-sizing: border-box;
+					background: var(--lux-bg);
+					border: 1px solid var(--lux-border);
+					border-radius: 10px;
+					padding: 12px 14px 10px;
 					display: flex;
 					flex-direction: column;
-					gap: 12px;
-					box-sizing: border-box;
-					position: relative;
+					gap: 10px;
+					overflow: hidden;
 					user-select: none;
 				}
 
@@ -315,64 +241,62 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 				.status-note {
 					font-size: 0.72rem;
-					color: var(--lux-muted, #94a3b8);
+					color: var(--lux-muted);
 				}
 
 				.tf-group {
 					display: inline-flex;
 					gap: 3px;
-					background: rgba(255, 255, 255, 0.04);
+					background: var(--lux-surface);
 					padding: 2px;
 					border-radius: 7px;
-					border: 1px solid var(--lux-border, rgba(255, 255, 255, 0.08));
+					border: 1px solid var(--lux-border);
 				}
 
 				.tf-btn {
 					background: transparent;
 					border: none;
-					color: var(--lux-muted, #94a3b8);
+					color: var(--lux-muted);
 					font-size: 0.72rem;
 					font-weight: 600;
 					padding: 3px 8px;
 					border-radius: 5px;
 					cursor: pointer;
-					transition: all 0.15s ease;
+					transition: background 0.15s ease, color 0.15s ease;
 				}
 
 				.tf-btn:hover {
 					color: #ffffff;
-					background: rgba(255, 255, 255, 0.08);
 				}
 
 				.tf-btn.active {
+					background: #2563eb;
 					color: #ffffff;
-					background: var(--lux-primary, #3b82f6);
 				}
 
-				.tracks-wrap {
+				.timeline-area {
 					position: relative;
-					width: 100%;
-				}
-
-				.tracks {
+					flex: 1;
+					min-height: 135px;
 					display: flex;
 					flex-direction: column;
+					justify-content: space-between;
 					gap: 8px;
-					width: 100%;
 				}
 
 				.track-row {
-					display: grid;
-					grid-template-columns: 130px 1fr;
-					align-items: center;
-					gap: 12px;
+					flex: 1;
 					min-height: 32px;
+					display: grid;
+					grid-template-columns: 126px 1fr;
+					align-items: center;
+					gap: 10px;
 				}
 
 				.track-label {
-					font-size: 0.78rem;
-					font-weight: 600;
-					color: #e2e8f0;
+					font-size: 0.76rem;
+					font-weight: 500;
+					color: #cbd5e1;
 					text-align: right;
 					white-space: nowrap;
 					overflow: hidden;
@@ -381,11 +305,11 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 				.track-lane {
 					position: relative;
-					height: 32px;
-					background: rgba(0, 0, 0, 0.32);
-					border-radius: 6px;
+					height: 100%;
+					background: #090d16;
+					border-radius: 3px;
 					overflow: hidden;
-					border: 1px solid rgba(255, 255, 255, 0.08);
+					border: 1px solid rgba(255, 255, 255, 0.06);
 				}
 
 				.seg {
@@ -395,49 +319,36 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					display: flex;
 					align-items: center;
 					justify-content: center;
-					padding: 0 4px;
+					padding: 0 6px;
 					box-sizing: border-box;
 					font-size: 0.73rem;
 					font-weight: 700;
 					color: #ffffff;
-					text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
-					border-right: 1px solid rgba(255, 255, 255, 0.12);
+					white-space: nowrap;
 					overflow: hidden;
-					cursor: pointer;
+					text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+					border-right: 1px solid rgba(20, 23, 28, 0.65);
 					transition: filter 0.12s ease;
 				}
 
-				.seg:hover, .seg.hovered {
-					filter: brightness(1.22);
-					outline: 1px solid rgba(255, 255, 255, 0.7);
+				.seg.hovered {
+					filter: brightness(1.16);
+					outline: 1px solid rgba(255, 255, 255, 0.6);
 					z-index: 2;
 				}
 
-				.seg-text {
-					overflow: hidden;
-					text-overflow: ellipsis;
-					white-space: nowrap;
-					text-align: center;
-					max-width: 100%;
-					pointer-events: none;
-				}
-
 				.axis-row {
-					min-height: 22px;
-					margin-top: 2px;
-				}
-
-				.axis-label {
-					font-size: 0.72rem;
-					color: var(--lux-muted, #94a3b8);
-					font-weight: 500;
+					display: grid;
+					grid-template-columns: 126px 1fr;
+					gap: 10px;
+					height: 16px;
 				}
 
 				.axis-lane {
 					position: relative;
-					height: 22px;
-					font-size: 0.67rem;
-					color: var(--lux-muted, #94a3b8);
+					height: 100%;
+					font-size: 0.69rem;
+					color: var(--lux-muted);
 					font-variant-numeric: tabular-nums;
 				}
 
@@ -446,25 +357,12 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					top: 0;
 					transform: translateX(-50%);
 					white-space: nowrap;
-					display: flex;
-					flex-direction: column;
-					align-items: center;
-					pointer-events: none;
-				}
-
-				.axis-tick::before {
-					content: '';
-					display: block;
-					width: 1px;
-					height: 4px;
-					background: rgba(255, 255, 255, 0.28);
-					margin-bottom: 2px;
 				}
 
 				.crosshair {
 					position: absolute;
 					top: 0;
-					bottom: 22px;
+					bottom: 18px;
 					width: 0;
 					border-left: 1px dashed rgba(255, 255, 255, 0.45);
 					pointer-events: none;
@@ -474,126 +372,104 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 				.tooltip {
 					position: absolute;
-					min-width: 200px;
-					max-width: 280px;
-					background: rgba(18, 22, 30, 0.96);
+					min-width: 195px;
+					max-width: 260px;
+					background: rgba(24, 28, 36, 0.96);
 					border: 1px solid rgba(255, 255, 255, 0.18);
 					border-radius: 7px;
-					padding: 8px 12px;
-					box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+					padding: 8px 10px;
+					box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
 					font-size: 0.73rem;
 					line-height: 1.45;
 					pointer-events: none;
 					display: none;
 					z-index: 10;
-					color: #f8fafc;
-					backdrop-filter: blur(4px);
+					font-variant-numeric: tabular-nums;
 				}
 
 				.tt-range {
-					font-weight: 700;
-					color: #ffffff;
-					margin-bottom: 6px;
+					color: #cbd5e1;
+					font-size: 0.7rem;
 					padding-bottom: 5px;
+					margin-bottom: 5px;
 					border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-					font-variant-numeric: tabular-nums;
 				}
 
 				.tt-row {
 					display: flex;
 					justify-content: space-between;
 					align-items: center;
-					gap: 12px;
-					margin: 2px 0;
+					gap: 10px;
 				}
 
 				.tt-key {
-					color: var(--lux-muted, #94a3b8);
+					color: var(--lux-muted);
 				}
 
 				.tt-val {
-					font-weight: 600;
 					display: inline-flex;
 					align-items: center;
 					gap: 6px;
+					font-weight: 700;
+					color: #f8fafc;
 				}
 
 				.tt-dot {
 					width: 8px;
 					height: 8px;
 					border-radius: 50%;
-					display: inline-block;
+					flex-shrink: 0;
 				}
 
 				.legend {
 					display: flex;
 					flex-wrap: wrap;
-					gap: 8px 14px;
-					margin-top: 4px;
-					padding-top: 10px;
-					border-top: 1px solid rgba(255, 255, 255, 0.08);
-					justify-content: center;
+					align-items: center;
+					gap: 12px;
+					padding-top: 2px;
+					font-size: 0.72rem;
+					color: #cbd5e1;
 				}
 
 				.leg-item {
 					display: inline-flex;
 					align-items: center;
-					gap: 6px;
-					font-size: 0.72rem;
-					color: #cbd5e1;
+					gap: 5px;
 				}
 
 				.leg-swatch {
-					width: 10px;
-					height: 10px;
+					width: 11px;
+					height: 4px;
 					border-radius: 2px;
-					display: inline-block;
-				}
-
-				@media (max-width: 600px) {
-					.track-row {
-						grid-template-columns: 100px 1fr;
-						gap: 8px;
-					}
-					.track-label {
-						font-size: 0.72rem;
-					}
+					border: 1px solid rgba(255, 255, 255, 0.18);
 				}
 			</style>
 
-			<div class="card">
+			<div class="card" data-ref="card">
 				<div class="header">
 					<div class="title-wrap">
 						<span class="title" data-ref="title">Funktionsweise: Intelligente Takt-Optimierung (Live-Timeline)</span>
 						<span class="status-note" data-ref="statusNote"></span>
 					</div>
-					<div class="tf-group" data-ref="tfGroup">
-						<button class="tf-btn" data-hours="1">1h</button>
-						<button class="tf-btn active" data-hours="3">3h</button>
-						<button class="tf-btn" data-hours="6">6h</button>
-						<button class="tf-btn" data-hours="12">12h</button>
-						<button class="tf-btn" data-hours="24">24h</button>
-					</div>
+					<div class="tf-group" data-ref="tfGroup">${btns}</div>
 				</div>
 
-				<div class="tracks-wrap" data-ref="tracksWrap">
-					<div class="tracks" data-ref="tracksContainer">
-						<div class="track-row">
-							<span class="track-label">1. Verdichter</span>
-							<div class="track-lane" data-ref="lane0" data-track-index="0"></div>
-						</div>
-						<div class="track-row">
-							<span class="track-label">2. Anlagen-Modus</span>
-							<div class="track-lane" data-ref="lane1" data-track-index="1"></div>
-						</div>
-						<div class="track-row">
-							<span class="track-label">3. Adapter-Eingriff</span>
-							<div class="track-lane" data-ref="lane2" data-track-index="2"></div>
-						</div>
-						<div class="track-row axis-row">
-							<span class="track-label axis-label">Zeitachse</span>
-							<div class="axis-lane" data-ref="axisLane"></div>
-						</div>
+				<div class="timeline-area" data-ref="timelineArea">
+					<div class="track-row">
+						<div class="track-label">1. Verdichter</div>
+						<div class="track-lane" data-track="0" data-ref="lane0"></div>
+					</div>
+					<div class="track-row">
+						<div class="track-label">2. Anlagen-Modus</div>
+						<div class="track-lane" data-track="1" data-ref="lane1"></div>
+					</div>
+					<div class="track-row">
+						<div class="track-label">3. Adapter-Eingriff</div>
+						<div class="track-lane" data-track="2" data-ref="lane2"></div>
+					</div>
+					<div class="axis-row">
+						<div></div>
+						<div class="axis-lane" data-ref="axisLane"></div>
 					</div>
 
 					<div class="crosshair" data-ref="crosshair"></div>
@@ -603,198 +479,97 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				<div class="legend" data-ref="legend"></div>
 			</div>
 		`;
-	}
+		this.shadowRoot.appendChild(tpl.content.cloneNode(true));
 
-	_bindEvents() {
-		const r = this._refs;
-		if (r.tfGroup) {
-			r.tfGroup.addEventListener('click', ev => {
-				const btn = ev.target.closest('.tf-btn');
-				if (!btn) {
-					return;
-				}
-				const h = Number(btn.dataset.hours);
-				if (h && h !== this._hours) {
-					this._hours = h;
-					this._updateTfButtons();
-					this._fetchHistory();
-				}
-			});
-		}
-
-		if (r.tracksWrap) {
-			r.tracksWrap.addEventListener('mousemove', ev => this._handleHover(ev));
-			r.tracksWrap.addEventListener('mouseleave', () => this._clearHover());
-		}
-	}
-
-	_updateTfButtons() {
-		const r = this._refs;
-		if (!r || !r.tfGroup) {
-			return;
-		}
-		const btns = r.tfGroup.querySelectorAll('.tf-btn');
-		btns.forEach(b => {
-			const h = Number(b.dataset.hours);
-			b.classList.toggle('active', h === this._hours);
+		const tfGroup = this.shadowRoot.querySelector('[data-ref="tfGroup"]');
+		tfGroup.addEventListener('click', ev => {
+			const btn = ev.target.closest('.tf-btn');
+			if (!btn) {
+				return;
+			}
+			const h = parseInt(btn.dataset.hours, 10);
+			if (h && h !== this._hours) {
+				this._hours = h;
+				this._syncTimeframeButtons();
+				void this._fetchHistory();
+			}
 		});
+
+		const area = this.shadowRoot.querySelector('[data-ref="timelineArea"]');
+		area.addEventListener('mousemove', ev => this._handleHover(ev));
+		area.addEventListener('mouseleave', () => this._hideTooltip());
+	}
+
+	_syncTimeframeButtons() {
+		const buttons = this.shadowRoot?.querySelectorAll('.tf-btn') || [];
+		for (const btn of buttons) {
+			btn.classList.toggle('active', parseInt(btn.dataset.hours, 10) === this._hours);
+		}
+	}
+
+	_resolveTrack3FullId(prefix) {
+		const raw = String(this._settings?.track3State || '').trim();
+		if (!raw) {
+			return `${prefix}.${DEFAULT_TRACK3_RELATIVE}`;
+		}
+		if (/^[a-z0-9_-]+\.\d+\./i.test(raw)) {
+			return raw;
+		}
+		return `${prefix}.${raw.replace(/^\.+/, '')}`;
 	}
 
 	_mapTrackValue(trackIdx, rawVal) {
-		// Track 0: 1. Verdichter (VD1out)
-		// false / 0 = "AUS" (dunkel/schwarz #090d16), true / 1 = "EIN (Verdichter laeuft)" (gruen #579455)
 		if (trackIdx === 0) {
 			const active = rawVal === true || rawVal === 1 || rawVal === '1' || rawVal === 'true';
 			return active ? { label: 'EIN (Verdichter läuft)', color: '#579455' } : { label: 'AUS', color: '#090d16' };
 		}
 
-		// Track 1: 2. Anlagen-Modus (WP_BZ_akt)
-		// 0 = Heizen (#4a7fd4), 1 = Warmwasser (#c43140), 4 = Abtauen (#9fb3d6), 5 = Leerlauf (#090d16)
 		if (trackIdx === 1) {
 			const num = Number(rawVal);
 			if (!Number.isNaN(num) && MODE_MAP[num]) {
 				return MODE_MAP[num];
 			}
-			const str = String(rawVal ?? '')
-				.toLowerCase()
-				.trim();
-			if (str.includes('heizen') || str.includes('heizung')) {
-				return MODE_MAP[0];
-			}
-			if (str.includes('warmwasser') || str === 'ww') {
-				return MODE_MAP[1];
-			}
-			if (str.includes('schwimmbad')) {
-				return MODE_MAP[2];
-			}
-			if (str.includes('evu')) {
-				return MODE_MAP[3];
-			}
-			if (str.includes('abtauen')) {
-				return MODE_MAP[4];
-			}
-			if (str.includes('leerlauf') || str === 'aus') {
-				return MODE_MAP[5];
-			}
-			if (str.includes('zweiter') || str.includes('erzeuger')) {
-				return MODE_MAP[6];
-			}
-			if (str.includes('kühl')) {
-				return MODE_MAP[7];
-			}
-			return { label: String(rawVal ?? 'Unbekannt'), color: '#64748b' };
+			const text = String(rawVal ?? 'Unbekannt');
+			return { label: text, color: '#64748b' };
 		}
 
-		// Track 2: 3. Adapter-Eingriff (pv_boost_active / custom)
-		// false / 0 = "Leerlauf / Standard" (dunkel/schwarz #090d16), true / 1 = "Adapter-Eingriff aktiv" (hellrot #d95f6b)
-		if (trackIdx === 2) {
-			if (
-				typeof rawVal === 'boolean' ||
-				rawVal === 0 ||
-				rawVal === 1 ||
-				rawVal === '0' ||
-				rawVal === '1' ||
-				rawVal === 'true' ||
-				rawVal === 'false'
-			) {
-				const active = rawVal === true || rawVal === 1 || rawVal === '1' || rawVal === 'true';
-				return active
-					? { label: 'Adapter-Eingriff aktiv', color: '#d95f6b' }
-					: { label: 'Leerlauf / Standard', color: '#090d16' };
-			}
-			const str = String(rawVal ?? '')
-				.toLowerCase()
-				.trim();
-			if (str.includes('aktiv') || str.includes('boost') || str.includes('ein') || str.includes('true')) {
-				return { label: 'Adapter-Eingriff aktiv', color: '#d95f6b' };
-			}
-			return { label: 'Leerlauf / Standard', color: '#090d16' };
+		// Spur 3: Adapter-Eingriff (Boolean, Zahlen & benannte Status-Texte)
+		if (typeof rawVal === 'boolean' || rawVal === 0 || rawVal === 1 || rawVal === '0' || rawVal === '1') {
+			const active = rawVal === true || rawVal === 1 || rawVal === '1';
+			return active
+				? { label: 'Adapter-Eingriff aktiv', color: '#e07a22' }
+				: { label: 'Leerlauf / Standard', color: '#090d16' };
 		}
 
-		return { label: String(rawVal ?? ''), color: '#64748b' };
-	}
-
-	_buildSegments(trackIdx, rawHistory, liveValue, rangeStart, rangeEnd) {
-		const events = (rawHistory || [])
-			.filter(p => p && typeof p.ts === 'number' && p.val !== null && p.val !== undefined)
-			.sort((a, b) => a.ts - b.ts);
-
-		const segments = [];
-		let curMeta = null;
-		let segStart = rangeStart;
-
-		if (events.length === 0) {
-			const fallback = this._mapTrackValue(trackIdx, liveValue);
-			return [
-				{
-					start: rangeStart,
-					end: rangeEnd,
-					label: fallback.label,
-					color: fallback.color,
-					raw: liveValue,
-				},
-			];
+		const str = String(rawVal ?? 'Leerlauf / Standard').trim();
+		const lower = str.toLowerCase();
+		if (lower === '' || lower.includes('leerlauf') || lower.includes('standard') || lower === 'aus') {
+			return { label: str || 'Leerlauf / Standard', color: '#090d16' };
+		}
+		if (
+			lower.includes('takt') ||
+			lower.includes('kopplung') ||
+			lower.includes('vorheiz') ||
+			lower.includes('nachheiz') ||
+			lower.includes('verlänger')
+		) {
+			return { label: str, color: '#e07a22' };
+		}
+		if (lower.includes('warmwasser') || lower.includes('ww')) {
+			return { label: str, color: '#d95f6b' };
+		}
+		if (lower.includes('pv') || lower.includes('boost')) {
+			return { label: str, color: '#eab308' };
+		}
+		if (lower.includes('zwangsheiz') || lower.includes('heiz')) {
+			return { label: str, color: '#3b82f6' };
 		}
 
-		let initialVal = liveValue;
-		for (let i = 0; i < events.length; i++) {
-			if (events[i].ts <= rangeStart) {
-				initialVal = events[i].val;
-			} else {
-				if (initialVal === undefined || initialVal === null) {
-					initialVal = events[i].val;
-				}
-				break;
-			}
+		let hash = 0;
+		for (let i = 0; i < str.length; i++) {
+			hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
 		}
-		if (initialVal === undefined || initialVal === null) {
-			initialVal = events[0].val;
-		}
-
-		curMeta = this._mapTrackValue(trackIdx, initialVal);
-		segStart = rangeStart;
-
-		for (let i = 0; i < events.length; i++) {
-			const ev = events[i];
-			if (ev.ts <= rangeStart) {
-				continue;
-			}
-			if (ev.ts >= rangeEnd) {
-				break;
-			}
-
-			const meta = this._mapTrackValue(trackIdx, ev.val);
-			if (meta.label !== curMeta.label) {
-				segments.push({
-					start: segStart,
-					end: ev.ts,
-					label: curMeta.label,
-					color: curMeta.color,
-				});
-				curMeta = meta;
-				segStart = ev.ts;
-			}
-		}
-
-		if (curMeta && segStart < rangeEnd) {
-			segments.push({
-				start: segStart,
-				end: rangeEnd,
-				label: curMeta.label,
-				color: curMeta.color,
-			});
-		}
-
-		return segments.length > 0
-			? segments
-			: [
-					{
-						start: rangeStart,
-						end: rangeEnd,
-						label: curMeta ? curMeta.label : 'Leerlauf',
-						color: curMeta ? curMeta.color : '#090d16',
-					},
-				];
+		return { label: str, color: EXTRA_PALETTE[hash % EXTRA_PALETTE.length] };
 	}
 
 	async _queryStateHistory(stateId, start, end, historyInstance) {
@@ -823,6 +598,69 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		}
 	}
 
+	_buildSegments(trackIdx, points, liveVal, start, end) {
+		const cleaned = [...points];
+
+		if (liveVal !== null && liveVal !== undefined) {
+			const last = cleaned[cleaned.length - 1];
+			if (!last || last.val !== liveVal) {
+				cleaned.push({ val: liveVal, ts: end });
+			}
+		}
+
+		if (cleaned.length === 0) {
+			return [];
+		}
+
+		let currentVal = cleaned[0].val;
+		let startIndex = 0;
+		for (let i = 0; i < cleaned.length; i++) {
+			if (cleaned[i].ts <= start) {
+				currentVal = cleaned[i].val;
+				startIndex = i + 1;
+			} else {
+				break;
+			}
+		}
+
+		const rawSegments = [];
+		let cursor = start;
+
+		for (let i = startIndex; i < cleaned.length; i++) {
+			const pt = cleaned[i];
+			if (pt.ts > end) {
+				break;
+			}
+			if (pt.ts > cursor) {
+				rawSegments.push({ val: currentVal, start: cursor, end: pt.ts });
+				cursor = pt.ts;
+			}
+			currentVal = pt.val;
+		}
+
+		if (cursor < end) {
+			rawSegments.push({ val: currentVal, start: cursor, end });
+		}
+
+		const merged = [];
+		for (const seg of rawSegments) {
+			const meta = this._mapTrackValue(trackIdx, seg.val);
+			const prev = merged[merged.length - 1];
+			if (prev && prev.label === meta.label && prev.color === meta.color) {
+				prev.end = seg.end;
+			} else {
+				merged.push({
+					trackIdx,
+					start: seg.start,
+					end: seg.end,
+					label: meta.label,
+					color: meta.color,
+				});
+			}
+		}
+		return merged;
+	}
+
 	async _fetchHistory() {
 		const prefix = this._getInstancePrefix();
 		const r = this._refs;
@@ -833,44 +671,34 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		this._isFetching = true;
 		const end = Date.now();
 		const start = end - this._hours * 3600 * 1000;
-		const historyInstance = String(this._settings?.historyInstance || '').trim();
+
+		let historyInstance = String(this._settings?.historyInstance || '').trim();
+		if (!historyInstance && typeof this.socket.getObject === 'function') {
+			try {
+				const adapterObj = await this.socket.getObject(`system.adapter.${prefix}`);
+				if (adapterObj?.native?.history_auto_config && adapterObj?.native?.history_instance) {
+					historyInstance = String(adapterObj.native.history_instance).trim();
+				}
+			} catch {
+				// Fallback auf System-Standard-History
+			}
+		}
 
 		const id1 = `${prefix}.Information.03_Outputs.VD1out`;
 		const id2 = `${prefix}.Information.08_OperatingState.WP_BZ_akt`;
 		const id3 = this._resolveTrack3FullId(prefix);
 
 		try {
-			// Spur 1: VD1out
-			let h1 = await this._queryStateHistory(id1, start, end, historyInstance);
-			if (h1.length === 0 && !historyInstance) {
-				h1 = await this._queryStateHistory(id1, start, end, 'influxdb.1');
-			}
+			const live3 = this._getLiveTrack3Value(prefix);
 
-			// Spur 2: WP_BZ_akt mit Fallback auf Alias
-			let h2 = await this._queryStateHistory(id2, start, end, historyInstance);
-			if (h2.length === 0 && !historyInstance) {
-				h2 = await this._queryStateHistory(id2, start, end, 'influxdb.1');
-			}
-			if (h2.length === 0) {
-				h2 = await this._queryStateHistory(
-					'alias.0.Heizung.Betriebsmodus.WP_BZ_akt',
-					start,
-					end,
-					historyInstance || 'influxdb.1',
-				);
-			}
-
-			// Spur 3: Adapter-Eingriff
-			let h3 = await this._queryStateHistory(id3, start, end, historyInstance);
-			if (h3.length === 0 && !historyInstance) {
-				h3 = await this._queryStateHistory(id3, start, end, 'influxdb.1');
-			}
+			const [h1, h2, h3] = await Promise.all([
+				this._queryStateHistory(id1, start, end, historyInstance),
+				this._queryStateHistory(id2, start, end, historyInstance),
+				this._queryStateHistory(id3, start, end, historyInstance),
+			]);
 
 			this._rangeStart = start;
 			this._rangeEnd = end;
-
-			const live3 = this._resolveTrack3LiveValue();
-
 			this._tracks = [
 				{ name: '1. Verdichter', segments: this._buildSegments(0, h1, this._values.vd1, start, end) },
 				{ name: '2. Anlagen-Modus', segments: this._buildSegments(1, h2, this._values.modeCode, start, end) },
@@ -878,11 +706,9 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			];
 
 			const totalPoints = h1.length + h2.length + h3.length;
-			if (r && r.statusNote) {
+			if (r.statusNote) {
 				r.statusNote.textContent =
-					totalPoints === 0 && !this._values.vd1 && !this._values.modeCode
-						? 'Warte auf History-Daten...'
-						: '';
+					totalPoints === 0 ? 'Keine History-Daten (History-Logging für WP_BZ_akt / VD1out aktivieren)' : '';
 			}
 
 			this._renderTimeline();
@@ -893,19 +719,16 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 	_renderTimeline() {
 		const r = this._refs;
-		if (!r || !r.lane0 || !this._rangeEnd || this._rangeEnd <= this._rangeStart) {
+		if (!r.lane0 || !this._rangeEnd || this._rangeEnd <= this._rangeStart) {
 			return;
 		}
 
 		const span = this._rangeEnd - this._rangeStart;
 		const lanes = [r.lane0, r.lane1, r.lane2];
-		const activeLabelsInTimeline = new Map();
+		const legendMap = new Map();
 
 		for (let t = 0; t < 3; t++) {
 			const lane = lanes[t];
-			if (!lane) {
-				continue;
-			}
 			const laneWidth = lane.clientWidth || 600;
 			while (lane.firstChild) {
 				lane.removeChild(lane.firstChild);
@@ -914,265 +737,76 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			const segs = this._tracks[t]?.segments || [];
 			for (let s = 0; s < segs.length; s++) {
 				const seg = segs[s];
-				if (!activeLabelsInTimeline.has(seg.label)) {
-					activeLabelsInTimeline.set(seg.label, seg.color);
+				if (!legendMap.has(seg.label)) {
+					legendMap.set(seg.label, seg.color);
 				}
 
-				const leftPct = Math.max(0, Math.min(100, ((seg.start - this._rangeStart) / span) * 100));
-				const rightPct = Math.max(0, Math.min(100, ((seg.end - this._rangeStart) / span) * 100));
-				const widthPct = Math.max(0, rightPct - leftPct);
+				const leftPct = ((seg.start - this._rangeStart) / span) * 100;
+				const widthPct = ((seg.end - seg.start) / span) * 100;
 				const pxWidth = (widthPct / 100) * laneWidth;
 
 				const el = document.createElement('div');
 				el.className = 'seg';
-				el.style.left = `${leftPct.toFixed(2)}%`;
-				el.style.width = `${widthPct.toFixed(2)}%`;
+				el.dataset.track = String(t);
+				el.dataset.seg = String(s);
+				el.style.left = `${leftPct.toFixed(4)}%`;
+				el.style.width = `${Math.max(0.15, widthPct).toFixed(4)}%`;
 				el.style.backgroundColor = seg.color;
-				el.dataset.trackIndex = String(t);
-				el.dataset.segIndex = String(s);
 
-				if (seg.color === '#090d16') {
-					el.style.boxShadow = 'inset 0 0 0 1px rgba(255, 255, 255, 0.05)';
-				}
-
-				// Zentrierte weiße Beschriftung mit sauberem Ellipsis bei schmalen Balken
 				if (pxWidth >= 22) {
-					const spanText = document.createElement('span');
-					spanText.className = 'seg-text';
-					spanText.textContent = seg.label;
-					el.appendChild(spanText);
+					const maxChars = Math.floor((pxWidth - 10) / 6.8);
+					el.textContent =
+						seg.label.length <= maxChars ? seg.label : maxChars >= 2 ? seg.label.slice(0, maxChars) : '';
 				}
 
 				lane.appendChild(el);
 			}
 		}
 
-		// X-Achsen-Beschriftung im 10-Minuten-Takt (oder je nach gewähltem Zeitraum)
-		if (r.axisLane) {
-			while (r.axisLane.firstChild) {
-				r.axisLane.removeChild(r.axisLane.firstChild);
+		while (r.axisLane.firstChild) {
+			r.axisLane.removeChild(r.axisLane.firstChild);
+		}
+		const tfMeta = TIMEFRAMES.find(tf => tf.hours === this._hours) || TIMEFRAMES[1];
+		const stepMs = tfMeta.stepMin * 60 * 1000;
+		const firstTick = Math.ceil(this._rangeStart / stepMs) * stepMs;
+
+		for (let ts = firstTick; ts <= this._rangeEnd; ts += stepMs) {
+			const pct = ((ts - this._rangeStart) / span) * 100;
+			if (pct < 2 || pct > 98) {
+				continue;
 			}
-
-			const tfMeta = TIMEFRAMES.find(tf => tf.hours === this._hours) || TIMEFRAMES[1];
-			const stepMs = tfMeta.stepMin * 60 * 1000;
-			const firstTick = Math.ceil(this._rangeStart / stepMs) * stepMs;
-			const laneW = r.lane0.clientWidth || 600;
-
-			// Auf sehr schmalen Screens (<420px) bei 10-Min-Takt jeden zweiten auslassen
-			const skipFactor = laneW < 420 && tfMeta.stepMin <= 10 ? 2 : 1;
-			let tickIdx = 0;
-
-			for (let ts = firstTick; ts <= this._rangeEnd; ts += stepMs) {
-				const pct = ((ts - this._rangeStart) / span) * 100;
-				if (pct < 1 || pct > 99) {
-					tickIdx++;
-					continue;
-				}
-
-				if (tickIdx % skipFactor === 0) {
-					const tick = document.createElement('span');
-					tick.className = 'axis-tick';
-					tick.style.left = `${pct.toFixed(2)}%`;
-					const d = new Date(ts);
-					tick.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-					r.axisLane.appendChild(tick);
-				}
-				tickIdx++;
-			}
+			const tick = document.createElement('span');
+			tick.className = 'axis-tick';
+			tick.style.left = `${pct.toFixed(2)}%`;
+			const d = new Date(ts);
+			tick.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+			r.axisLane.appendChild(tick);
 		}
 
-		// Farblegende unterhalb der Zeitachse
-		if (r.legend) {
-			while (r.legend.firstChild) {
-				r.legend.removeChild(r.legend.firstChild);
-			}
+		while (r.legend.firstChild) {
+			r.legend.removeChild(r.legend.firstChild);
+		}
+		for (const [label, color] of legendMap.entries()) {
+			const item = document.createElement('span');
+			item.className = 'leg-item';
 
-			const legendItems = new Map();
-			// Basis-Legende immer vollständig anzeigen
-			for (const item of CORE_LEGEND) {
-				legendItems.set(item.label, item.color);
-			}
-			// Dynamische Einträge ergänzen (z. B. 2. Erzeuger, Kühlung etc.)
-			for (const [lbl, col] of activeLabelsInTimeline.entries()) {
-				if (lbl === 'AUS' || lbl === 'Leerlauf' || lbl === 'Leerlauf / Standard') {
-					continue;
-				}
-				if (!legendItems.has(lbl)) {
-					legendItems.set(lbl, col);
-				}
-			}
+			const swatch = document.createElement('span');
+			swatch.className = 'leg-swatch';
+			swatch.style.backgroundColor = color;
 
-			for (const [label, color] of legendItems.entries()) {
-				const item = document.createElement('span');
-				item.className = 'leg-item';
+			const txt = document.createElement('span');
+			txt.textContent = label;
 
-				const swatch = document.createElement('span');
-				swatch.className = 'leg-swatch';
-				swatch.style.backgroundColor = color;
-				if (color === '#090d16') {
-					swatch.style.border = '1px solid rgba(255, 255, 255, 0.45)';
-				}
-
-				const txt = document.createElement('span');
-				txt.textContent = label;
-
-				item.appendChild(swatch);
-				item.appendChild(txt);
-				r.legend.appendChild(item);
-			}
+			item.appendChild(swatch);
+			item.appendChild(txt);
+			r.legend.appendChild(item);
 		}
 	}
 
-	_handleHover(ev) {
-		const r = this._refs;
-		if (!r || !r.tracksWrap || !r.tooltip || !r.crosshair || !r.lane0) {
-			return;
-		}
-
-		const rect = r.tracksWrap.getBoundingClientRect();
-		const laneRect = r.lane0.getBoundingClientRect();
-		const mouseX = ev.clientX - laneRect.left;
-
-		if (mouseX < 0 || mouseX > laneRect.width) {
-			this._clearHover();
-			return;
-		}
-
-		const span = this._rangeEnd - this._rangeStart;
-		if (span <= 0) {
-			return;
-		}
-
-		const hoverTs = this._rangeStart + (mouseX / laneRect.width) * span;
-
-		// Crosshair positionieren
-		const crossX = ev.clientX - rect.left;
-		r.crosshair.style.left = `${crossX}px`;
-		r.crosshair.style.display = 'block';
-
-		// Finde das passende Segment
-		let targetTrackIdx = 0;
-		for (let t = 0; t < 3; t++) {
-			const lane = r[`lane${t}`];
-			if (lane) {
-				const lr = lane.getBoundingClientRect();
-				if (ev.clientY >= lr.top && ev.clientY <= lr.bottom) {
-					targetTrackIdx = t;
-					break;
-				}
-			}
-		}
-
-		const track = this._tracks[targetTrackIdx];
-		if (!track || !track.segments) {
-			this._clearHover();
-			return;
-		}
-
-		let activeSeg = null;
-		for (let i = 0; i < track.segments.length; i++) {
-			const s = track.segments[i];
-			if (hoverTs >= s.start && hoverTs <= s.end) {
-				activeSeg = s;
-				break;
-			}
-		}
-		if (!activeSeg && track.segments.length > 0) {
-			activeSeg = track.segments[track.segments.length - 1];
-		}
-		if (!activeSeg) {
-			this._clearHover();
-			return;
-		}
-
-		// Tooltip aufbauen
-		r.tooltip.innerHTML = '';
-
-		const rangeDiv = document.createElement('div');
-		rangeDiv.className = 'tt-range';
-		rangeDiv.textContent = this._fmtTimeRange(activeSeg.start, activeSeg.end);
-
-		const rowTrack = document.createElement('div');
-		rowTrack.className = 'tt-row';
-		const kTrack = document.createElement('span');
-		kTrack.className = 'tt-key';
-		kTrack.textContent = 'Spur';
-		const vTrack = document.createElement('span');
-		vTrack.className = 'tt-val';
-		vTrack.textContent = track.name;
-		rowTrack.appendChild(kTrack);
-		rowTrack.appendChild(vTrack);
-
-		const rowStatus = document.createElement('div');
-		rowStatus.className = 'tt-row';
-		const kStatus = document.createElement('span');
-		kStatus.className = 'tt-key';
-		kStatus.textContent = 'Status';
-		const vStatus = document.createElement('span');
-		vStatus.className = 'tt-val';
-		const dot = document.createElement('span');
-		dot.className = 'tt-dot';
-		dot.style.backgroundColor = activeSeg.color;
-		if (activeSeg.color === '#090d16') {
-			dot.style.border = '1px solid rgba(255, 255, 255, 0.45)';
-		}
-		vStatus.appendChild(dot);
-		vStatus.appendChild(document.createTextNode(activeSeg.label));
-		rowStatus.appendChild(kStatus);
-		rowStatus.appendChild(vStatus);
-
-		const rowDuration = document.createElement('div');
-		rowDuration.className = 'tt-row';
-		const kDuration = document.createElement('span');
-		kDuration.className = 'tt-key';
-		kDuration.textContent = 'Dauer';
-		const vDuration = document.createElement('span');
-		vDuration.className = 'tt-val';
-		vDuration.textContent = this._fmtDuration(activeSeg.end - activeSeg.start);
-		rowDuration.appendChild(kDuration);
-		rowDuration.appendChild(vDuration);
-
-		r.tooltip.appendChild(rangeDiv);
-		r.tooltip.appendChild(rowTrack);
-		r.tooltip.appendChild(rowStatus);
-		r.tooltip.appendChild(rowDuration);
-
-		// Tooltip positionieren
-		r.tooltip.style.display = 'block';
-		const ttWidth = r.tooltip.offsetWidth || 220;
-		let left = crossX + 14;
-		if (left + ttWidth > rect.width) {
-			left = crossX - ttWidth - 14;
-		}
-		r.tooltip.style.left = `${Math.max(4, left)}px`;
-		r.tooltip.style.top = '10px';
-	}
-
-	_clearHover() {
-		const r = this._refs;
-		if (!r) {
-			return;
-		}
-		if (r.crosshair) {
-			r.crosshair.style.display = 'none';
-		}
-		if (r.tooltip) {
-			r.tooltip.style.display = 'none';
-		}
-	}
-
-	_fmtTimeRange(start, end) {
-		const d1 = new Date(start);
-		const d2 = new Date(end);
+	_fmtTimestamp(ts) {
+		const d = new Date(ts);
 		const pad = n => String(n).padStart(2, '0');
-		const t1 = `${pad(d1.getHours())}:${pad(d1.getMinutes())}:${pad(d1.getSeconds())}`;
-		const t2 = `${pad(d2.getHours())}:${pad(d2.getMinutes())}:${pad(d2.getSeconds())}`;
-		const sameDay =
-			d1.getDate() === d2.getDate() && d1.getMonth() === d2.getMonth() && d1.getFullYear() === d2.getFullYear();
-		if (sameDay) {
-			return `${t1} - ${t2} Uhr`;
-		}
-		return `${pad(d1.getDate())}.${pad(d1.getMonth() + 1)}. ${t1} - ${pad(d2.getDate())}.${pad(d2.getMonth() + 1)}. ${t2} Uhr`;
+		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 	}
 
 	_fmtDuration(ms) {
@@ -1181,17 +815,155 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		const m = Math.floor((totalSec % 3600) / 60);
 		const s = totalSec % 60;
 		if (h > 0) {
-			return m > 0 ? `${h}h ${m}m` : `${h}h`;
+			return `${h}h ${m}m`;
 		}
 		if (m > 0) {
-			return s > 0 ? `${m}m ${s}s` : `${m}m`;
+			return `${m}m ${s}s`;
 		}
 		return `${s}s`;
+	}
+
+	_handleHover(ev) {
+		const r = this._refs;
+		if (!r.lane0 || !this._rangeEnd || this._rangeEnd <= this._rangeStart) {
+			return;
+		}
+
+		const areaRect = r.timelineArea.getBoundingClientRect();
+		const laneRect = r.lane0.getBoundingClientRect();
+
+		if (ev.clientX < laneRect.left || ev.clientX > laneRect.right) {
+			this._hideTooltip();
+			return;
+		}
+
+		const relX = ev.clientX - laneRect.left;
+		const ratio = Math.max(0, Math.min(1, relX / laneRect.width));
+		const hoverTs = this._rangeStart + ratio * (this._rangeEnd - this._rangeStart);
+
+		r.crosshair.style.display = 'block';
+		r.crosshair.style.left = `${(ev.clientX - areaRect.left).toFixed(1)}px`;
+
+		const segEl = ev.target.closest('.seg');
+		this.shadowRoot.querySelectorAll('.seg.hovered').forEach(el => el.classList.remove('hovered'));
+
+		let activeTrackIdx = 1;
+		if (segEl) {
+			segEl.classList.add('hovered');
+			activeTrackIdx = parseInt(segEl.dataset.track, 10);
+		} else {
+			const laneEl = ev.target.closest('.track-lane');
+			if (laneEl) {
+				activeTrackIdx = parseInt(laneEl.dataset.track, 10);
+			}
+		}
+
+		const track = this._tracks[activeTrackIdx];
+		const seg = track?.segments.find(s => hoverTs >= s.start && hoverTs <= s.end);
+		if (!seg) {
+			r.tooltip.style.display = 'none';
+			return;
+		}
+
+		r.tooltip.innerHTML = '';
+
+		const rangeDiv = document.createElement('div');
+		rangeDiv.className = 'tt-range';
+		rangeDiv.textContent = `${this._fmtTimestamp(seg.start)} - ${this._fmtTimestamp(seg.end)}`;
+
+		const row1 = document.createElement('div');
+		row1.className = 'tt-row';
+		const k1 = document.createElement('span');
+		k1.className = 'tt-key';
+		k1.textContent = track.name;
+		const v1 = document.createElement('span');
+		v1.className = 'tt-val';
+		const dot = document.createElement('span');
+		dot.className = 'tt-dot';
+		dot.style.backgroundColor = seg.color;
+		v1.appendChild(document.createTextNode(seg.label));
+		v1.appendChild(dot);
+		row1.appendChild(k1);
+		row1.appendChild(v1);
+
+		const row2 = document.createElement('div');
+		row2.className = 'tt-row';
+		const k2 = document.createElement('span');
+		k2.className = 'tt-key';
+		k2.textContent = 'Duration';
+		const v2 = document.createElement('span');
+		v2.className = 'tt-val';
+		v2.textContent = this._fmtDuration(seg.end - seg.start);
+		row2.appendChild(k2);
+		row2.appendChild(v2);
+
+		r.tooltip.appendChild(rangeDiv);
+		r.tooltip.appendChild(row1);
+		r.tooltip.appendChild(row2);
+		r.tooltip.style.display = 'block';
+
+		const ttRect = r.tooltip.getBoundingClientRect();
+		let left = ev.clientX - areaRect.left + 14;
+		if (left + ttRect.width > areaRect.width - 8) {
+			left = ev.clientX - areaRect.left - ttRect.width - 14;
+		}
+		let top = ev.clientY - areaRect.top - 12;
+		if (top + ttRect.height > areaRect.height - 6) {
+			top = areaRect.height - ttRect.height - 6;
+		}
+		r.tooltip.style.left = `${Math.max(6, left).toFixed(0)}px`;
+		r.tooltip.style.top = `${Math.max(4, top).toFixed(0)}px`;
+	}
+
+	_hideTooltip() {
+		const r = this._refs;
+		if (r.crosshair) {
+			r.crosshair.style.display = 'none';
+		}
+		if (r.tooltip) {
+			r.tooltip.style.display = 'none';
+		}
+		this.shadowRoot?.querySelectorAll('.seg.hovered').forEach(el => el.classList.remove('hovered'));
+	}
+
+	_updateView() {
+		const r = this._refs;
+		if (!r.title) {
+			return;
+		}
+
+		r.title.textContent = this._settings?.title || 'Funktionsweise: Intelligente Takt-Optimierung (Live-Timeline)';
+
+		if (!this._hoursInitialized) {
+			const cfgHours = this._toNum(this._settings?.defaultHours);
+			if (cfgHours && TIMEFRAMES.some(tf => tf.hours === cfgHours)) {
+				this._hours = cfgHours;
+			}
+			this._hoursInitialized = true;
+			this._syncTimeframeButtons();
+		}
+
+		const prefix = this._getInstancePrefix();
+		const track3Id = prefix ? this._resolveTrack3FullId(prefix) : '';
+
+		if (!prefix) {
+			r.statusNote.textContent = 'Bitte Adapter-Instanz auswählen';
+			return;
+		}
+
+		this._ensureTrack3Subscribed(prefix);
+
+		if (prefix !== this._lastPrefix || track3Id !== this._lastTrack3Id) {
+			this._lastPrefix = prefix;
+			this._lastTrack3Id = track3Id;
+			void this._fetchHistory();
+		} else {
+			this._updateLiveSegment();
+			this._renderTimeline();
+		}
 	}
 }
 
 if (!customElements.get('luxtronik-cycle-timeline')) {
 	customElements.define('luxtronik-cycle-timeline', LuxtronikCycleTimeline);
 }
-
-export { LuxtronikCycleTimeline };

@@ -66,6 +66,12 @@ import {
 
 const ENERGY_RESET_CONFIRM_POLLS = 3;
 const SHUTDOWN_TIMEOUT_MS = 4000;
+/** Abstand vor dem regulären Heiztakt-Ende (RL-Soll + Hysterese), ab dem eine Takt-Verlängerung greift */
+const CYCLE_EXTEND_APPROACH_MARGIN_K = 0.5;
+/** Vorschau-Zeitfenster für nahende WW-Freigabe (Vorheizen & Takt-Verlängerung) */
+const WW_LEAD_PREVIEW_MIN = 25;
+/** Maximale Dauer einer laufenden Heiztakt-Verlängerung bis zur WW-Übernahme (Sicherheitslimit) */
+const MAX_CYCLE_EXTEND_MS = 35 * 60_000;
 
 /**
  * Main class for the Luxtronik2 Controller ioBroker Adapter.
@@ -124,6 +130,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	public updateCronJob?: schedule.Job;
 	/** Merker für Heizgrund */
 	private forcedHeatingReason: string = '';
+	/** Startzeitpunkt einer aktiven Heiztakt-Verlängerung (CycleOpt-Extend) zur Sicherheitsbegrenzung */
+	private forcedHeatingExtendStartTs: number | null = null;
 	/** Merkt sich den ursprünglichen WW-Sollwert, falls forceSoll temporär erhöht hat */
 	public forcedWwOriginalTarget: number | null = null;
 	/** Verwaltet optionale externe Heizkreis-Sensoren für den hydraulisch-thermischen Abgleich */
@@ -394,6 +402,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			this.log.error(`Initial data retrieval failed (device offline?): ${error.message}`);
 		}
 
+		await this.updateAdapterOverrideStates();
+
 		const dpActivateZip = getDpPath('Activate_Zip');
 		if (dpActivateZip) {
 			await this.setState(dpActivateZip, { val: false, ack: true });
@@ -477,6 +487,55 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			void this.setState(getDpPath('write_cycles_today'), { val: 0, ack: true });
 			this.scheduleMidnightReset();
 		}, msToMidnight);
+	}
+
+	/**
+	 * Schreibt den aktuellen Takt-Kopplungs- und Adapter-Eingriffsstatus in die eigenen Status-Datenpunkte
+	 * für Grafana-Overlays (`cycle_optimization_active`) und das Web Component `luxtronik-cycle-timeline`
+	 * (`adapter_override_state`).
+	 */
+	private async updateAdapterOverrideStates(): Promise<void> {
+		try {
+			const isCycleOptActive = this.forcedHeatingBoostActive || this.forcedWwOriginalTarget !== null;
+
+			let overrideText = 'Leerlauf / Standard';
+			if (this.forcedHeatingBoostActive) {
+				switch (this.forcedHeatingReason) {
+					case 'CycleOpt-Extend':
+						overrideText = '1. Takt-Kopplung (Verlängerung)';
+						break;
+					case 'CycleOpt-PreHeat':
+						overrideText = '1. Takt-Kopplung (Vorheizen)';
+						break;
+					case 'CycleOpt-AfterWW':
+						overrideText = '1. Takt-Kopplung (Nachheizen)';
+						break;
+					case 'ForcedHeating':
+						overrideText = 'Zwangsheizen aktiv';
+						break;
+					default:
+						overrideText = '1. Takt-Kopplung aktiv';
+						break;
+				}
+			} else if (this.forcedWwOriginalTarget !== null) {
+				overrideText = '2. Warmwasser-Kopplung';
+			} else if (pvIsBoostActive) {
+				overrideText = '3. PV-Boost aktiv';
+			}
+
+			const dpActive = getDpPath('cycle_optimization_active');
+			if (dpActive && this.createdStates.has(dpActive)) {
+				await this.setStateChangedAsync(dpActive, { val: isCycleOptActive, ack: true });
+			}
+
+			const dpState = getDpPath('adapter_override_state');
+			if (dpState && this.createdStates.has(dpState)) {
+				await this.setStateChangedAsync(dpState, { val: overrideText, ack: true });
+			}
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			writeLog(`Error updating adapter override status states: ${msg}`, 'debug');
+		}
 	}
 
 	/**
@@ -675,14 +734,17 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				// Kein Umweg über Basiswert -> evaluatePvBoost setzt direkt PV- bzw. Basiswerte ohne Flip-Flop
 				const prevBoostActive = this.forcedHeatingBoostActive;
 				const prevReason = this.forcedHeatingReason;
+				const prevExtendStartTs = this.forcedHeatingExtendStartTs;
 				this.forcedHeatingBoostActive = false;
 				this.forcedHeatingReason = '';
+				this.forcedHeatingExtendStartTs = null;
 				try {
 					await evaluatePvBoost(this, true);
 					this.forcedWwOriginalTarget = null;
 				} catch (pvErr: unknown) {
 					this.forcedHeatingBoostActive = prevBoostActive;
 					this.forcedHeatingReason = prevReason;
+					this.forcedHeatingExtendStartTs = prevExtendStartTs;
 					throw pvErr;
 				}
 			} else {
@@ -697,6 +759,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
 			writeLog(`Failed to apply the baseline idle configuration defaults: ${msg}`, 'error');
+		} finally {
+			await this.updateAdapterOverrideStates();
 		}
 	}
 
@@ -794,7 +858,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	 *
 	 * @param rawValues - Aktuelle Rohwerte (CMD 3004).
 	 * @param rawParams - Aktuelle Rohparameter (CMD 3003).
-	 * @param leadMinutes - Vorschau in Minuten (0 = jetzt sofort, z.B. 25 = Vorheiz-Check).
+	 * @param leadMinutes - Vorschau in Minuten (0 = jetzt sofort, z.B. 25 = Vorheiz-/Verlängerungs-Check).
 	 * @returns true, wenn Warmwasser erlaubt ist.
 	 */
 	private isHotWaterAllowed(rawValues: number[], rawParams: number[], leadMinutes = 0): boolean {
@@ -820,7 +884,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	}
 
 	/**
-	 * Aktiviert eine temporäre Heizungsanhebung (Takt-Optimierung, Vorheizen oder Zwangsheizen)
+	 * Aktiviert eine temporäre Heizungsanhebung (Takt-Optimierung, Takt-Verlängerung, Vorheizen oder Zwangsheizen)
 	 * über die Parallelverschiebung (`heating_temperature`) mit automatischem, relativem Offset.
 	 * Setzt `forcedHeatingBoostActive` erst nach bestätigtem Schreiben auf die Hardware.
 	 *
@@ -846,12 +910,14 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		const currentHeatingState = await this.getStateAsync(getDpPath('heating_temperature'));
 		if (this.forcedHeatingBoostActive && currentHeatingState?.val === targetOffset) {
 			this.forcedHeatingReason = reason;
+			await this.updateAdapterOverrideStates();
 			return;
 		}
 
 		await this.syncConfigValue('heating_temperature', targetOffset);
 		this.forcedHeatingBoostActive = true;
 		this.forcedHeatingReason = reason;
+		await this.updateAdapterOverrideStates();
 
 		if (this.isDebugLogActive) {
 			writeLog(
@@ -870,19 +936,25 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	 */
 	public async resetForcedHeatingBoost(reapplyPv = true): Promise<void> {
 		if (!this.forcedHeatingBoostActive) {
+			this.forcedHeatingExtendStartTs = null;
 			return;
 		}
 		const prevReason = this.forcedHeatingReason;
+		const prevExtendStartTs = this.forcedHeatingExtendStartTs;
 
 		if (reapplyPv && pvIsBoostActive && !pvWaitingForCycleEnd) {
 			this.forcedHeatingBoostActive = false;
 			this.forcedHeatingReason = '';
+			this.forcedHeatingExtendStartTs = null;
 			try {
 				await evaluatePvBoost(this, true);
+				await this.updateAdapterOverrideStates();
 				return;
 			} catch (err: unknown) {
 				this.forcedHeatingBoostActive = true;
 				this.forcedHeatingReason = prevReason;
+				this.forcedHeatingExtendStartTs = prevExtendStartTs;
+				await this.updateAdapterOverrideStates();
 				throw err;
 			}
 		}
@@ -893,10 +965,46 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		await this.syncConfigValue('heating_temperature', baseOffset);
 		this.forcedHeatingBoostActive = false;
 		this.forcedHeatingReason = '';
+		this.forcedHeatingExtendStartTs = null;
+		await this.updateAdapterOverrideStates();
 
 		if (this.isDebugLogActive) {
 			writeLog(`[CycleOpt] Resetting temporary heating offset back to ${baseOffset} K.`, 'info');
 		}
+	}
+
+	/**
+	 * Stößt die Warmwasserbereitung am Ende eines Heiztakts bzw. einer Takt-Verlängerung
+	 * durch temporäre Sollwert-Überhöhung an, damit der Verdichter nahtlos ohne Stopp umschaltet.
+	 *
+	 * @param config - Aktuelle Adapter-Konfiguration.
+	 * @param wwSoll - Aktueller Warmwasser-Sollwert (°C).
+	 * @param wwIst - Aktuelle Warmwasser-Isttemperatur (°C).
+	 * @param wwHysterese - Aktuelle Warmwasser-Hysterese (K).
+	 */
+	private async triggerForcedHotWaterCoupling(
+		config: Record<string, any>,
+		wwSoll: number,
+		wwIst: number,
+		wwHysterese: number,
+	): Promise<void> {
+		const fallbackWw = parseFloat(String(config.sync_warmwater_target_temperature ?? 54).replace(',', '.')) || 54;
+		const nextOriginalTarget = config.idle_defaults_aktiv === true ? fallbackWw : wwSoll;
+
+		let forceSoll = wwIst + wwHysterese + 1.5;
+
+		if (pvIsBoostActive) {
+			const boostWw = parseFloat(String(config.pv_boost_ww ?? 0).replace(',', '.')) || 0;
+			const pvTarget = fallbackWw + boostWw;
+			forceSoll = Math.max(forceSoll, pvTarget);
+		}
+
+		forceSoll = Math.min(70, Math.max(30, Math.round(forceSoll * 10) / 10));
+		await this.syncConfigValue('temperature_hot_water_target', forceSoll);
+		if (this.forcedWwOriginalTarget === null) {
+			this.forcedWwOriginalTarget = nextOriginalTarget;
+		}
+		await this.updateAdapterOverrideStates();
 	}
 
 	/**
@@ -914,11 +1022,13 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		if (reapplyPv && pvIsBoostActive && !pvWaitingForCycleEnd) {
 			await evaluatePvBoost(this, true);
 			this.forcedWwOriginalTarget = null;
+			await this.updateAdapterOverrideStates();
 			return;
 		}
 
 		await this.syncConfigValue('temperature_hot_water_target', targetWw);
 		this.forcedWwOriginalTarget = null;
+		await this.updateAdapterOverrideStates();
 	}
 
 	/**
@@ -944,7 +1054,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 	/**
 	 * Primary intelligent engine analyzing live telemetry values to execute continuous performance optimizations.
-	 * Manages dynamic heating curves, anti-cycling protective delays, and voltage scaling algorithms.
+	 * Manages dynamic heating curves, anti-cycling protective delays, running-cycle extension to DHW windows,
+	 * and voltage scaling algorithms.
 	 *
 	 * @param rawValues - Current live telemetry values array from command 3004.
 	 * @param rawParams - Current raw parameters array from command 3003.
@@ -1017,7 +1128,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 							config.sync_heating_system_circ_pump_voltage_nominal_heating ?? 7,
 						);
 					}
-					if (isRegelungAktiv) {
+					if (isRegelungAktiv && this.forcedHeatingReason !== 'CycleOpt-Extend') {
 						await this.syncConfigValue('Heizen_nach_Wasser', config.Heating_after_warmwater ?? false);
 					}
 				} else if (istWarmwasser) {
@@ -1179,12 +1290,19 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			const isHeatingAllowedByLimit = !isHeatingLimitEnabled || mitteltemperatur < thresholdHeatingLimit;
 			const heatingAllowed = this.isHeatingAllowed(rawValues, effectiveParams, isHeatingAllowedByLimit);
 			const wwAllowedNow = this.isHotWaterAllowed(rawValues, effectiveParams, 0);
-			const wwAllowedSoon = this.isHotWaterAllowed(rawValues, effectiveParams, 25);
+			const wwAllowedSoon = this.isHotWaterAllowed(rawValues, effectiveParams, WW_LEAD_PREVIEW_MIN);
 			const dynamicDeltaK = Math.round((heizenHysterese + 0.5) * 10) / 10;
 
 			if (istHeizen) {
+				const isCycleExtendActive =
+					this.forcedHeatingBoostActive && this.forcedHeatingReason === 'CycleOpt-Extend';
+
 				if (aelterAls10 && vd1) {
-					await this.resetForcedHeatingBoost();
+					// Start-Boosts (PreHeat / AfterWW / ForcedHeating) nach 10 Min. zurücksetzen,
+					// eine aktiv laufende Takt-Verlängerung bis zur WW-Freigabe aber nicht abbrechen.
+					if (!isCycleExtendActive) {
+						await this.resetForcedHeatingBoost();
+					}
 					if (spreizung !== null) {
 						this.lastPumpOptimization = await handleHupOptimization(
 							this,
@@ -1197,45 +1315,75 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				}
 
 				if (isRegelungAktiv && ruecklauf !== null && ruecklaufSoll !== null) {
+					const hasValidWwNeed =
+						wwSoll !== null && wwIst !== null && wwIst >= 5 && wwIst <= 85 && wwSoll - wwIst > 2;
 					const rlZielErreicht = ruecklauf >= ruecklaufSoll + heizenHysterese - 0.1;
+					const rlKurzVorEnde = ruecklauf >= ruecklaufSoll + heizenHysterese - CYCLE_EXTEND_APPROACH_MARGIN_K;
+					const extendExpired =
+						this.forcedHeatingExtendStartTs !== null &&
+						Date.now() - this.forcedHeatingExtendStartTs >= MAX_CYCLE_EXTEND_MS;
 
-					if (rlZielErreicht) {
-						// Nach 3 Min. (Umschalt-Spike nach WW vorbei): Heizziel erreicht -> nicht nachheizen!
-						if (aelterAls3) {
+					if (isCycleExtendActive) {
+						// Aktive Takt-Verlängerung: Sobald WW-Sperrzeit endet -> direkt WW anstoßen & Offset zurücksetzen
+						if (wwAllowedNow && hasValidWwNeed && wwSoll !== null && wwIst !== null) {
 							await this.syncConfigValue('Heizen_nach_Wasser', false);
+							await this.triggerForcedHotWaterCoupling(config, wwSoll, wwIst, wwHysterese);
+							await this.resetForcedHeatingBoost();
+							if (this.isDebugLogActive) {
+								writeLog(
+									`[CycleOpt-Extend] DHW window opened (WW: ${wwIst}/${wwSoll}°C). Seamless handover to DHW triggered.`,
+									'info',
+								);
+							}
+						} else if (extendExpired || !wwAllowedSoon || !hasValidWwNeed || !heatingAllowed || !vd1) {
+							if (this.isDebugLogActive) {
+								writeLog(
+									`[CycleOpt-Extend] Ending heating cycle extension (expired=${extendExpired}, wwSoon=${wwAllowedSoon}, wwNeed=${hasValidWwNeed}, heatingAllowed=${heatingAllowed}, vd1=${vd1}).`,
+									'info',
+								);
+							}
+							await this.resetForcedHeatingBoost();
+						}
+					} else {
+						if (rlZielErreicht) {
+							// Nach 3 Min. (Umschalt-Spike nach WW vorbei): Heizziel erreicht -> nicht nachheizen!
+							if (aelterAls3) {
+								await this.syncConfigValue('Heizen_nach_Wasser', false);
+							}
+
+							if (aelterAls3 && wwAllowedNow && hasValidWwNeed && wwSoll !== null && wwIst !== null) {
+								await this.triggerForcedHotWaterCoupling(config, wwSoll, wwIst, wwHysterese);
+							}
 						}
 
+						// Takt-Verlängerung im laufenden Heizbetrieb:
+						// Endet ein laufender Heiztakt kurz vor Ablauf einer WW-Sperrzeit (<= 25 Min.),
+						// wird der Rücklauf-Sollwert sanft über die Parallelverschiebung angehoben,
+						// bis WW freigegeben ist und nahtlos ohne Verdichter-Stopp übernimmt.
 						if (
 							aelterAls3 &&
-							wwAllowedNow &&
-							wwSoll !== null &&
-							wwIst !== null &&
-							wwIst >= 5 &&
-							wwIst <= 85 &&
-							wwSoll - wwIst > 2
+							vd1 &&
+							heatingAllowed &&
+							rlKurzVorEnde &&
+							!wwAllowedNow &&
+							wwAllowedSoon &&
+							hasValidWwNeed
 						) {
-							const fallbackWw =
-								parseFloat(String(config.sync_warmwater_target_temperature ?? 54).replace(',', '.')) ||
-								54;
-							const nextOriginalTarget = config.idle_defaults_aktiv === true ? fallbackWw : wwSoll;
-
-							let forceSoll = wwIst + wwHysterese + 1.5;
-
-							if (pvIsBoostActive) {
-								const boostWw = parseFloat(String(config.pv_boost_ww ?? 0).replace(',', '.')) || 0;
-								const pvTarget = fallbackWw + boostWw;
-								forceSoll = Math.max(forceSoll, pvTarget);
+							await this.syncConfigValue('Heizen_nach_Wasser', false);
+							await this.activateForcedHeatingBoost('CycleOpt-Extend', dynamicDeltaK);
+							this.forcedHeatingExtendStartTs = Date.now();
+							if (this.isDebugLogActive) {
+								writeLog(
+									`[CycleOpt-Extend] Extending running heating cycle until DHW lock ends (RL: ${ruecklauf}/${ruecklaufSoll}°C, WW: ${wwIst}/${wwSoll}°C, Offset: +${dynamicDeltaK}K).`,
+									'info',
+								);
 							}
-
-							forceSoll = Math.min(70, Math.max(30, Math.round(forceSoll * 10) / 10));
-							await this.syncConfigValue('temperature_hot_water_target', forceSoll);
-							if (this.forcedWwOriginalTarget === null) {
-								this.forcedWwOriginalTarget = nextOriginalTarget;
-							}
+						} else if (!rlZielErreicht && !nachWasser && config.Heating_after_warmwater === true) {
+							await this.syncConfigValue('Heizen_nach_Wasser', true);
 						}
-					} else if (!nachWasser && config.Heating_after_warmwater === true) {
-						await this.syncConfigValue('Heizen_nach_Wasser', true);
 					}
+				} else if (!isRegelungAktiv && isCycleExtendActive) {
+					await this.resetForcedHeatingBoost();
 				}
 			}
 
@@ -1289,6 +1437,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
 			writeLog(`Error occurred during runOptimizationSchedule loop execution: ${msg}`, 'error');
+		} finally {
+			await this.updateAdapterOverrideStates();
 		}
 	}
 
@@ -1773,6 +1923,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				}
 			}
 
+			await this.updateAdapterOverrideStates();
+
 			try {
 				await this.setState('info.connection', { val: false, ack: true });
 			} catch (err: unknown) {
@@ -1947,6 +2099,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			if (mappingKey === 'Zwangswarmwasser') {
 				if (state.val === true) {
 					await handleZwangswarmwasser(this, id);
+					await this.updateAdapterOverrideStates();
 				}
 				return;
 			}
@@ -1954,6 +2107,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			if (mappingKey === 'Zwangsheizen') {
 				if (state.val === true) {
 					await handleZwangsheizen(this, id);
+					await this.updateAdapterOverrideStates();
 				}
 				return;
 			}

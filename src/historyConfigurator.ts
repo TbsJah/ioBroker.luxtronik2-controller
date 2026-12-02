@@ -19,7 +19,11 @@ const HISTORY_RULES: HistoryRule[] = [
 	},
 	{
 		configKey: 'hist_log_pv_boost',
-		states: ['Information.17_PV_Surplus.pv_boost_active'],
+		states: [
+			'Information.17_PV_Surplus.pv_boost_active',
+			'Information.08_OperatingState.cycle_optimization_active',
+			'Information.08_OperatingState.adapter_override_state',
+		],
 		changesOnly: true,
 	},
 	{
@@ -112,10 +116,9 @@ export async function syncHistoryLogging(adapter: LuxtronikAdapter): Promise<voi
 		return;
 	}
 
+	const logAllTelemetry = cfg.hist_log_all_telemetry === true;
 	let enabledCount = 0;
 	let disabledCount = 0;
-
-	const logAllTelemetry = cfg.hist_log_all_telemetry === true;
 
 	for (const rule of HISTORY_RULES) {
 		const shouldEnable = logAllTelemetry || cfg[rule.configKey] === true;
