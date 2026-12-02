@@ -169,7 +169,7 @@ async function calculateTemperatureSpread(adapter) {
   }
 }
 async function updateStatusStrings(adapter, rawValues, rawParams) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o;
   try {
     const config = adapter.config;
     const lang = config.language === "de" ? "de" : "en";
@@ -314,8 +314,8 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
       await adapter.setStateChangedAsync(dpHotWater, hotWaterStr, true);
     }
     const coolingOpMode = rawParams[(0, import_stateMapping.getLuxIdByKey)("cooling_operation_mode")];
-    const coolingReleaseTemp = ((_m = rawParams[(0, import_stateMapping.getLuxIdByKey)("cooling_release_temp")]) != null ? _m : 0) / 10;
-    const rawFreigabe = rawValues[(0, import_stateMapping.getLuxIdByKey)("cooling_release")];
+    const coolingReleaseTemp = ((_n = rawParams[(_m = (0, import_stateMapping.getLuxIdByKey)("cooling_release_temperature")) != null ? _m : 110]) != null ? _n : 0) / 10;
+    const rawFreigabe = rawValues[(_o = (0, import_stateMapping.getLuxIdByKey)("ID_WEB_FreigabKuehl")) != null ? _o : 146];
     const isReleased = rawFreigabe === 1 || String(rawFreigabe).toLowerCase() === "true";
     const currentStateCode = rawValues[(0, import_stateMapping.getLuxIdByKey)("WP_BZ_akt")];
     let coolingStr = lang === "de" ? "Unbekannt" : "Unknown";
@@ -438,21 +438,22 @@ async function updateCustomStates(adapter, rawValues, rawParams) {
   try {
     const customStates = adapter.config.custom_states || [];
     for (const custom of customStates) {
-      if (!custom.active || custom.luxId === void 0 || !custom.name) {
+      if (!custom.active || custom.luxId === void 0 || custom.luxId === "" || !custom.name) {
+        continue;
+      }
+      const luxIdx = Number(custom.luxId);
+      if (isNaN(luxIdx)) {
         continue;
       }
       const rawArray = custom.source === "parameter" ? rawParams : rawValues;
-      const rawVal = rawArray[custom.luxId];
+      const rawVal = rawArray[luxIdx];
       if (rawVal === void 0) {
         continue;
       }
       let finalVal;
       if (custom.type === "number") {
-        finalVal = Number(rawVal);
-        if (custom.factor !== void 0 && custom.factor !== null) {
-          finalVal = finalVal * custom.factor;
-          finalVal = Math.round(finalVal * 1e4) / 1e4;
-        }
+        const factor = (0, import_objectManager.parseCustomFactor)(custom.factor);
+        finalVal = Math.round(Number(rawVal) * factor * 1e4) / 1e4;
       } else if (custom.type === "boolean") {
         finalVal = rawVal === 1 || String(rawVal).toLowerCase() === "true";
       } else if (custom.type === "datetime") {

@@ -24,11 +24,35 @@ __export(objectManager_exports, {
   ensureAllObjectsExist: () => ensureAllObjectsExist,
   ensureCustomObjectsExist: () => ensureCustomObjectsExist,
   isStateEnabled: () => isStateEnabled,
+  parseCustomFactor: () => parseCustomFactor,
   sanitizeName: () => sanitizeName
 });
 module.exports = __toCommonJS(objectManager_exports);
 var import_logger = require("./logger");
 var import_stateMapping = require("./stateMapping");
+function parseCustomFactor(rawFactor) {
+  if (typeof rawFactor === "number") {
+    return isFinite(rawFactor) && rawFactor !== 0 ? rawFactor : 1;
+  }
+  if (typeof rawFactor !== "string") {
+    return 1;
+  }
+  const cleaned = rawFactor.trim().replace(",", ".");
+  if (!cleaned) {
+    return 1;
+  }
+  if (cleaned.includes("/")) {
+    const [numStr, denStr] = cleaned.split("/");
+    const num = parseFloat(numStr);
+    const den = parseFloat(denStr);
+    if (isFinite(num) && isFinite(den) && num !== 0 && den !== 0) {
+      return num / den;
+    }
+    return 1;
+  }
+  const parsed = parseFloat(cleaned);
+  return isFinite(parsed) && parsed !== 0 ? parsed : 1;
+}
 const PREFIX_MAPPING = [
   ["HZ_MoSo_", "sync_heatingOperationTimerTableWeek"],
   ["HZ_MoFr_", "sync_heatingOperationTimerTable52MonFri"],
@@ -196,7 +220,7 @@ async function cleanupCustomStates(adapter) {
   const config = adapter.config;
   const customStates = config.custom_states || [];
   const activeIds = new Set(
-    customStates.filter((c) => c.active && c.luxId !== void 0 && c.name).map((c) => `Custom.${sanitizeName(c.name)}`)
+    customStates.filter((c) => c.active && c.luxId !== void 0 && c.luxId !== "" && !isNaN(Number(c.luxId)) && c.name).map((c) => `Custom.${sanitizeName(c.name)}`)
   );
   try {
     const objects = await adapter.getAdapterObjectsAsync();
@@ -336,7 +360,7 @@ async function ensureCustomObjectsExist(adapter) {
     });
   }
   for (const custom of customStates) {
-    if (!custom.active || custom.luxId === void 0 || !custom.name) {
+    if (!custom.active || custom.luxId === void 0 || custom.luxId === "" || isNaN(Number(custom.luxId)) || !custom.name) {
       continue;
     }
     const stateId = `Custom.${sanitizeName(custom.name)}`;
@@ -363,9 +387,9 @@ async function ensureCustomObjectsExist(adapter) {
         write: isWritable
       },
       native: {
-        luxId: custom.luxId,
+        luxId: Number(custom.luxId),
         source: custom.source,
-        factor: custom.factor || null,
+        factor: custom.factor !== void 0 && custom.factor !== null && custom.factor !== "" ? parseCustomFactor(custom.factor) : null,
         customType: custom.type
       }
     };
@@ -387,6 +411,7 @@ async function ensureCustomObjectsExist(adapter) {
   ensureAllObjectsExist,
   ensureCustomObjectsExist,
   isStateEnabled,
+  parseCustomFactor,
   sanitizeName
 });
 //# sourceMappingURL=objectManager.js.map

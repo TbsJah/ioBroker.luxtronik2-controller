@@ -1,9 +1,8 @@
 import type { AdapterInstance } from '@iobroker/adapter-core';
 import { ERROR_CODES, HP_TYPES, OUTAGE_CODES, STATE_HEATING, STATE_LINE_1, STATE_LINE_2, STATE_LINE_3 } from './codes';
 import { writeLog } from './logger';
-import { sanitizeName } from './objectManager';
+import { type CustomStateConfig, parseCustomFactor, sanitizeName } from './objectManager';
 import { getDpPath, getLuxIdByKey } from './stateMapping';
-
 // ==========================================
 // CALCULATIONS (DRY-Principle)
 // ==========================================
@@ -474,10 +473,10 @@ export async function updateStatusStrings(
 		// STATUS KÜHLUNG BERECHNEN (opStateCoolingString)
 		// ==========================================
 		const coolingOpMode = rawParams[getLuxIdByKey('cooling_operation_mode')]; // 0 = Aus, 1 = Automatik
-		const coolingReleaseTemp = (rawParams[getLuxIdByKey('cooling_release_temp')] ?? 0) / 10;
+		const coolingReleaseTemp = (rawParams[getLuxIdByKey('cooling_release_temperature') ?? 110] ?? 0) / 10;
 
-		// Boolean Prüfung für Freigabe (Index 207 / cooling_release)
-		const rawFreigabe = rawValues[getLuxIdByKey('cooling_release')];
+		// Boolean Prüfung für Freigabe (Index 146 / ID_WEB_FreigabKuehl)
+		const rawFreigabe = rawValues[getLuxIdByKey('ID_WEB_FreigabKuehl') ?? 146];
 		// Fängt sowohl '1/0' als Zahl als auch echte true/false Booleans sicher ab
 		const isReleased = rawFreigabe === 1 || String(rawFreigabe).toLowerCase() === 'true';
 
@@ -644,24 +643,6 @@ export async function updateTimerTables(adapter: AdapterInstance): Promise<void>
 }
 
 /**
- * Configuration of a custom data point based on the adapter settings.
- */
-interface CustomStateConfig {
-	/** Indicates whether the custom state is enabled */
-	active: boolean;
-	/** The corresponding Luxtronik internal ID */
-	luxId?: number;
-	/** The user-defined display name */
-	name: string;
-	/** The source classification (parameter or value) */
-	source: 'parameter' | 'value';
-	/** The intended ioBroker data type */
-	type: 'number' | 'boolean' | 'datetime' | 'string';
-	/** Optional factor for numerical conversion */
-	factor?: number | null;
-}
-
-/**
  * Updates custom states based on configured Luxtronik IDs.
  *
  * @param adapter - ioBroker adapter instance
@@ -677,12 +658,17 @@ export async function updateCustomStates(
 	try {
 		const customStates = ((adapter.config as any).custom_states as CustomStateConfig[]) || [];
 		for (const custom of customStates) {
-			if (!custom.active || custom.luxId === undefined || !custom.name) {
+			if (!custom.active || custom.luxId === undefined || custom.luxId === '' || !custom.name) {
+				continue;
+			}
+
+			const luxIdx = Number(custom.luxId);
+			if (isNaN(luxIdx)) {
 				continue;
 			}
 
 			const rawArray = custom.source === 'parameter' ? rawParams : rawValues;
-			const rawVal = rawArray[custom.luxId];
+			const rawVal = rawArray[luxIdx];
 
 			if (rawVal === undefined) {
 				continue;
@@ -691,11 +677,8 @@ export async function updateCustomStates(
 			let finalVal: string | number | boolean;
 
 			if (custom.type === 'number') {
-				finalVal = Number(rawVal);
-				if (custom.factor !== undefined && custom.factor !== null) {
-					finalVal = finalVal * custom.factor;
-					finalVal = Math.round(finalVal * 10000) / 10000;
-				}
+				const factor = parseCustomFactor(custom.factor);
+				finalVal = Math.round(Number(rawVal) * factor * 10000) / 10000;
 			} else if (custom.type === 'boolean') {
 				finalVal = rawVal === 1 || String(rawVal).toLowerCase() === 'true';
 			} else if (custom.type === 'datetime') {

@@ -36,7 +36,9 @@ let pvWaitingForCycleEnd = false;
 let activeBoostWwApplied = false;
 let activeBoostHzApplied = false;
 let currentGridNetW = 0;
+let currentGridImportW = 0;
 let currentBatteryNetW = 0;
+let currentBatteryDischargeW = 0;
 let currentWpPowerW = 0;
 let originalWw = null;
 let originalHz = null;
@@ -152,7 +154,9 @@ async function initPvManagement(adapter) {
   }
   try {
     currentGridNetW = 0;
+    currentGridImportW = 0;
     currentBatteryNetW = 0;
+    currentBatteryDischargeW = 0;
     currentWpPowerW = 0;
     pvIsBoostActive = false;
     pvIsBoostActive = false;
@@ -181,6 +185,18 @@ async function initPvManagement(adapter) {
     const gridDp = config.pv_feed_in_dp.trim();
     await adapter.subscribeForeignStatesAsync(gridDp);
     (0, import_logger.writeLog)(`[PV] Initialized PV management. Subscribed to grid feed-in: ${gridDp}`, "info");
+    if (config.pv_grid_import_dp && config.pv_grid_import_dp.trim() !== "") {
+      const gridImpDp = config.pv_grid_import_dp.trim();
+      await adapter.subscribeForeignStatesAsync(gridImpDp);
+      (0, import_logger.writeLog)(`[PV] Subscribed to separate grid import datapoint: ${gridImpDp}`, "info");
+      try {
+        const initialImpState = await adapter.getForeignStateAsync(gridImpDp);
+        if (initialImpState) {
+          handlePvFeedInChange(adapter, gridImpDp, initialImpState);
+        }
+      } catch {
+      }
+    }
     if (config.pv_battery_active && config.pv_battery_dp && config.pv_battery_dp.trim() !== "") {
       const batDp = config.pv_battery_dp.trim();
       await adapter.subscribeForeignStatesAsync(batDp);
@@ -189,6 +205,18 @@ async function initPvManagement(adapter) {
         const initialBatState = await adapter.getForeignStateAsync(batDp);
         if (initialBatState) {
           handlePvFeedInChange(adapter, batDp, initialBatState);
+        }
+      } catch {
+      }
+    }
+    if (config.pv_battery_active && config.pv_battery_discharge_dp && config.pv_battery_discharge_dp.trim() !== "") {
+      const batDisDp = config.pv_battery_discharge_dp.trim();
+      await adapter.subscribeForeignStatesAsync(batDisDp);
+      (0, import_logger.writeLog)(`[PV] Subscribed to separate battery discharge datapoint: ${batDisDp}`, "info");
+      try {
+        const initialDisState = await adapter.getForeignStateAsync(batDisDp);
+        if (initialDisState) {
+          handlePvFeedInChange(adapter, batDisDp, initialDisState);
         }
       } catch {
       }
@@ -218,15 +246,17 @@ async function initPvManagement(adapter) {
   }
 }
 function handlePvFeedInChange(adapter, id, state) {
-  var _a, _b, _c;
+  var _a, _b, _c, _d, _e;
   const config = adapter.config;
   if (!config.pv_active || !state || state.val === null || state.val === void 0) {
     return;
   }
   const isGridDp = id === ((_a = config.pv_feed_in_dp) == null ? void 0 : _a.trim());
-  const isBatteryDp = config.pv_battery_active && id === ((_b = config.pv_battery_dp) == null ? void 0 : _b.trim());
-  const isWpPowerDp = config.pv_wp_power_active && id === ((_c = config.pv_wp_power_dp) == null ? void 0 : _c.trim());
-  if (!isGridDp && !isBatteryDp && !isWpPowerDp) {
+  const isGridImportDp = Boolean((_b = config.pv_grid_import_dp) == null ? void 0 : _b.trim()) && id === config.pv_grid_import_dp.trim();
+  const isBatteryDp = config.pv_battery_active && id === ((_c = config.pv_battery_dp) == null ? void 0 : _c.trim());
+  const isBatteryDischargeDp = config.pv_battery_active && Boolean((_d = config.pv_battery_discharge_dp) == null ? void 0 : _d.trim()) && id === config.pv_battery_discharge_dp.trim();
+  const isWpPowerDp = config.pv_wp_power_active && id === ((_e = config.pv_wp_power_dp) == null ? void 0 : _e.trim());
+  if (!isGridDp && !isGridImportDp && !isBatteryDp && !isBatteryDischargeDp && !isWpPowerDp) {
     return;
   }
   let rawValue = parseConfigFloat(state.val, NaN);
@@ -239,11 +269,23 @@ function handlePvFeedInChange(adapter, id, state) {
     }
     currentGridNetW = config.pv_feed_in_sign === "negative" ? -rawValue : rawValue;
   }
+  if (isGridImportDp) {
+    if (config.pv_feed_in_unit === "kW") {
+      rawValue *= 1e3;
+    }
+    currentGridImportW = Math.abs(rawValue);
+  }
   if (isBatteryDp) {
     if (config.pv_battery_unit === "kW") {
       rawValue *= 1e3;
     }
     currentBatteryNetW = config.pv_battery_sign === "negative" ? -rawValue : rawValue;
+  }
+  if (isBatteryDischargeDp) {
+    if (config.pv_battery_unit === "kW") {
+      rawValue *= 1e3;
+    }
+    currentBatteryDischargeW = Math.abs(rawValue);
   }
   if (isWpPowerDp) {
     if (config.pv_wp_power_unit === "kW") {
@@ -251,7 +293,9 @@ function handlePvFeedInChange(adapter, id, state) {
     }
     currentWpPowerW = rawValue > 0 ? rawValue : 0;
   }
-  const totalSurplus = Math.round(currentGridNetW + currentBatteryNetW + currentWpPowerW);
+  const netGridW = currentGridNetW - currentGridImportW;
+  const netBatteryW = currentBatteryNetW - currentBatteryDischargeW;
+  const totalSurplus = Math.round(netGridW + netBatteryW + currentWpPowerW);
   const thresholdStart = parseConfigFloat(config.pv_threshold_start, 2e3);
   const thresholdStop = parseConfigFloat(config.pv_threshold_stop, 0);
   const delayStartMs = parseConfigFloat(config.pv_delay_start, 5) * 6e4;
@@ -309,7 +353,9 @@ async function activateBoost(adapter) {
   }
   const config = adapter.config;
   const thresholdStart = parseConfigFloat(config.pv_threshold_start, 2e3);
-  const totalSurplus = Math.round(currentGridNetW + currentBatteryNetW + currentWpPowerW);
+  const totalSurplus = Math.round(
+    currentGridNetW - currentGridImportW + currentBatteryNetW - currentBatteryDischargeW + currentWpPowerW
+  );
   if (totalSurplus < thresholdStart) {
     (0, import_logger.writeLog)(
       `[PV] Activation aborted: Current surplus (${totalSurplus} W) is below start threshold (${thresholdStart} W).`,

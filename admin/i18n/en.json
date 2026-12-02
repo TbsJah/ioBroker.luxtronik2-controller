@@ -1062,5 +1062,11 @@
 	"Supply sensor (objectId)": "Supply sensor (objectId)",
 	"Manifold flow sensor (l/min, optional)": "Manifold flow sensor (l/min, optional)",
 	"Heating Circuits": "Heating Circuits",
-	"Manifold (e.g. EG, OG)": "Manifold (e.g. EG, OG)"
+	"Manifold (e.g. EG, OG)": "Manifold (e.g. EG, OG)",
+	"Factor (e.g. 0.1 or 1/3600)": "Factor (e.g. 0.1 or 1/3600)",
+	"Disable this option if datapoints (e.g. Cooling or Mixing Circuits) are missing even though they are supported by your heat pump.": "Disable this option if datapoints (e.g. Cooling or Mixing Circuits) are missing even though they are supported by your heat pump.",
+	"Optional: Separate grid import datapoint (same unit as above)": "Optional: Separate grid import datapoint (same unit as above)",
+	"Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).": "Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).",
+	"Optional: Separate battery discharge datapoint (same unit as above)": "Optional: Separate battery discharge datapoint (same unit as above)",
+	"Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.": "Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values."
 }

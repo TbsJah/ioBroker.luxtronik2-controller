@@ -1739,6 +1739,39 @@ const INFO_MAPPING = {
     type: "number",
     isVirtual: true
   },
+  // --- COOLING (EER / SEER) ---
+  cop_cooling_today: {
+    folder: "Information.16_Efficiency.Cooling",
+    name: { en: "EER Cooling (Today)", de: "EER / COP K\xFChlen (Heute)" },
+    role: "value",
+    type: "number",
+    isVirtual: true,
+    visiIndex: 5
+  },
+  cop_cooling_7d: {
+    folder: "Information.16_Efficiency.Cooling",
+    name: { en: "EER Cooling (Last 7 Days)", de: "EER / COP K\xFChlen (Letzte 7 Tage)" },
+    role: "value",
+    type: "number",
+    isVirtual: true,
+    visiIndex: 5
+  },
+  cop_cooling_month: {
+    folder: "Information.16_Efficiency.Cooling",
+    name: { en: "EER Cooling (Current Month)", de: "EER / COP K\xFChlen (Aktueller Monat)" },
+    role: "value",
+    type: "number",
+    isVirtual: true,
+    visiIndex: 5
+  },
+  cop_cooling_year: {
+    folder: "Information.16_Efficiency.Cooling",
+    name: { en: "SEER Cooling (Current Year)", de: "SEER / JAZ K\xFChlen (Aktuelles Jahr)" },
+    role: "value",
+    type: "number",
+    isVirtual: true,
+    visiIndex: 5
+  },
   // PV
   pv_boost_active: {
     name: {

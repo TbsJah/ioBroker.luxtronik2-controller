@@ -1,14 +1,15 @@
 /**
  * <luxtronik-cop-cockpit>
- * Moderne COP- & JAZ-Übersicht mit Hero-KPIs, Zeilen-Karten und realistischer WW-Farbskala
+ * Moderne COP-, EER- & JAZ-Übersicht mit Hero-KPIs, Zeilen-Karten und realistischer WW-Farbskala
  * für `@iobroker/web-components`.
  */
 import { LuxtronikBaseCard } from './luxtronik-base.js';
 
 const MATRIX_ROWS = [
-	{ key: 'total', label: 'Gesamt', icon: '⚡', color: '#22c55e', isWater: false },
-	{ key: 'heating', label: 'Heizen', icon: '🔥', color: '#f97316', isWater: false },
-	{ key: 'water', label: 'Warmwasser', icon: '💧', color: '#3b82f6', isWater: true },
+	{ key: 'total', label: 'Gesamt', icon: '⚡', color: '#22c55e', isWater: false, optional: false },
+	{ key: 'heating', label: 'Heizen', icon: '🔥', color: '#f97316', isWater: false, optional: false },
+	{ key: 'water', label: 'Warmwasser', icon: '💧', color: '#3b82f6', isWater: true, optional: false },
+	{ key: 'cooling', label: 'Kühlen (EER)', icon: '❄️', color: '#38bdf8', isWater: false, optional: true },
 ];
 
 const MATRIX_COLS = [
@@ -33,6 +34,14 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 			water_7d: 'Information.16_Efficiency.HotWater.cop_water_7d',
 			water_month: 'Information.16_Efficiency.HotWater.cop_water_month',
 			water_year: 'Information.16_Efficiency.HotWater.cop_water_year',
+			cooling_today: 'Information.16_Efficiency.Cooling.cop_cooling_today',
+			cooling_7d: 'Information.16_Efficiency.Cooling.cop_cooling_7d',
+			cooling_month: 'Information.16_Efficiency.Cooling.cop_cooling_month',
+			cooling_year: 'Information.16_Efficiency.Cooling.cop_cooling_year',
+			energyCooling: 'Information.13_Cooling.energy_cooling',
+			thermalCooling: 'Information.13_Cooling.thermalenergy_cooling',
+			hoursCooling: 'Information.13_Cooling.hours_cooling',
+			mode: 'Information.08_OperatingState.WP_BZ_akt',
 			heatPower: 'Information.12_SystemInfo.current_heat_output',
 			elecPower: 'Information.12_SystemInfo.current_power_consumption',
 			thermalTotal: 'Information.09_ThermalEnergy.thermalenergy_total',
@@ -82,8 +91,9 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 					</div>
 				`;
 			}).join('');
+			const cls = row.optional ? 'row-card hidden' : 'row-card';
 			return `
-				<div class="row-card" style="--row-accent:${row.color}">
+				<div class="${cls}" data-ref="row_${row.key}" style="--row-accent:${row.color}">
 					<div class="row-label">
 						<span class="row-icon">${row.icon}</span>
 						<span>${row.label}</span>
@@ -102,6 +112,7 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 					--lux-border: rgba(127, 127, 127, 0.22);
 					--lux-pv: #eab308;
 					--lux-ok: #22c55e;
+					--lux-cool: #38bdf8;
 					display: block;
 					width: 100%;
 					height: 100%;
@@ -144,6 +155,7 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 				}
 
 				.pill.live { color: var(--lux-ok); border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.14); }
+				.pill.cool { color: var(--lux-cool); border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.14); }
 				.pill.pv { color: var(--lux-pv); border-color: rgba(234, 179, 8, 0.45); background: rgba(234, 179, 8, 0.14); }
 				.hidden { display: none !important; }
 
@@ -306,6 +318,8 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 
 		const v = this._values;
 		const maxScale = Math.max(3, this._toNum(this._settings?.maxScale) ?? 5.5);
+		const allowCooling = this._settings?.showCooling !== false;
+		const isCoolingMode = this._toNum(v.mode) === 7;
 
 		r.title.textContent = this._settings?.title || 'Effizienz / COP';
 		r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
@@ -315,14 +329,41 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 		const vd1 = this._toBool(v.vd1);
 
 		if (vd1 && heatW !== null && heatW > 0 && elecW !== null && elecW > 50) {
-			const liveCop = heatW / elecW;
-			r.liveCopBadge.textContent = `Live COP ${liveCop.toFixed(2)}`;
-			r.liveCopBadge.className = 'pill live';
-			r.subtitle.textContent = `${(heatW / 1000).toFixed(2)} kW th. / ${(elecW / 1000).toFixed(2)} kW el.`;
+			const liveRatio = heatW / elecW;
+			if (isCoolingMode) {
+				r.liveCopBadge.textContent = `Live EER ${liveRatio.toFixed(2)}`;
+				r.liveCopBadge.className = 'pill cool';
+				r.subtitle.textContent = `${(heatW / 1000).toFixed(2)} kW Kälte / ${(elecW / 1000).toFixed(2)} kW el.`;
+			} else {
+				r.liveCopBadge.textContent = `Live COP ${liveRatio.toFixed(2)}`;
+				r.liveCopBadge.className = 'pill live';
+				r.subtitle.textContent = `${(heatW / 1000).toFixed(2)} kW th. / ${(elecW / 1000).toFixed(2)} kW el.`;
+			}
+		} else if (isCoolingMode) {
+			r.liveCopBadge.textContent = 'Kühlbetrieb aktiv';
+			r.liveCopBadge.className = 'pill cool';
+			r.subtitle.textContent = 'Arbeitszahlen nach Zeitraum (Kühlen / EER)';
 		} else {
 			r.liveCopBadge.textContent = vd1 ? 'Verdichter aktiv' : 'Standby';
 			r.liveCopBadge.className = 'pill';
 			r.subtitle.textContent = 'Arbeitszahlen nach Zeitraum';
+		}
+
+		// Kühl-Zeile nur anzeigen, wenn aktiviert und Cooling-Daten vorhanden sind
+		const hasCoolingData =
+			isCoolingMode ||
+			[
+				this._toNum(v.cooling_today),
+				this._toNum(v.cooling_7d),
+				this._toNum(v.cooling_month),
+				this._toNum(v.cooling_year),
+				this._toNum(v.energyCooling),
+				this._toNum(v.thermalCooling),
+				this._toNum(v.hoursCooling),
+			].some(val => val !== null && val > 0);
+
+		if (r.row_cooling) {
+			r.row_cooling.classList.toggle('hidden', !(allowCooling && hasCoolingData));
 		}
 
 		for (const row of MATRIX_ROWS) {

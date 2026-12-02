@@ -6,6 +6,8 @@ let isInitialized = false;
 /** Cache für bereits angelegte Datenbank-Objekte zur Vermeidung unnötiger DB-Zugriffe */
 const ensuredObjects = new Set<string>();
 
+const COP_CATEGORIES = ['Total', 'Heating', 'HotWater', 'Cooling'] as const;
+
 /**
  * Stellt einmalig pro Adapter-Laufzeit sicher, dass ein internes COP-Objekt existiert.
  *
@@ -22,7 +24,7 @@ async function ensureCopObject(adapter: LuxtronikAdapter, id: string, obj: ioBro
 }
 
 /**
- * Verarbeitet die COP-Daten und berechnet Live-Werte anhand von absoluten Zählern und Snapshots.
+ * Verarbeitet die COP-/EER-Daten und berechnet Live-Werte anhand von absoluten Zählern und Snapshots.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param bzVal Der aktuelle Betriebszustand der Wärmepumpe als String.
@@ -40,10 +42,11 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 		const isExternalPower = config.cop_source_power === 'external' && Boolean(config.cop_oid_power_total);
 		const isExternalThermal = config.cop_source_thermal === 'external' && Boolean(config.cop_oid_thermal_total);
 
-		// 1. ALLE STROMZÄHLER ABRUFEN (Gesamt + Einzelzähler)
+		// 1. ALLE STROMZÄHLER ABRUFEN (Gesamt + Einzelzähler inkl. Kühlung)
 		let currentPowerTotal = 0;
 		let currentPowerHeating = 0;
 		let currentPowerWater = 0;
+		let currentPowerCooling = 0;
 
 		if (isExternalPower) {
 			const state = await adapter.getForeignStateAsync(config.cop_oid_power_total);
@@ -51,10 +54,11 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 				currentPowerTotal = state.val;
 			}
 		} else {
-			const [sTotal, sHeat, sWater] = await Promise.all([
+			const [sTotal, sHeat, sWater, sCool] = await Promise.all([
 				adapter.getStateAsync(getDpPath('energy_total')),
 				adapter.getStateAsync(getDpPath('energy_heating')),
 				adapter.getStateAsync(getDpPath('energy_warmwater')),
+				adapter.getStateAsync(getDpPath('energy_cooling')),
 			]);
 			if (sTotal && typeof sTotal.val === 'number') {
 				currentPowerTotal = sTotal.val;
@@ -65,12 +69,16 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			if (sWater && typeof sWater.val === 'number') {
 				currentPowerWater = sWater.val;
 			}
+			if (sCool && typeof sCool.val === 'number') {
+				currentPowerCooling = sCool.val;
+			}
 		}
 
-		// 2. ALLE WÄRMEMENGENZÄHLER ABRUFEN (Gesamt + Einzelzähler)
+		// 2. ALLE WÄRMEMENGEN- UND KÄLTEZÄHLER ABRUFEN (Gesamt + Einzelzähler inkl. Kühlung)
 		let currentThermalTotal = 0;
 		let currentThermalHeating = 0;
 		let currentThermalWater = 0;
+		let currentThermalCooling = 0;
 
 		if (isExternalThermal) {
 			const state = await adapter.getForeignStateAsync(config.cop_oid_thermal_total);
@@ -78,10 +86,11 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 				currentThermalTotal = state.val;
 			}
 		} else {
-			const [sTotal, sHeat, sWater] = await Promise.all([
+			const [sTotal, sHeat, sWater, sCool] = await Promise.all([
 				adapter.getStateAsync(getDpPath('thermalenergy_total')),
 				adapter.getStateAsync(getDpPath('thermalenergy_heating')),
 				adapter.getStateAsync(getDpPath('thermalenergy_warmwater')),
+				adapter.getStateAsync(getDpPath('thermalenergy_cooling')),
 			]);
 			if (sTotal && typeof sTotal.val === 'number') {
 				currentThermalTotal = sTotal.val;
@@ -92,24 +101,31 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			if (sWater && typeof sWater.val === 'number') {
 				currentThermalWater = sWater.val;
 			}
+			if (sCool && typeof sCool.val === 'number') {
+				currentThermalCooling = sCool.val;
+			}
 		}
 
 		// --- SEPARATE REFERENZ-SPEICHER (Verhindert Sprünge beim Taktwechsel!) ---
 		const rawPowerTotalId = 'hidden.cop_buckets.last_raw_power';
 		const rawPowerHeatId = 'hidden.cop_buckets.last_raw_power_heating';
 		const rawPowerWaterId = 'hidden.cop_buckets.last_raw_power_water';
+		const rawPowerCoolingId = 'hidden.cop_buckets.last_raw_power_cooling';
 
 		const rawThermalTotalId = 'hidden.cop_buckets.last_raw_thermal';
 		const rawThermalHeatId = 'hidden.cop_buckets.last_raw_thermal_heating';
 		const rawThermalWaterId = 'hidden.cop_buckets.last_raw_thermal_water';
+		const rawThermalCoolingId = 'hidden.cop_buckets.last_raw_thermal_cooling';
 
 		const rawTrackers = [
 			{ id: rawPowerTotalId, name: 'Last Raw Power Total', current: currentPowerTotal },
 			{ id: rawPowerHeatId, name: 'Last Raw Power Heating', current: currentPowerHeating },
 			{ id: rawPowerWaterId, name: 'Last Raw Power Water', current: currentPowerWater },
+			{ id: rawPowerCoolingId, name: 'Last Raw Power Cooling', current: currentPowerCooling },
 			{ id: rawThermalTotalId, name: 'Last Raw Thermal Total', current: currentThermalTotal },
 			{ id: rawThermalHeatId, name: 'Last Raw Thermal Heating', current: currentThermalHeating },
 			{ id: rawThermalWaterId, name: 'Last Raw Thermal Water', current: currentThermalWater },
+			{ id: rawThermalCoolingId, name: 'Last Raw Thermal Cooling', current: currentThermalCooling },
 		];
 
 		if (!isInitialized) {
@@ -127,6 +143,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 
 			isInitialized = true;
 			await handleTimeRollover(adapter);
+			await ensureInitialSnapshots(adapter);
 			return;
 		}
 
@@ -146,15 +163,17 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 		const deltaPowerTotal = await readAndCalcDelta(rawPowerTotalId, currentPowerTotal);
 		const deltaPowerHeating = await readAndCalcDelta(rawPowerHeatId, currentPowerHeating);
 		const deltaPowerWater = await readAndCalcDelta(rawPowerWaterId, currentPowerWater);
+		const deltaPowerCooling = await readAndCalcDelta(rawPowerCoolingId, currentPowerCooling);
 
 		const deltaThermalTotal = await readAndCalcDelta(rawThermalTotalId, currentThermalTotal);
 		const deltaThermalHeating = await readAndCalcDelta(rawThermalHeatId, currentThermalHeating);
 		const deltaThermalWater = await readAndCalcDelta(rawThermalWaterId, currentThermalWater);
+		const deltaThermalCooling = await readAndCalcDelta(rawThermalCoolingId, currentThermalCooling);
 
 		// 4. ZEITWECHSEL PRÜFEN
 		await handleTimeRollover(adapter);
 
-		// 5. INTELLIGENTE ZUORDNUNG MIT AUTOMATISCHEM FALLBACK AUF TOTAL
+		// 5. INTELLIGENTE ZUORDNUNG MIT AUTOMATISCHEM FALLBACK AUF TOTAL (HEIZEN/WW) & TRENNUNG FÜR KÜHLEN
 		let modeDeltaPower = 0;
 		let modeDeltaThermal = 0;
 
@@ -203,22 +222,67 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			if (modeDeltaPower > 0 || modeDeltaThermal > 0) {
 				await addDeltaToBucket(adapter, 'HotWater', modeDeltaPower, modeDeltaThermal);
 			}
+		} else if (bzVal === '7') {
+			// KÜHLEN (EER / SEER): strikt vom Heiz-/WW-Total getrennt halten
+			const coolingPower = isExternalPower ? deltaPowerTotal : deltaPowerCooling;
+			const coolingThermal = isExternalThermal ? deltaThermalTotal : deltaThermalCooling;
+
+			if (coolingPower > 0 || coolingThermal > 0) {
+				await addDeltaToBucket(adapter, 'Cooling', coolingPower, coolingThermal);
+			}
 		}
 
-		// TOTAL-BUCKET: Nimmt das reale Gesamtdelta (oder das Modus-Delta als Fallback)
-		const totalBucketPower = deltaPowerTotal > 0 ? deltaPowerTotal : modeDeltaPower;
-		const totalBucketThermal = deltaThermalTotal > 0 ? deltaThermalTotal : modeDeltaThermal;
+		// Nachlaufende interne Kühl-Zählerimpulse (P1135/P1139) auch nach Wechsel aus Modus 7 erfassen
+		if (bzVal !== '7') {
+			const delayedCoolingPower = !isExternalPower ? deltaPowerCooling : 0;
+			const delayedCoolingThermal = !isExternalThermal ? deltaThermalCooling : 0;
+			if (delayedCoolingPower > 0 || delayedCoolingThermal > 0) {
+				await addDeltaToBucket(adapter, 'Cooling', delayedCoolingPower, delayedCoolingThermal);
+			}
 
-		if (totalBucketPower > 0 || totalBucketThermal > 0) {
-			await addDeltaToBucket(adapter, 'Total', totalBucketPower, totalBucketThermal);
+			// TOTAL-BUCKET (Heizen + WW JAZ): im Kühlbetrieb (bzVal === '7') bewusst ausklammern
+			const totalBucketPower = deltaPowerTotal > 0 ? deltaPowerTotal : modeDeltaPower;
+			const totalBucketThermal = deltaThermalTotal > 0 ? deltaThermalTotal : modeDeltaThermal;
+
+			if (totalBucketPower > 0 || totalBucketThermal > 0) {
+				await addDeltaToBucket(adapter, 'Total', totalBucketPower, totalBucketThermal);
+			}
 		}
 
-		// 6. LIVE COP BERECHNEN UND SCHREIBEN
-		await calculateAndWriteCop(adapter, 'Total');
-		await calculateAndWriteCop(adapter, 'Heating');
-		await calculateAndWriteCop(adapter, 'HotWater');
+		// 6. LIVE COP / EER BERECHNEN UND SCHREIBEN
+		for (const cat of COP_CATEGORIES) {
+			await calculateAndWriteCop(adapter, cat);
+		}
 	} catch (err: any) {
 		writeLog(`Fehler bei der COP-Berechnung: ${err.message}`, 'error');
+	}
+}
+
+/**
+ * Stellt sicher, dass für neu hinzugekommene Kategorien (z. B. Cooling nach Update)
+ * sofort initiale Snapshots existieren, ohne auf den nächsten Mitternachtswechsel warten zu müssen.
+ *
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ */
+async function ensureInitialSnapshots(adapter: LuxtronikAdapter): Promise<void> {
+	const timeframes = ['today', 'month', 'year'];
+
+	for (const cat of COP_CATEGORIES) {
+		const powerAbs = await getAbsoluteValue(adapter, cat, 'power');
+		const thermalAbs = await getAbsoluteValue(adapter, cat, 'thermal');
+
+		for (const tf of timeframes) {
+			const pState = await adapter.getStateAsync(`hidden.cop_buckets.${cat}_power_start_${tf}`);
+			const tState = await adapter.getStateAsync(`hidden.cop_buckets.${cat}_thermal_start_${tf}`);
+			if (!pState || pState.val === null || !tState || tState.val === null) {
+				await setSnapshot(adapter, cat, tf, powerAbs, thermalAbs);
+			}
+		}
+
+		const hState = await adapter.getStateAsync(`hidden.cop_buckets.${cat}_history_7d`);
+		if (!hState || typeof hState.val !== 'string' || hState.val === '') {
+			await update7DaysHistory(adapter, cat, powerAbs, thermalAbs);
+		}
 	}
 }
 
@@ -260,9 +324,8 @@ async function handleTimeRollover(adapter: LuxtronikAdapter): Promise<void> {
 	if (lastDate !== currentDate) {
 		const lastMonth = lastDate ? lastDate.substring(0, 7) : '';
 		const lastYear = lastDate ? lastDate.substring(0, 4) : '';
-		const categories = ['Total', 'Heating', 'HotWater'];
 
-		for (const cat of categories) {
+		for (const cat of COP_CATEGORIES) {
 			const powerAbs = await getAbsoluteValue(adapter, cat, 'power');
 			const thermalAbs = await getAbsoluteValue(adapter, cat, 'thermal');
 
@@ -292,7 +355,7 @@ async function handleTimeRollover(adapter: LuxtronikAdapter): Promise<void> {
  * Liest den Endloszähler für eine spezifische Kategorie aus.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
- * @param category Die Kategorie (Total, Heating, HotWater).
+ * @param category Die Kategorie (Total, Heating, HotWater, Cooling).
  * @param type Art der Energie (power oder thermal).
  * @returns Der absolute Wert in kWh.
  */
@@ -318,7 +381,7 @@ async function getAbsoluteValue(
  * @param category Die Kategorie.
  * @param timeframe Der Zeitraum (today, month, year).
  * @param power Der zu sichernde Stromwert.
- * @param thermal Der zu sichernde Wärmewert.
+ * @param thermal Der zu sichernde Wärme- bzw. Kältewert.
  */
 async function setSnapshot(
 	adapter: LuxtronikAdapter,
@@ -363,7 +426,7 @@ async function setSnapshot(
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param category Die Kategorie.
  * @param currentPower Der absolute Stromzähler.
- * @param currentThermal Der absolute Wärmezähler.
+ * @param currentThermal Der absolute Wärme-/Kältezähler.
  */
 async function update7DaysHistory(
 	adapter: LuxtronikAdapter,
@@ -403,7 +466,7 @@ async function update7DaysHistory(
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param category Die zu aktualisierende Kategorie.
  * @param deltaPower Die verbrauchte elektrische Energie.
- * @param deltaThermal Die erzeugte thermische Energie.
+ * @param deltaThermal Die erzeugte thermische Energie (Wärme oder Kälte).
  */
 async function addDeltaToBucket(
 	adapter: LuxtronikAdapter,
@@ -422,15 +485,12 @@ async function addDeltaToBucket(
 }
 
 /**
- * Liest die Endloszähler und Snapshots aus, berechnet die Differenz und schreibt den COP.
+ * Liest die Endloszähler und Snapshots aus, berechnet die Differenz und schreibt den COP/EER.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
- * @param category Die auszulesende Kategorie (Total, Heating, HotWater).
+ * @param category Die auszulesende Kategorie (Total, Heating, HotWater, Cooling).
  */
 async function calculateAndWriteCop(adapter: LuxtronikAdapter, category: string): Promise<void> {
-	const currentPower = await getAbsoluteValue(adapter, category, 'power');
-	const currentThermal = await getAbsoluteValue(adapter, category, 'thermal');
-
 	const dpMap: Record<string, Record<string, string>> = {
 		Total: { today: 'cop_total_today', '7d': 'cop_total_7d', month: 'cop_total_month', year: 'cop_total_year' },
 		Heating: {
@@ -440,11 +500,30 @@ async function calculateAndWriteCop(adapter: LuxtronikAdapter, category: string)
 			year: 'cop_heating_year',
 		},
 		HotWater: { today: 'cop_water_today', '7d': 'cop_water_7d', month: 'cop_water_month', year: 'cop_water_year' },
+		Cooling: {
+			today: 'cop_cooling_today',
+			'7d': 'cop_cooling_7d',
+			month: 'cop_cooling_month',
+			year: 'cop_cooling_year',
+		},
 	};
+
+	const categoryMap = dpMap[category];
+	if (!categoryMap) {
+		return;
+	}
+
+	const currentPower = await getAbsoluteValue(adapter, category, 'power');
+	const currentThermal = await getAbsoluteValue(adapter, category, 'thermal');
 
 	// 1. Berechnung für Heute, Monat, Jahr
 	const timeframes = ['today', 'month', 'year'];
 	for (const tf of timeframes) {
+		const targetId = getDpPath(categoryMap[tf]);
+		if (!targetId || !adapter.createdStates.has(targetId)) {
+			continue;
+		}
+
 		const powerStartId = `hidden.cop_buckets.${category}_power_start_${tf}`;
 		const thermalStartId = `hidden.cop_buckets.${category}_thermal_start_${tf}`;
 
@@ -462,13 +541,15 @@ async function calculateAndWriteCop(adapter: LuxtronikAdapter, category: string)
 			cop = Math.round((tGen / pUsed) * 100) / 100;
 		}
 
-		const targetId = getDpPath(dpMap[category][tf]);
-		if (targetId) {
-			await adapter.setState(targetId, { val: cop, ack: true });
-		}
+		await adapter.setState(targetId, { val: cop, ack: true });
 	}
 
 	// 2. Berechnung für rollierende 7 Tage
+	const target7dId = getDpPath(categoryMap['7d']);
+	if (!target7dId || !adapter.createdStates.has(target7dId)) {
+		return;
+	}
+
 	const historyId = `hidden.cop_buckets.${category}_history_7d`;
 	const hState = await adapter.getStateAsync(historyId);
 	if (hState && typeof hState.val === 'string' && hState.val !== '') {
@@ -484,10 +565,7 @@ async function calculateAndWriteCop(adapter: LuxtronikAdapter, category: string)
 					cop = Math.round((tGen / pUsed) * 100) / 100;
 				}
 
-				const targetId = getDpPath(dpMap[category]['7d']);
-				if (targetId) {
-					await adapter.setState(targetId, { val: cop, ack: true });
-				}
+				await adapter.setState(target7dId, { val: cop, ack: true });
 			}
 		} catch {
 			/* ignore */

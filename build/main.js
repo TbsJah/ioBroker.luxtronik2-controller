@@ -146,6 +146,7 @@ class Luxtronik2Controller extends utils.Adapter {
    * @returns A promise that resolves when initialization completes.
    */
   async onReady() {
+    var _a, _b, _c, _d, _e, _f;
     const config = this.config;
     let configUpdated = false;
     if (config.zip_control_mode === void 0) {
@@ -204,6 +205,42 @@ class Luxtronik2Controller extends utils.Adapter {
             `Successfully loaded ${this.currentVisibilities.length} visibility flags from heat pump.`,
             "debug"
           );
+        }
+        if (this.currentVisibilities.length > 5 && this.currentVisibilities[5] === 0) {
+          try {
+            await new Promise((resolve) => {
+              this.setTimeout(() => resolve(), 200);
+            });
+            const initValues = await (0, import_rawFunctions.readAllRaw)(this, 3004);
+            const hasCoolingHours = ((_a = initValues[66]) != null ? _a : 0) > 0;
+            const isCoolingActive = ((_b = initValues[6]) != null ? _b : 0) > 0 || ((_c = initValues[146]) != null ? _c : 0) > 0 || initValues[80] === 7;
+            let coolingDetected = hasCoolingHours || isCoolingActive;
+            let detectReason = hasCoolingHours ? `cooling hours (${Math.round(initValues[66] / 3600)} h)` : "active cooling state";
+            if (!coolingDetected) {
+              await new Promise((resolve) => {
+                this.setTimeout(() => resolve(), 200);
+              });
+              const initParams = await (0, import_rawFunctions.readAllRaw)(this, 3003);
+              if (initParams.length > 0) {
+                this.currentRawParams = initParams;
+              }
+              const isCoolingModeOn = ((_d = initParams[108]) != null ? _d : 0) > 0;
+              const hasCoolingEnergy = ((_e = initParams[1135]) != null ? _e : 0) > 0 || ((_f = initParams[1139]) != null ? _f : 0) > 0;
+              if (isCoolingModeOn || hasCoolingEnergy) {
+                coolingDetected = true;
+                detectReason = isCoolingModeOn ? "cooling mode enabled (P108)" : "cooling energy meter";
+              }
+            }
+            if (coolingDetected) {
+              this.currentVisibilities[5] = 1;
+              (0, import_logger.writeLog)(
+                `[Visibility] Heat pump reported Visi[5]=0, but cooling detected via ${detectReason}. Keeping cooling datapoints visible.`,
+                "info"
+              );
+            }
+          } catch (checkErr) {
+            (0, import_logger.writeLog)(`[Visibility] Optional cooling detection skipped: ${checkErr.message}`, "debug");
+          }
         }
       } catch (err) {
         (0, import_logger.writeLog)(
@@ -1232,11 +1269,8 @@ class Luxtronik2Controller extends utils.Adapter {
           if (obj.native.customType === "boolean") {
             valueToWrite = state.val ? 1 : 0;
           } else if (obj.native.customType === "number" && typeof state.val === "number") {
-            if (obj.native.factor) {
-              valueToWrite = Math.round(state.val / obj.native.factor);
-            } else {
-              valueToWrite = Math.round(state.val);
-            }
+            const factor = (0, import_objectManager.parseCustomFactor)(obj.native.factor);
+            valueToWrite = Math.round(state.val / factor);
           }
           const targetWriteId = parseInt(obj.native.luxId, 10);
           if (!isNaN(targetWriteId)) {

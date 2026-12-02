@@ -115,6 +115,10 @@ const objectsPanel = makeCollapsablePanel(
 				en: 'Automatically hide unsupported hardware parameters',
 				de: 'Nicht unterstützte Hardware-Parameter automatisch ausblenden',
 			},
+			help: {
+				en: 'Disable this option if datapoints (e.g. Cooling or Mixing Circuits) are missing even though they are supported by your heat pump.',
+				de: 'Deaktiviere diese Option, falls Datenpunkte (z. B. Kühlung oder Mischkreise) fehlen, obwohl deine Wärmepumpe sie unterstützt.',
+			},
 			default: true,
 			...FULL_WIDTH,
 		},

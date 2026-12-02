@@ -20,7 +20,9 @@ let activeBoostHzApplied = false;
 // Batterie: + = Laden, - = Entladen
 // WP: >= 0 (aktuelle Leistungsaufnahme der Wärmepumpe)
 let currentGridNetW = 0;
+let currentGridImportW = 0;
 let currentBatteryNetW = 0;
+let currentBatteryDischargeW = 0;
 let currentWpPowerW = 0;
 
 // Cache für die ursprünglichen Werte vor dem Boost
@@ -191,7 +193,9 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 	}
 	try {
 		currentGridNetW = 0;
+		currentGridImportW = 0;
 		currentBatteryNetW = 0;
+		currentBatteryDischargeW = 0;
 		currentWpPowerW = 0;
 		pvIsBoostActive = false;
 		pvIsBoostActive = false;
@@ -229,6 +233,21 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 		await adapter.subscribeForeignStatesAsync(gridDp);
 		writeLog(`[PV] Initialized PV management. Subscribed to grid feed-in: ${gridDp}`, 'info');
 
+		// 1b. Optionaler separater Netzbezug-Datenpunkt (falls Netz-DP nur Einspeisung >= 0 liefert)
+		if (config.pv_grid_import_dp && config.pv_grid_import_dp.trim() !== '') {
+			const gridImpDp = config.pv_grid_import_dp.trim();
+			await adapter.subscribeForeignStatesAsync(gridImpDp);
+			writeLog(`[PV] Subscribed to separate grid import datapoint: ${gridImpDp}`, 'info');
+			try {
+				const initialImpState = await adapter.getForeignStateAsync(gridImpDp);
+				if (initialImpState) {
+					handlePvFeedInChange(adapter, gridImpDp, initialImpState);
+				}
+			} catch {
+				/* ignore initial fetch error */
+			}
+		}
+
 		// 2. Batterie-Datenpunkt abonnieren & Initialwert holen (falls aktiv)
 		if (config.pv_battery_active && config.pv_battery_dp && config.pv_battery_dp.trim() !== '') {
 			const batDp = config.pv_battery_dp.trim();
@@ -239,6 +258,24 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 				const initialBatState = await adapter.getForeignStateAsync(batDp);
 				if (initialBatState) {
 					handlePvFeedInChange(adapter, batDp, initialBatState);
+				}
+			} catch {
+				/* ignore initial fetch error */
+			}
+		}
+		// 2b. Optionaler separater Batterie-Entlade-Datenpunkt (falls Batterie-DP nur Ladung >= 0 liefert)
+		if (
+			config.pv_battery_active &&
+			config.pv_battery_discharge_dp &&
+			config.pv_battery_discharge_dp.trim() !== ''
+		) {
+			const batDisDp = config.pv_battery_discharge_dp.trim();
+			await adapter.subscribeForeignStatesAsync(batDisDp);
+			writeLog(`[PV] Subscribed to separate battery discharge datapoint: ${batDisDp}`, 'info');
+			try {
+				const initialDisState = await adapter.getForeignStateAsync(batDisDp);
+				if (initialDisState) {
+					handlePvFeedInChange(adapter, batDisDp, initialDisState);
 				}
 			} catch {
 				/* ignore initial fetch error */
@@ -288,10 +325,15 @@ export function handlePvFeedInChange(adapter: LuxtronikAdapter, id: string, stat
 	}
 
 	const isGridDp = id === config.pv_feed_in_dp?.trim();
+	const isGridImportDp = Boolean(config.pv_grid_import_dp?.trim()) && id === config.pv_grid_import_dp.trim();
 	const isBatteryDp = config.pv_battery_active && id === config.pv_battery_dp?.trim();
+	const isBatteryDischargeDp =
+		config.pv_battery_active &&
+		Boolean(config.pv_battery_discharge_dp?.trim()) &&
+		id === config.pv_battery_discharge_dp.trim();
 	const isWpPowerDp = config.pv_wp_power_active && id === config.pv_wp_power_dp?.trim();
 
-	if (!isGridDp && !isBatteryDp && !isWpPowerDp) {
+	if (!isGridDp && !isGridImportDp && !isBatteryDp && !isBatteryDischargeDp && !isWpPowerDp) {
 		return;
 	}
 
@@ -300,20 +342,32 @@ export function handlePvFeedInChange(adapter: LuxtronikAdapter, id: string, stat
 		return;
 	}
 
-	// 1. Netz-Leistung vorzeichenbehaftet (+ = Einspeisung, - = Bezug)
+	// 1. Netz-Leistung (+ = Einspeisung, - = Bezug) + optionaler separater Bezug
 	if (isGridDp) {
 		if (config.pv_feed_in_unit === 'kW') {
 			rawValue *= 1000;
 		}
 		currentGridNetW = config.pv_feed_in_sign === 'negative' ? -rawValue : rawValue;
 	}
+	if (isGridImportDp) {
+		if (config.pv_feed_in_unit === 'kW') {
+			rawValue *= 1000;
+		}
+		currentGridImportW = Math.abs(rawValue);
+	}
 
-	// 2. Batterie-Leistung vorzeichenbehaftet (+ = Laden, - = Entladen)
+	// 2. Batterie-Leistung (+ = Laden, - = Entladen) + optionale separate Entladung
 	if (isBatteryDp) {
 		if (config.pv_battery_unit === 'kW') {
 			rawValue *= 1000;
 		}
 		currentBatteryNetW = config.pv_battery_sign === 'negative' ? -rawValue : rawValue;
+	}
+	if (isBatteryDischargeDp) {
+		if (config.pv_battery_unit === 'kW') {
+			rawValue *= 1000;
+		}
+		currentBatteryDischargeW = Math.abs(rawValue);
 	}
 
 	// 3. Aktuelle WP-Leistungsaufnahme (>= 0 W)
@@ -324,8 +378,10 @@ export function handlePvFeedInChange(adapter: LuxtronikAdapter, id: string, stat
 		currentWpPowerW = rawValue > 0 ? rawValue : 0;
 	}
 
-	// Netto-Überschuss = Netz (+Einspeisung/-Bezug) + Batterie (+Laden/-Entladen) + WP-Eigenverbrauch
-	const totalSurplus = Math.round(currentGridNetW + currentBatteryNetW + currentWpPowerW);
+	// Netto-Überschuss = (Einspeisung - Bezug) + (Laden - Entladen) + WP-Eigenverbrauch
+	const netGridW = currentGridNetW - currentGridImportW;
+	const netBatteryW = currentBatteryNetW - currentBatteryDischargeW;
+	const totalSurplus = Math.round(netGridW + netBatteryW + currentWpPowerW);
 
 	const thresholdStart = parseConfigFloat(config.pv_threshold_start, 2000);
 	const thresholdStop = parseConfigFloat(config.pv_threshold_stop, 0);
@@ -399,7 +455,9 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 
 	// SICHERHEITS-CHECK: Prüfen, ob jetzt im Moment überhaupt noch genügend Überschuss da ist!
 	const thresholdStart = parseConfigFloat(config.pv_threshold_start, 2000);
-	const totalSurplus = Math.round(currentGridNetW + currentBatteryNetW + currentWpPowerW);
+	const totalSurplus = Math.round(
+		currentGridNetW - currentGridImportW + currentBatteryNetW - currentBatteryDischargeW + currentWpPowerW,
+	);
 	if (totalSurplus < thresholdStart) {
 		writeLog(
 			`[PV] Activation aborted: Current surplus (${totalSurplus} W) is below start threshold (${thresholdStart} W).`,

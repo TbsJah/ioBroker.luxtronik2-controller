@@ -9,17 +9,47 @@ export interface CustomStateConfig {
 	/** Gibt an, ob der benutzerdefinierte Datenpunkt aktiv ist */
 	active: boolean;
 	/** Die Luxtronik-ID des abzufragenden Parameters oder Wertes */
-	luxId?: number;
+	luxId?: number | string;
 	/** Der vom Benutzer vergebene Klartext-Name */
 	name: string;
 	/** Die Quelle der Daten ('parameter' oder 'value') */
 	source: 'parameter' | 'value';
 	/** Der gewünschte Zieldatentyp im ioBroker */
 	type: 'number' | 'boolean' | 'datetime' | 'string';
-	/** Optionaler Multiplikator zur Umrechnung (z. B. 0.1 für Temperaturen) */
-	factor?: number | null;
+	/** Optionaler Multiplikator zur Umrechnung (z. B. 0.1, "0,1" oder "1/3600") */
+	factor?: number | string | null;
 	/** Optionale physikalische Einheit */
 	unit?: string;
+}
+
+/**
+ * Parst den Multiplikator eines Custom-Datenpunktes (unterstützt Zahlen, Punkt-/Komma-Strings und Brüche wie "1/3600").
+ *
+ * @param rawFactor Der konfigurierte Faktor.
+ * @returns Gültiger numerischer Faktor (Standard: 1).
+ */
+export function parseCustomFactor(rawFactor: unknown): number {
+	if (typeof rawFactor === 'number') {
+		return isFinite(rawFactor) && rawFactor !== 0 ? rawFactor : 1;
+	}
+	if (typeof rawFactor !== 'string') {
+		return 1;
+	}
+	const cleaned = rawFactor.trim().replace(',', '.');
+	if (!cleaned) {
+		return 1;
+	}
+	if (cleaned.includes('/')) {
+		const [numStr, denStr] = cleaned.split('/');
+		const num = parseFloat(numStr);
+		const den = parseFloat(denStr);
+		if (isFinite(num) && isFinite(den) && num !== 0 && den !== 0) {
+			return num / den;
+		}
+		return 1;
+	}
+	const parsed = parseFloat(cleaned);
+	return isFinite(parsed) && parsed !== 0 ? parsed : 1;
 }
 
 /**
@@ -282,9 +312,10 @@ export async function cleanupCustomStates(adapter: LuxtronikAdapter): Promise<vo
 	const config = adapter.config;
 	const customStates = (config.custom_states as CustomStateConfig[]) || [];
 
+	// cleanupCustomStates:
 	const activeIds = new Set(
 		customStates
-			.filter(c => c.active && c.luxId !== undefined && c.name)
+			.filter(c => c.active && c.luxId !== undefined && c.luxId !== '' && !isNaN(Number(c.luxId)) && c.name)
 			.map(c => `Custom.${sanitizeName(c.name)}`),
 	);
 
@@ -486,7 +517,13 @@ export async function ensureCustomObjectsExist(adapter: LuxtronikAdapter): Promi
 	}
 
 	for (const custom of customStates) {
-		if (!custom.active || custom.luxId === undefined || !custom.name) {
+		if (
+			!custom.active ||
+			custom.luxId === undefined ||
+			custom.luxId === '' ||
+			isNaN(Number(custom.luxId)) ||
+			!custom.name
+		) {
 			continue;
 		}
 
@@ -516,9 +553,12 @@ export async function ensureCustomObjectsExist(adapter: LuxtronikAdapter): Promi
 				write: isWritable,
 			},
 			native: {
-				luxId: custom.luxId,
+				luxId: Number(custom.luxId),
 				source: custom.source,
-				factor: custom.factor || null,
+				factor:
+					custom.factor !== undefined && custom.factor !== null && custom.factor !== ''
+						? parseCustomFactor(custom.factor)
+						: null,
 				customType: custom.type,
 			},
 		};

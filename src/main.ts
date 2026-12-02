@@ -23,6 +23,7 @@ import {
 	ensureAllObjectsExist,
 	ensureCustomObjectsExist,
 	isStateEnabled,
+	parseCustomFactor,
 } from './objectManager';
 import {
 	evaluatePvBoost,
@@ -252,6 +253,55 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						`Successfully loaded ${this.currentVisibilities.length} visibility flags from heat pump.`,
 						'debug',
 					);
+				}
+
+				// Sonderfall Kühlung (visiIndex 5):
+				// Viele Luxtronik-Firmwares melden Visi[5] = 0, sobald cooling_operation_mode auf Aus (0) steht.
+				// Prüfe daher Kühl-Betriebsstunden, aktiven Kühlstatus, Kühlmodus und Kälteenergie.
+				if (this.currentVisibilities.length > 5 && this.currentVisibilities[5] === 0) {
+					try {
+						await new Promise<void>(resolve => {
+							this.setTimeout(() => resolve(), 200);
+						});
+						const initValues = await readAllRaw(this, 3004);
+
+						const hasCoolingHours = (initValues[66] ?? 0) > 0;
+						const isCoolingActive =
+							(initValues[6] ?? 0) > 0 || (initValues[146] ?? 0) > 0 || initValues[80] === 7;
+
+						let coolingDetected = hasCoolingHours || isCoolingActive;
+						let detectReason = hasCoolingHours
+							? `cooling hours (${Math.round(initValues[66] / 3600)} h)`
+							: 'active cooling state';
+
+						if (!coolingDetected) {
+							await new Promise<void>(resolve => {
+								this.setTimeout(() => resolve(), 200);
+							});
+							const initParams = await readAllRaw(this, 3003);
+							if (initParams.length > 0) {
+								this.currentRawParams = initParams;
+							}
+
+							const isCoolingModeOn = (initParams[108] ?? 0) > 0;
+							const hasCoolingEnergy = (initParams[1135] ?? 0) > 0 || (initParams[1139] ?? 0) > 0;
+
+							if (isCoolingModeOn || hasCoolingEnergy) {
+								coolingDetected = true;
+								detectReason = isCoolingModeOn ? 'cooling mode enabled (P108)' : 'cooling energy meter';
+							}
+						}
+
+						if (coolingDetected) {
+							this.currentVisibilities[5] = 1;
+							writeLog(
+								`[Visibility] Heat pump reported Visi[5]=0, but cooling detected via ${detectReason}. Keeping cooling datapoints visible.`,
+								'info',
+							);
+						}
+					} catch (checkErr: any) {
+						writeLog(`[Visibility] Optional cooling detection skipped: ${checkErr.message}`, 'debug');
+					}
 				}
 			} catch (err: any) {
 				writeLog(
@@ -1564,11 +1614,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					if (obj.native.customType === 'boolean') {
 						valueToWrite = state.val ? 1 : 0;
 					} else if (obj.native.customType === 'number' && typeof state.val === 'number') {
-						if (obj.native.factor) {
-							valueToWrite = Math.round(state.val / obj.native.factor);
-						} else {
-							valueToWrite = Math.round(state.val);
-						}
+						const factor = parseCustomFactor(obj.native.factor);
+						valueToWrite = Math.round(state.val / factor);
 					}
 
 					const targetWriteId = parseInt(obj.native.luxId, 10);

@@ -1426,6 +1426,15 @@
 							"lg": 4,
 							"xl": 4
 						},
+						"pv_grid_import_dp": {
+							"type": "objectId",
+							"label": "Optional: Separate grid import datapoint (same unit as above)",
+							"help": "Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).",
+							"disabled": "!data.pv_active",
+							"xs": 12,
+							"sm": 12,
+							"md": 6
+						},
 						"pv_battery_active": {
 							"type": "checkbox",
 							"label": "Include battery charging power (Prioritize Heat Pump)",
@@ -1489,6 +1498,15 @@
 							"md": 4,
 							"lg": 4,
 							"xl": 4
+						},
+						"pv_battery_discharge_dp": {
+							"type": "objectId",
+							"label": "Optional: Separate battery discharge datapoint (same unit as above)",
+							"help": "Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.",
+							"disabled": "!data.pv_active || !data.pv_battery_active",
+							"xs": 12,
+							"sm": 12,
+							"md": 6
 						},
 						"pv_wp_power_active": {
 							"type": "checkbox",
@@ -2567,10 +2585,11 @@
 									"width": "120px"
 								},
 								{
-									"type": "number",
+									"type": "text",
 									"attr": "factor",
-									"title": "Factor (e.g. 0.1)",
-									"width": "120px"
+									"title": "Factor (e.g. 0.1 or 1/3600)",
+									"default": "1",
+									"width": "140px"
 								},
 								{
 									"type": "text",
@@ -2612,6 +2631,10 @@
 							"label": {
 								"en": "Automatically hide unsupported hardware parameters",
 								"de": "Nicht unterstützte Hardware-Parameter automatisch ausblenden"
+							},
+							"help": {
+								"en": "Disable this option if datapoints (e.g. Cooling or Mixing Circuits) are missing even though they are supported by your heat pump.",
+								"de": "Deaktiviere diese Option, falls Datenpunkte (z. B. Kühlung oder Mischkreise) fehlen, obwohl deine Wärmepumpe sie unterstützt."
 							},
 							"default": true,
 							"xs": 12,
@@ -5626,6 +5649,62 @@
 									"md": 3,
 									"lg": 3,
 									"xl": 3
+								},
+								"sync_cop_cooling_today": {
+									"type": "checkbox",
+									"label": {
+										"en": "EER Cooling (Today)",
+										"de": "EER / COP Kühlen (Heute)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_16_efficiency",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_cop_cooling_7d": {
+									"type": "checkbox",
+									"label": {
+										"en": "EER Cooling (Last 7 Days)",
+										"de": "EER / COP Kühlen (Letzte 7 Tage)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_16_efficiency",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_cop_cooling_month": {
+									"type": "checkbox",
+									"label": {
+										"en": "EER Cooling (Current Month)",
+										"de": "EER / COP Kühlen (Aktueller Monat)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_16_efficiency",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_cop_cooling_year": {
+									"type": "checkbox",
+									"label": {
+										"en": "SEER Cooling (Current Year)",
+										"de": "SEER / JAZ Kühlen (Aktuelles Jahr)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_16_efficiency",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
 								}
 							}
 						},
@@ -7510,6 +7589,48 @@
 									"label": {
 										"en": "Cooling min flow temp",
 										"de": "Kühlung min. Vorlauftemperatur"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_settings_12_cooling",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_cooling_release_temperature": {
+									"type": "checkbox",
+									"label": {
+										"en": "Cooling release temperature",
+										"de": "Kühlung Freigabetemperatur"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_settings_12_cooling",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_cooling_start_after_hours": {
+									"type": "checkbox",
+									"label": {
+										"en": "Cooling start after hours",
+										"de": "Kühlung Start nach Stunden"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_settings_12_cooling",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_cooling_stop_after_hours": {
+									"type": "checkbox",
+									"label": {
+										"en": "Cooling stop after hours",
+										"de": "Kühlung Stop nach Stunden"
 									},
 									"default": true,
 									"disabled": "!data.sync_category_settings_12_cooling",

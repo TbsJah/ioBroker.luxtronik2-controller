@@ -25,6 +25,7 @@ var import_logger = require("./logger");
 var import_stateMapping = require("./stateMapping");
 let isInitialized = false;
 const ensuredObjects = /* @__PURE__ */ new Set();
+const COP_CATEGORIES = ["Total", "Heating", "HotWater", "Cooling"];
 async function ensureCopObject(adapter, id, obj) {
   if (ensuredObjects.has(id)) {
     return;
@@ -44,16 +45,18 @@ async function processCopData(adapter, bzVal) {
     let currentPowerTotal = 0;
     let currentPowerHeating = 0;
     let currentPowerWater = 0;
+    let currentPowerCooling = 0;
     if (isExternalPower) {
       const state = await adapter.getForeignStateAsync(config.cop_oid_power_total);
       if (state && typeof state.val === "number") {
         currentPowerTotal = state.val;
       }
     } else {
-      const [sTotal, sHeat, sWater] = await Promise.all([
+      const [sTotal, sHeat, sWater, sCool] = await Promise.all([
         adapter.getStateAsync((0, import_stateMapping.getDpPath)("energy_total")),
         adapter.getStateAsync((0, import_stateMapping.getDpPath)("energy_heating")),
-        adapter.getStateAsync((0, import_stateMapping.getDpPath)("energy_warmwater"))
+        adapter.getStateAsync((0, import_stateMapping.getDpPath)("energy_warmwater")),
+        adapter.getStateAsync((0, import_stateMapping.getDpPath)("energy_cooling"))
       ]);
       if (sTotal && typeof sTotal.val === "number") {
         currentPowerTotal = sTotal.val;
@@ -64,20 +67,25 @@ async function processCopData(adapter, bzVal) {
       if (sWater && typeof sWater.val === "number") {
         currentPowerWater = sWater.val;
       }
+      if (sCool && typeof sCool.val === "number") {
+        currentPowerCooling = sCool.val;
+      }
     }
     let currentThermalTotal = 0;
     let currentThermalHeating = 0;
     let currentThermalWater = 0;
+    let currentThermalCooling = 0;
     if (isExternalThermal) {
       const state = await adapter.getForeignStateAsync(config.cop_oid_thermal_total);
       if (state && typeof state.val === "number") {
         currentThermalTotal = state.val;
       }
     } else {
-      const [sTotal, sHeat, sWater] = await Promise.all([
+      const [sTotal, sHeat, sWater, sCool] = await Promise.all([
         adapter.getStateAsync((0, import_stateMapping.getDpPath)("thermalenergy_total")),
         adapter.getStateAsync((0, import_stateMapping.getDpPath)("thermalenergy_heating")),
-        adapter.getStateAsync((0, import_stateMapping.getDpPath)("thermalenergy_warmwater"))
+        adapter.getStateAsync((0, import_stateMapping.getDpPath)("thermalenergy_warmwater")),
+        adapter.getStateAsync((0, import_stateMapping.getDpPath)("thermalenergy_cooling"))
       ]);
       if (sTotal && typeof sTotal.val === "number") {
         currentThermalTotal = sTotal.val;
@@ -88,20 +96,27 @@ async function processCopData(adapter, bzVal) {
       if (sWater && typeof sWater.val === "number") {
         currentThermalWater = sWater.val;
       }
+      if (sCool && typeof sCool.val === "number") {
+        currentThermalCooling = sCool.val;
+      }
     }
     const rawPowerTotalId = "hidden.cop_buckets.last_raw_power";
     const rawPowerHeatId = "hidden.cop_buckets.last_raw_power_heating";
     const rawPowerWaterId = "hidden.cop_buckets.last_raw_power_water";
+    const rawPowerCoolingId = "hidden.cop_buckets.last_raw_power_cooling";
     const rawThermalTotalId = "hidden.cop_buckets.last_raw_thermal";
     const rawThermalHeatId = "hidden.cop_buckets.last_raw_thermal_heating";
     const rawThermalWaterId = "hidden.cop_buckets.last_raw_thermal_water";
+    const rawThermalCoolingId = "hidden.cop_buckets.last_raw_thermal_cooling";
     const rawTrackers = [
       { id: rawPowerTotalId, name: "Last Raw Power Total", current: currentPowerTotal },
       { id: rawPowerHeatId, name: "Last Raw Power Heating", current: currentPowerHeating },
       { id: rawPowerWaterId, name: "Last Raw Power Water", current: currentPowerWater },
+      { id: rawPowerCoolingId, name: "Last Raw Power Cooling", current: currentPowerCooling },
       { id: rawThermalTotalId, name: "Last Raw Thermal Total", current: currentThermalTotal },
       { id: rawThermalHeatId, name: "Last Raw Thermal Heating", current: currentThermalHeating },
-      { id: rawThermalWaterId, name: "Last Raw Thermal Water", current: currentThermalWater }
+      { id: rawThermalWaterId, name: "Last Raw Thermal Water", current: currentThermalWater },
+      { id: rawThermalCoolingId, name: "Last Raw Thermal Cooling", current: currentThermalCooling }
     ];
     if (!isInitialized) {
       for (const tracker of rawTrackers) {
@@ -117,6 +132,7 @@ async function processCopData(adapter, bzVal) {
       }
       isInitialized = true;
       await handleTimeRollover(adapter);
+      await ensureInitialSnapshots(adapter);
       return;
     }
     const readAndCalcDelta = async (id, currentVal) => {
@@ -131,9 +147,11 @@ async function processCopData(adapter, bzVal) {
     const deltaPowerTotal = await readAndCalcDelta(rawPowerTotalId, currentPowerTotal);
     const deltaPowerHeating = await readAndCalcDelta(rawPowerHeatId, currentPowerHeating);
     const deltaPowerWater = await readAndCalcDelta(rawPowerWaterId, currentPowerWater);
+    const deltaPowerCooling = await readAndCalcDelta(rawPowerCoolingId, currentPowerCooling);
     const deltaThermalTotal = await readAndCalcDelta(rawThermalTotalId, currentThermalTotal);
     const deltaThermalHeating = await readAndCalcDelta(rawThermalHeatId, currentThermalHeating);
     const deltaThermalWater = await readAndCalcDelta(rawThermalWaterId, currentThermalWater);
+    const deltaThermalCooling = await readAndCalcDelta(rawThermalCoolingId, currentThermalCooling);
     await handleTimeRollover(adapter);
     let modeDeltaPower = 0;
     let modeDeltaThermal = 0;
@@ -161,17 +179,48 @@ async function processCopData(adapter, bzVal) {
       if (modeDeltaPower > 0 || modeDeltaThermal > 0) {
         await addDeltaToBucket(adapter, "HotWater", modeDeltaPower, modeDeltaThermal);
       }
+    } else if (bzVal === "7") {
+      const coolingPower = isExternalPower ? deltaPowerTotal : deltaPowerCooling;
+      const coolingThermal = isExternalThermal ? deltaThermalTotal : deltaThermalCooling;
+      if (coolingPower > 0 || coolingThermal > 0) {
+        await addDeltaToBucket(adapter, "Cooling", coolingPower, coolingThermal);
+      }
     }
-    const totalBucketPower = deltaPowerTotal > 0 ? deltaPowerTotal : modeDeltaPower;
-    const totalBucketThermal = deltaThermalTotal > 0 ? deltaThermalTotal : modeDeltaThermal;
-    if (totalBucketPower > 0 || totalBucketThermal > 0) {
-      await addDeltaToBucket(adapter, "Total", totalBucketPower, totalBucketThermal);
+    if (bzVal !== "7") {
+      const delayedCoolingPower = !isExternalPower ? deltaPowerCooling : 0;
+      const delayedCoolingThermal = !isExternalThermal ? deltaThermalCooling : 0;
+      if (delayedCoolingPower > 0 || delayedCoolingThermal > 0) {
+        await addDeltaToBucket(adapter, "Cooling", delayedCoolingPower, delayedCoolingThermal);
+      }
+      const totalBucketPower = deltaPowerTotal > 0 ? deltaPowerTotal : modeDeltaPower;
+      const totalBucketThermal = deltaThermalTotal > 0 ? deltaThermalTotal : modeDeltaThermal;
+      if (totalBucketPower > 0 || totalBucketThermal > 0) {
+        await addDeltaToBucket(adapter, "Total", totalBucketPower, totalBucketThermal);
+      }
     }
-    await calculateAndWriteCop(adapter, "Total");
-    await calculateAndWriteCop(adapter, "Heating");
-    await calculateAndWriteCop(adapter, "HotWater");
+    for (const cat of COP_CATEGORIES) {
+      await calculateAndWriteCop(adapter, cat);
+    }
   } catch (err) {
     (0, import_logger.writeLog)(`Fehler bei der COP-Berechnung: ${err.message}`, "error");
+  }
+}
+async function ensureInitialSnapshots(adapter) {
+  const timeframes = ["today", "month", "year"];
+  for (const cat of COP_CATEGORIES) {
+    const powerAbs = await getAbsoluteValue(adapter, cat, "power");
+    const thermalAbs = await getAbsoluteValue(adapter, cat, "thermal");
+    for (const tf of timeframes) {
+      const pState = await adapter.getStateAsync(`hidden.cop_buckets.${cat}_power_start_${tf}`);
+      const tState = await adapter.getStateAsync(`hidden.cop_buckets.${cat}_thermal_start_${tf}`);
+      if (!pState || pState.val === null || !tState || tState.val === null) {
+        await setSnapshot(adapter, cat, tf, powerAbs, thermalAbs);
+      }
+    }
+    const hState = await adapter.getStateAsync(`hidden.cop_buckets.${cat}_history_7d`);
+    if (!hState || typeof hState.val !== "string" || hState.val === "") {
+      await update7DaysHistory(adapter, cat, powerAbs, thermalAbs);
+    }
   }
 }
 async function handleTimeRollover(adapter) {
@@ -204,8 +253,7 @@ async function handleTimeRollover(adapter) {
   if (lastDate !== currentDate) {
     const lastMonth = lastDate ? lastDate.substring(0, 7) : "";
     const lastYear = lastDate ? lastDate.substring(0, 4) : "";
-    const categories = ["Total", "Heating", "HotWater"];
-    for (const cat of categories) {
+    for (const cat of COP_CATEGORIES) {
       const powerAbs = await getAbsoluteValue(adapter, cat, "power");
       const thermalAbs = await getAbsoluteValue(adapter, cat, "thermal");
       await setSnapshot(adapter, cat, "today", powerAbs, thermalAbs);
@@ -289,8 +337,6 @@ async function addDeltaToBucket(adapter, category, deltaPower, deltaThermal) {
   await adapter.setState(thermalId, { val: currentThermal + deltaThermal, ack: true });
 }
 async function calculateAndWriteCop(adapter, category) {
-  const currentPower = await getAbsoluteValue(adapter, category, "power");
-  const currentThermal = await getAbsoluteValue(adapter, category, "thermal");
   const dpMap = {
     Total: { today: "cop_total_today", "7d": "cop_total_7d", month: "cop_total_month", year: "cop_total_year" },
     Heating: {
@@ -299,10 +345,26 @@ async function calculateAndWriteCop(adapter, category) {
       month: "cop_heating_month",
       year: "cop_heating_year"
     },
-    HotWater: { today: "cop_water_today", "7d": "cop_water_7d", month: "cop_water_month", year: "cop_water_year" }
+    HotWater: { today: "cop_water_today", "7d": "cop_water_7d", month: "cop_water_month", year: "cop_water_year" },
+    Cooling: {
+      today: "cop_cooling_today",
+      "7d": "cop_cooling_7d",
+      month: "cop_cooling_month",
+      year: "cop_cooling_year"
+    }
   };
+  const categoryMap = dpMap[category];
+  if (!categoryMap) {
+    return;
+  }
+  const currentPower = await getAbsoluteValue(adapter, category, "power");
+  const currentThermal = await getAbsoluteValue(adapter, category, "thermal");
   const timeframes = ["today", "month", "year"];
   for (const tf of timeframes) {
+    const targetId = (0, import_stateMapping.getDpPath)(categoryMap[tf]);
+    if (!targetId || !adapter.createdStates.has(targetId)) {
+      continue;
+    }
     const powerStartId = `hidden.cop_buckets.${category}_power_start_${tf}`;
     const thermalStartId = `hidden.cop_buckets.${category}_thermal_start_${tf}`;
     const pState = await adapter.getStateAsync(powerStartId);
@@ -315,10 +377,11 @@ async function calculateAndWriteCop(adapter, category) {
     if (pUsed > 0) {
       cop = Math.round(tGen / pUsed * 100) / 100;
     }
-    const targetId = (0, import_stateMapping.getDpPath)(dpMap[category][tf]);
-    if (targetId) {
-      await adapter.setState(targetId, { val: cop, ack: true });
-    }
+    await adapter.setState(targetId, { val: cop, ack: true });
+  }
+  const target7dId = (0, import_stateMapping.getDpPath)(categoryMap["7d"]);
+  if (!target7dId || !adapter.createdStates.has(target7dId)) {
+    return;
   }
   const historyId = `hidden.cop_buckets.${category}_history_7d`;
   const hState = await adapter.getStateAsync(historyId);
@@ -333,10 +396,7 @@ async function calculateAndWriteCop(adapter, category) {
         if (pUsed > 0) {
           cop = Math.round(tGen / pUsed * 100) / 100;
         }
-        const targetId = (0, import_stateMapping.getDpPath)(dpMap[category]["7d"]);
-        if (targetId) {
-          await adapter.setState(targetId, { val: cop, ack: true });
-        }
+        await adapter.setState(target7dId, { val: cop, ack: true });
       }
     } catch {
     }

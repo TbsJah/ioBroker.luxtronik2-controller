@@ -8,7 +8,7 @@
 	},
 	"size": {
 		"width": 460,
-		"height": 280
+		"height": 330
 	},
 	"settings": {
 		"type": "panel",
@@ -37,6 +37,14 @@
 				"label": {
 					"en": "Bar max COP scale",
 					"de": "Balken-Skala Max-COP"
+				}
+			},
+			"showCooling": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show Cooling (EER) row when available",
+					"de": "Kühlen-Zeile (EER) bei vorhandenen Daten anzeigen"
 				}
 			}
 		}

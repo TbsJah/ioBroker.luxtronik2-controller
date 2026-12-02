@@ -1196,7 +1196,7 @@ const SETTINGS_MAPPING = {
     luxWriteId: "132",
     factor: 10,
     dataSource: "raw_parameter",
-    visiIndex: 7
+    visiIndex: 5
   },
   cooling_target_temperature_mk2: {
     folder: "Settings.12_Cooling",
@@ -1230,6 +1230,42 @@ const SETTINGS_MAPPING = {
     unit: "\xB0C",
     write: true,
     luxWriteId: "993",
+    factor: 10,
+    dataSource: "raw_parameter",
+    visiIndex: 5
+  },
+  cooling_release_temperature: {
+    folder: "Settings.12_Cooling",
+    name: { en: "Cooling release temperature", de: "K\xFChlung Freigabetemperatur" },
+    role: "level.temperature",
+    type: "number",
+    unit: "\xB0C",
+    write: true,
+    luxWriteId: "110",
+    factor: 10,
+    dataSource: "raw_parameter",
+    visiIndex: 5
+  },
+  cooling_start_after_hours: {
+    folder: "Settings.12_Cooling",
+    name: { en: "Cooling start after hours", de: "K\xFChlung Start nach Stunden" },
+    role: "level.timer",
+    type: "number",
+    unit: "h",
+    write: true,
+    luxWriteId: "850",
+    factor: 10,
+    dataSource: "raw_parameter",
+    visiIndex: 5
+  },
+  cooling_stop_after_hours: {
+    folder: "Settings.12_Cooling",
+    name: { en: "Cooling stop after hours", de: "K\xFChlung Stop nach Stunden" },
+    role: "level.timer",
+    type: "number",
+    unit: "h",
+    write: true,
+    luxWriteId: "851",
     factor: 10,
     dataSource: "raw_parameter",
     visiIndex: 5
