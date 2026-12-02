@@ -1692,6 +1692,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		const shutdownWork = async (): Promise<void> => {
 			try {
 				if (!isReadOnly) {
+					await forceResetPvBoost(this);
 					await stopZipAndDeaeration(this, true);
 
 					if (this.forcedHeatingBoostActive) {
