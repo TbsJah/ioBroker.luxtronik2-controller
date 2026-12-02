@@ -30,6 +30,14 @@ __export(objectManager_exports, {
 module.exports = __toCommonJS(objectManager_exports);
 var import_logger = require("./logger");
 var import_stateMapping = require("./stateMapping");
+const PROTECTED_DYNAMIC_PREFIXES = ["Custom.", "hidden.", "Information.18_HeatingCircuits."];
+const PROTECTED_DYNAMIC_ROOTS = /* @__PURE__ */ new Set(["Custom", "hidden", "Information.18_HeatingCircuits"]);
+function isProtectedDynamicId(localId) {
+  if (PROTECTED_DYNAMIC_ROOTS.has(localId)) {
+    return true;
+  }
+  return PROTECTED_DYNAMIC_PREFIXES.some((prefix) => localId.startsWith(prefix));
+}
 function parseCustomFactor(rawFactor) {
   if (typeof rawFactor === "number") {
     return isFinite(rawFactor) && rawFactor !== 0 ? rawFactor : 1;
@@ -134,7 +142,7 @@ const CHAR_MAP = {
 function sanitizeName(name) {
   return name.replace(/[äöüÄÖÜß]/g, (match) => CHAR_MAP[match]).replace(/[^a-zA-Z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
 }
-async function cleanupStates(adapter) {
+async function cleanupStates(adapter, cachedObjects) {
   const config = adapter.config;
   const activeStateIds = /* @__PURE__ */ new Set();
   for (const [key, definition] of Object.entries(import_stateMapping.STATE_MAPPING)) {
@@ -143,13 +151,13 @@ async function cleanupStates(adapter) {
     }
   }
   try {
-    const objects = await adapter.getAdapterObjectsAsync();
+    const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
     let deletedCount = 0;
     for (const fullId in objects) {
       const obj = objects[fullId];
       if (obj && obj.type === "state") {
         const localId = fullId.replace(`${adapter.namespace}.`, "");
-        if (localId.startsWith("Custom.") || localId.startsWith("hidden.")) {
+        if (isProtectedDynamicId(localId)) {
           continue;
         }
         if (!activeStateIds.has(localId)) {
@@ -161,6 +169,7 @@ async function cleanupStates(adapter) {
             await adapter.delObjectAsync(localId);
           } catch {
           }
+          delete objects[fullId];
           adapter.createdStates.delete(localId);
           (0, import_logger.writeLog)(`Datapoint '${localId}' rigorously removed.`, "debug");
           deletedCount++;
@@ -175,9 +184,9 @@ async function cleanupStates(adapter) {
     (0, import_logger.writeLog)(`Error cleaning up old datapoints: ${msg}`, "error");
   }
 }
-async function cleanupEmptyFolders(adapter) {
+async function cleanupEmptyFolders(adapter, cachedObjects) {
   try {
-    const objects = await adapter.getAdapterObjectsAsync();
+    const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
     const allIds = Object.keys(objects);
     const folderIds = allIds.filter((id) => {
       var _a;
@@ -198,12 +207,16 @@ async function cleanupEmptyFolders(adapter) {
       if (fullId === adapter.namespace) {
         continue;
       }
+      const localId = fullId.replace(`${adapter.namespace}.`, "");
+      if (isProtectedDynamicId(localId)) {
+        continue;
+      }
       if (!existingParents.has(fullId)) {
-        const localId = fullId.replace(`${adapter.namespace}.`, "");
         try {
           await adapter.delObjectAsync(localId);
         } catch {
         }
+        delete objects[fullId];
         (0, import_logger.writeLog)(`Empty folder '${localId}' cleaned up.`, "debug");
         deletedCount++;
       }
@@ -216,14 +229,21 @@ async function cleanupEmptyFolders(adapter) {
     (0, import_logger.writeLog)(`Error cleaning up empty folders: ${msg}`, "error");
   }
 }
-async function cleanupCustomStates(adapter) {
+async function cleanupCustomStates(adapter, cachedObjects) {
   const config = adapter.config;
   const customStates = config.custom_states || [];
-  const activeIds = new Set(
-    customStates.filter((c) => c.active && c.luxId !== void 0 && c.luxId !== "" && !isNaN(Number(c.luxId)) && c.name).map((c) => `Custom.${sanitizeName(c.name)}`)
-  );
+  const activeIds = /* @__PURE__ */ new Set();
+  for (const c of customStates) {
+    if (!c.active || c.luxId === void 0 || c.luxId === "" || isNaN(Number(c.luxId)) || !c.name) {
+      continue;
+    }
+    const clean = sanitizeName(c.name);
+    if (clean) {
+      activeIds.add(`Custom.${clean}`);
+    }
+  }
   try {
-    const objects = await adapter.getAdapterObjectsAsync();
+    const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
     let deletedCount = 0;
     for (const id in objects) {
       if (id.startsWith(`${adapter.namespace}.Custom.`)) {
@@ -240,6 +260,7 @@ async function cleanupCustomStates(adapter) {
             await adapter.delObjectAsync(shortId);
           } catch {
           }
+          delete objects[id];
           adapter.createdStates.delete(shortId);
           (0, import_logger.writeLog)(`Custom datapoint '${shortId}' removed.`, "debug");
           deletedCount++;
@@ -254,11 +275,17 @@ async function cleanupCustomStates(adapter) {
     (0, import_logger.writeLog)(`Error cleaning up custom values: ${msg}`, "error");
   }
 }
-async function ensureAllObjectsExist(adapter) {
+async function ensureAllObjectsExist(adapter, cachedObjects) {
   const config = adapter.config;
   const lang = config.language === "de" ? "de" : "en";
   try {
-    const existingObjects = await adapter.getAdapterObjectsAsync();
+    const existingObjects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
+    const ensuredFolders = /* @__PURE__ */ new Set();
+    for (const [fullId, obj] of Object.entries(existingObjects)) {
+      if (obj && (obj.type === "folder" || obj.type === "channel" || obj.type === "device")) {
+        ensuredFolders.add(fullId.replace(`${adapter.namespace}.`, ""));
+      }
+    }
     for (const [key, definition] of Object.entries(import_stateMapping.STATE_MAPPING)) {
       if (!isStateEnabled(key, definition, config, adapter.currentVisibilities || [])) {
         continue;
@@ -309,13 +336,23 @@ async function ensureAllObjectsExist(adapter) {
         let currentFolder = "";
         for (const part of folderParts) {
           currentFolder = currentFolder === "" ? part : `${currentFolder}.${part}`;
-          await adapter.setObjectNotExistsAsync(currentFolder, {
-            type: currentFolder.includes(".") ? "channel" : "folder",
-            common: { name: part },
-            native: {}
-          });
+          if (!ensuredFolders.has(currentFolder)) {
+            const folderObj = {
+              type: currentFolder.includes(".") ? "channel" : "folder",
+              common: { name: part },
+              native: {}
+            };
+            await adapter.setObjectNotExistsAsync(currentFolder, folderObj);
+            ensuredFolders.add(currentFolder);
+            existingObjects[`${adapter.namespace}.${currentFolder}`] = {
+              ...folderObj,
+              _id: `${adapter.namespace}.${currentFolder}`
+            };
+          }
         }
-        await adapter.setObjectNotExistsAsync(stateId, { type: "state", common: commonDef, native: {} });
+        const stateObj = { type: "state", common: commonDef, native: {} };
+        await adapter.setObjectNotExistsAsync(stateId, stateObj);
+        existingObjects[fullId] = { ...stateObj, _id: fullId };
       } else {
         let needsUpdate = false;
         const existingCommon = existingObj.common;
@@ -324,6 +361,7 @@ async function ensureAllObjectsExist(adapter) {
         }
         if (needsUpdate) {
           await adapter.extendObject(stateId, { type: "state", common: commonDef });
+          existingObj.common = { ...existingObj.common, ...commonDef };
           (0, import_logger.writeLog)(`Properties of '${stateId}' synchronized (Repair).`, "debug");
         }
       }
@@ -349,21 +387,43 @@ async function ensureAllObjectsExist(adapter) {
     (0, import_logger.writeLog)(`Error during object validation: ${msg}`, "error");
   }
 }
-async function ensureCustomObjectsExist(adapter) {
+async function ensureCustomObjectsExist(adapter, cachedObjects) {
   const config = adapter.config;
   const customStates = config.custom_states || [];
+  const existingObjects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
   if (customStates.some((c) => c.active)) {
-    await adapter.setObjectNotExistsAsync("Custom", {
-      type: "channel",
-      common: { name: "Custom values" },
-      native: {}
-    });
+    const customRootFullId = `${adapter.namespace}.Custom`;
+    if (!existingObjects[customRootFullId]) {
+      const rootObj = {
+        type: "channel",
+        common: { name: "Custom values" },
+        native: {}
+      };
+      await adapter.setObjectNotExistsAsync("Custom", rootObj);
+      existingObjects[customRootFullId] = { ...rootObj, _id: customRootFullId };
+    }
   }
+  const seenCustomIds = /* @__PURE__ */ new Map();
   for (const custom of customStates) {
     if (!custom.active || custom.luxId === void 0 || custom.luxId === "" || isNaN(Number(custom.luxId)) || !custom.name) {
       continue;
     }
-    const stateId = `Custom.${sanitizeName(custom.name)}`;
+    const sanitized = sanitizeName(custom.name);
+    if (!sanitized) {
+      (0, import_logger.writeLog)(`[Custom] Skipping custom datapoint '${custom.name}' because sanitized ID is empty.`, "warn");
+      continue;
+    }
+    const stateId = `Custom.${sanitized}`;
+    const prevName = seenCustomIds.get(stateId);
+    if (prevName !== void 0) {
+      (0, import_logger.writeLog)(
+        `[Custom] Naming collision detected: '${custom.name}' and '${prevName}' both resolve to '${stateId}'. Skipping duplicate entry!`,
+        "warn"
+      );
+      continue;
+    }
+    seenCustomIds.set(stateId, custom.name);
+    const fullId = `${adapter.namespace}.${stateId}`;
     let role = "state";
     const targetType = custom.type === "datetime" ? "string" : custom.type;
     const isWritable = custom.source === "parameter";
@@ -376,6 +436,7 @@ async function ensureCustomObjectsExist(adapter) {
     } else if (custom.type === "datetime") {
       role = "value.time";
     }
+    const parsedFactor = custom.factor !== void 0 && custom.factor !== null && custom.factor !== "" ? parseCustomFactor(custom.factor) : null;
     const objDef = {
       type: "state",
       common: {
@@ -389,15 +450,26 @@ async function ensureCustomObjectsExist(adapter) {
       native: {
         luxId: Number(custom.luxId),
         source: custom.source,
-        factor: custom.factor !== void 0 && custom.factor !== null && custom.factor !== "" ? parseCustomFactor(custom.factor) : null,
+        factor: parsedFactor,
         customType: custom.type
       }
     };
-    if (!adapter.createdStates.has(stateId)) {
+    const existingObj = existingObjects[fullId];
+    if (!existingObj) {
       await adapter.setObjectNotExistsAsync(stateId, objDef);
-      adapter.createdStates.add(stateId);
+      existingObjects[fullId] = { ...objDef, _id: fullId };
+    } else {
+      const exCommon = existingObj.common || {};
+      const exNative = existingObj.native || {};
+      const needsUpdate = exCommon.name !== objDef.common.name || exCommon.type !== objDef.common.type || exCommon.role !== objDef.common.role || (exCommon.unit || "") !== objDef.common.unit || exCommon.read !== objDef.common.read || exCommon.write !== objDef.common.write || exNative.luxId !== objDef.native.luxId || exNative.source !== objDef.native.source || exNative.factor !== objDef.native.factor || exNative.customType !== objDef.native.customType;
+      if (needsUpdate) {
+        await adapter.extendObject(stateId, { common: objDef.common, native: objDef.native });
+        existingObj.common = { ...existingObj.common, ...objDef.common };
+        existingObj.native = { ...existingObj.native, ...objDef.native };
+        (0, import_logger.writeLog)(`[Custom] Properties of '${stateId}' updated.`, "debug");
+      }
     }
-    await adapter.extendObject(stateId, { common: objDef.common, native: objDef.native });
+    adapter.createdStates.add(stateId);
     if (isWritable) {
       adapter.subscribeStates(stateId);
     }

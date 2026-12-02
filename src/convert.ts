@@ -60,14 +60,7 @@ export function timeStringToSeconds(timeStr: unknown, allowDuration = false): nu
  * @param second Sekunde (0..59)
  * @returns Unix-Timestamp in Sekunden oder NaN bei ungültigem Datum
  */
-function buildValidatedUtcSeconds(
-	year: number,
-	month: number,
-	day: number,
-	hour = 0,
-	minute = 0,
-	second = 0,
-): number {
+function buildValidatedUtcSeconds(year: number, month: number, day: number, hour = 0, minute = 0, second = 0): number {
 	if (
 		!Number.isInteger(year) ||
 		!Number.isInteger(month) ||

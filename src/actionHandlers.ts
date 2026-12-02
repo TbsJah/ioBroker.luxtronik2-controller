@@ -165,11 +165,7 @@ export async function handleZwangsheizen(adapter: LuxtronikAdapter, id: string):
 			return;
 		}
 
-		if (
-			ruecklauf === null ||
-			ruecklauf < CONSTANTS.RETURN_SENSOR_MIN ||
-			ruecklauf > CONSTANTS.RETURN_SENSOR_MAX
-		) {
+		if (ruecklauf === null || ruecklauf < CONSTANTS.RETURN_SENSOR_MIN || ruecklauf > CONSTANTS.RETURN_SENSOR_MAX) {
 			writeLog(
 				`Forced heating: Aborted - Missing or implausible return temperature (${String(ruecklaufState?.val)}).`,
 				'warn',

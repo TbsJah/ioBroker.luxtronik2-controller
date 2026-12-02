@@ -98,6 +98,33 @@ function readFiniteNumber(state: ioBroker.State | null | undefined): number | nu
 }
 
 /**
+ * Liest den aktuellen Rohwert (0 oder 1) eines booleschen Hardware-Registers aus State oder RAM-Cache.
+ *
+ * @param adapter Die aktuelle Adapter-Instanz.
+ * @param key Der Datenpunkt-Schlüssel.
+ * @param luxId Die zugehörige Luxtronik-Register-ID.
+ * @returns 1 falls aktiv, sonst 0.
+ */
+async function readCurrentRawFlag(
+	adapter: LuxtronikAdapter,
+	key: keyof typeof STATE_MAPPING,
+	luxId: number,
+): Promise<number> {
+	const cached = adapter.currentRawParams?.[luxId];
+	if (typeof cached === 'number' && Number.isFinite(cached)) {
+		return cached !== 0 ? 1 : 0;
+	}
+	const dpPath = getDpPath(key);
+	if (dpPath) {
+		const st = await adapter.getStateAsync(dpPath);
+		if (st && st.val !== null && st.val !== undefined) {
+			return st.val === true || st.val === 1 || String(st.val) === '1' ? 1 : 0;
+		}
+	}
+	return 0;
+}
+
+/**
  * Sichert oder löscht die persistente Kopie von `originalZipConfig` im hidden-Ordner (Crash-Schutz).
  * Wirft beim Sichern (`config !== null`) Fehler explizit weiter, damit kein Hardware-Eingriff ohne gültige Sicherung startet.
  *
@@ -165,12 +192,14 @@ async function loadPersistedOriginalZipConfig(adapter: LuxtronikAdapter): Promis
 
 /**
  * Schützt den Speicher durch Read-Before-Write direkt auf Rohwert-Ebene.
+ * Überspringt den Schreibvorgang nur dann, wenn sowohl der State als auch der Rohparameter-Cache bereits übereinstimmen.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param key Der betroffene Datenpunkt-Schlüssel.
  * @param luxId Die Luxtronik-ID.
  * @param rawValue Der rohe Messwert.
  * @param skipDelay Überspringt die künstliche Wartezeit (z. B. beim Shutdown).
+ * @returns true, wenn tatsächlich ein Hardware-Schreibbefehl gesendet wurde.
  */
 async function safeRawWrite(
 	adapter: LuxtronikAdapter,
@@ -178,15 +207,17 @@ async function safeRawWrite(
 	luxId: number,
 	rawValue: number,
 	skipDelay = false,
-): Promise<void> {
+): Promise<boolean> {
 	const dpPath = getDpPath(key);
 	if (!dpPath) {
-		return;
+		return false;
 	}
 
 	const state = await adapter.getStateAsync(dpPath);
+	const cachedRaw = adapter.currentRawParams?.[luxId];
+	const cacheMatches = cachedRaw === undefined || cachedRaw === rawValue;
 
-	if (state && state.val !== null) {
+	if (state && state.val !== null && cacheMatches) {
 		let currentRaw: number | null = null;
 
 		if (typeof state.val === 'boolean') {
@@ -202,7 +233,7 @@ async function safeRawWrite(
 			if (adapter.isDebugLogActive) {
 				writeLog(`[SafeWrite] Value for '${key}' is already at target (${rawValue}). Write blocked!`, 'debug');
 			}
-			return;
+			return false;
 		}
 	}
 
@@ -216,6 +247,7 @@ async function safeRawWrite(
 			adapter.setTimeout(resolve, CONSTANTS.WRITE_DELAY);
 		});
 	}
+	return true;
 }
 
 /**
@@ -420,8 +452,9 @@ async function isZipAllowedBySchedule(adapter: LuxtronikAdapter): Promise<boolea
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param isShutdown Beschleunigt die Wiederherstellung beim Adapter-Shutdown.
+ * @returns true, wenn alle gesicherten Parameter fehlerfrei wiederhergestellt wurden.
  */
-async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, isShutdown = false): Promise<void> {
+async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, isShutdown = false): Promise<boolean> {
 	if (!adapter.originalZipConfig) {
 		const persisted = await loadPersistedOriginalZipConfig(adapter);
 		if (persisted) {
@@ -430,37 +463,37 @@ async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, isShu
 	}
 
 	if (!adapter.originalZipConfig) {
-		return;
+		return true;
 	}
 
 	let hadWriteError = false;
-	try {
-		for (const [key, val] of Object.entries(adapter.originalZipConfig)) {
-			if (val === null || val === undefined) {
-				continue;
-			}
+	for (const [key, val] of Object.entries(adapter.originalZipConfig)) {
+		if (val === null || val === undefined) {
+			continue;
+		}
 
-			const def = STATE_MAPPING[key];
-			if (!def || !def.luxWriteId) {
-				continue;
-			}
+		const def = STATE_MAPPING[key];
+		if (!def || !def.luxWriteId) {
+			continue;
+		}
 
-			let rawVal: number;
-			if (typeof val === 'string' && val.includes(':')) {
-				rawVal = timeStringToSeconds(val);
-			} else if (typeof val === 'boolean') {
-				rawVal = val ? 1 : 0;
-			} else {
-				rawVal = Number(val);
-			}
+		let rawVal: number;
+		if (typeof val === 'string' && val.includes(':')) {
+			rawVal = timeStringToSeconds(val);
+		} else if (typeof val === 'boolean') {
+			rawVal = val ? 1 : 0;
+		} else {
+			rawVal = Number(val);
+		}
 
-			if (!Number.isFinite(rawVal)) {
-				writeLog(`[ZIP] Skipping restore of invalid cached value for '${key}': ${String(val)}`, 'warn');
-				continue;
-			}
+		if (!Number.isFinite(rawVal)) {
+			writeLog(`[ZIP] Skipping restore of invalid cached value for '${key}': ${String(val)}`, 'warn');
+			continue;
+		}
 
-			const luxId = Number(def.luxWriteId);
-			if (!isNaN(luxId)) {
+		const luxId = Number(def.luxWriteId);
+		if (!isNaN(luxId)) {
+			try {
 				await queueWrite(adapter, luxId, rawVal);
 				const targetPath = getDpPath(key);
 				if (targetPath) {
@@ -471,22 +504,25 @@ async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, isShu
 						adapter.setTimeout(() => resolve(), CONSTANTS.WRITE_DELAY);
 					});
 				}
+			} catch (err: unknown) {
+				hadWriteError = true;
+				const msg = err instanceof Error ? err.message : String(err);
+				writeLog(`Error restoring ZIP parameter '${key}': ${msg}`, 'error');
 			}
 		}
-	} catch (err: unknown) {
-		hadWriteError = true;
-		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error restoring ZIP configuration: ${msg}`, 'error');
-	} finally {
-		if (!hadWriteError) {
-			adapter.originalZipConfig = null;
-			await persistOriginalZipConfig(adapter, null);
-		}
 	}
+
+	if (!hadWriteError) {
+		adapter.originalZipConfig = null;
+		await persistOriginalZipConfig(adapter, null);
+	}
+	return !hadWriteError;
 }
 
 /**
  * Interne Implementierung zum Stoppen von ZIP und Entlüftung (muss innerhalb von enqueueZipOp laufen).
+ * Führt jeden Abschaltbefehl isoliert aus (ein defektes Relais blockiert keine weiteren Relais)
+ * und belässt Virtual_ZIP_Status bei unbestätigtem Stopp sichtbar auf true.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param isShutdown Gibt an, ob der Stopp während onUnload erfolgt.
@@ -498,18 +534,24 @@ async function stopZipAndDeaerationInternal(adapter: LuxtronikAdapter, isShutdow
 
 	clearZipTimer(adapter);
 
-	// 1. Externe Aktoren abschalten (falls Modus = 'actor' oder als Fallback konfiguriert)
+	let stopFullyConfirmed = true;
+	const failedTargets: string[] = [];
+
+	// 1. Externe Aktoren einzeln abschalten — ein defektes Relais darf weitere Abschaltversuche nicht verhindern!
 	if (mode === 'actor' || validActors.length > 0) {
-		try {
-			for (const actor of validActors) {
-				await adapter.setForeignStateAsync(actor.zip_external_relay_id, false, false);
+		for (const actor of validActors) {
+			const relayId = String(actor.zip_external_relay_id).trim();
+			try {
+				await adapter.setForeignStateAsync(relayId, false, false);
+			} catch (err: unknown) {
+				stopFullyConfirmed = false;
+				failedTargets.push(relayId);
+				const msg = err instanceof Error ? err.message : String(err);
+				writeLog(`[ZIP] Error switching off external relay '${relayId}': ${msg}`, 'error');
 			}
-			if (adapter.isDebugLogActive && validActors.length > 0) {
-				writeLog(`[ZIP] Emergency/Timeout stop sent for external relays.`, 'debug');
-			}
-		} catch (err: unknown) {
-			const msg = err instanceof Error ? err.message : String(err);
-			writeLog(`[ZIP] Error switching off external relays: ${msg}`, 'error');
+		}
+		if (adapter.isDebugLogActive && validActors.length > 0 && failedTargets.length === 0) {
+			writeLog(`[ZIP] Stop command sent for all ${validActors.length} external relay(s).`, 'debug');
 		}
 	}
 
@@ -521,8 +563,20 @@ async function stopZipAndDeaerationInternal(adapter: LuxtronikAdapter, isShutdow
 				if (adapter.isDebugLogActive) {
 					writeLog(`[ZIP] Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} switched OFF.`, 'debug');
 				}
+			} else {
+				const virtualBefore = await adapter.getStateAsync(getDpPath('Virtual_ZIP_Status'));
+				if (virtualBefore?.val === true) {
+					stopFullyConfirmed = false;
+					failedTargets.push(`Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} (unavailable)`);
+					writeLog(
+						`[ZIP] Cannot confirm Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} OFF: Modbus interface unavailable.`,
+						'error',
+					);
+				}
 			}
 		} catch (err: unknown) {
+			stopFullyConfirmed = false;
+			failedTargets.push(`Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP}`);
 			const msg = err instanceof Error ? err.message : String(err);
 			writeLog(`[ZIP] Error switching off Modbus Coil 7: ${msg}`, 'error');
 		}
@@ -534,7 +588,9 @@ async function stopZipAndDeaerationInternal(adapter: LuxtronikAdapter, isShutdow
 			adapter.getStateAsync(getDpPath('Activate_Zip')),
 			adapter.getStateAsync(getDpPath('Virtual_ZIP_Status')),
 			adapter.getStateAsync(getDpPath('runDeaerate')),
-			adapter.originalZipConfig ? Promise.resolve(adapter.originalZipConfig) : loadPersistedOriginalZipConfig(adapter),
+			adapter.originalZipConfig
+				? Promise.resolve(adapter.originalZipConfig)
+				: loadPersistedOriginalZipConfig(adapter),
 		]);
 
 		if (!adapter.originalZipConfig && persistedConfig) {
@@ -550,37 +606,70 @@ async function stopZipAndDeaerationInternal(adapter: LuxtronikAdapter, isShutdow
 				writeLog('Stopping active controller ZIP macro and deaeration program...', 'info');
 			}
 
-			await restoreOriginalZipConfigInternal(adapter, isShutdown);
-
-			await safeRawWrite(adapter, 'runDeaerate', CONSTANTS.CMD_DEAERATE, 0, isShutdown);
-			await safeRawWrite(adapter, 'hotWaterCircPumpDeaerate', CONSTANTS.CMD_ZIP, 0, isShutdown);
-
-			const dpDeaerate = getDpPath('runDeaerate');
-			const dpCircDeaerate = getDpPath('hotWaterCircPumpDeaerate');
-			if (dpDeaerate) {
-				await adapter.setOwnStateIfDifferent(dpDeaerate, false, true);
+			const restoredOk = await restoreOriginalZipConfigInternal(adapter, isShutdown);
+			if (!restoredOk) {
+				stopFullyConfirmed = false;
+				failedTargets.push('originalZipConfig');
 			}
-			if (dpCircDeaerate) {
-				await adapter.setOwnStateIfDifferent(dpCircDeaerate, false, true);
-			}
-		}
 
-		const dpZip = getDpPath('Activate_Zip');
-		if (dpZip) {
-			await adapter.setOwnStateIfDifferent(dpZip, false, true);
+			try {
+				await safeRawWrite(adapter, 'runDeaerate', CONSTANTS.CMD_DEAERATE, 0, isShutdown);
+				const dpDeaerate = getDpPath('runDeaerate');
+				if (dpDeaerate) {
+					await adapter.setOwnStateIfDifferent(dpDeaerate, false, true);
+				}
+			} catch (err: unknown) {
+				stopFullyConfirmed = false;
+				failedTargets.push('runDeaerate');
+				const msg = err instanceof Error ? err.message : String(err);
+				writeLog(`[ZIP] Error resetting runDeaerate: ${msg}`, 'error');
+			}
+
+			try {
+				await safeRawWrite(adapter, 'hotWaterCircPumpDeaerate', CONSTANTS.CMD_ZIP, 0, isShutdown);
+				const dpCircDeaerate = getDpPath('hotWaterCircPumpDeaerate');
+				if (dpCircDeaerate) {
+					await adapter.setOwnStateIfDifferent(dpCircDeaerate, false, true);
+				}
+			} catch (err: unknown) {
+				stopFullyConfirmed = false;
+				failedTargets.push('hotWaterCircPumpDeaerate');
+				const msg = err instanceof Error ? err.message : String(err);
+				writeLog(`[ZIP] Error resetting hotWaterCircPumpDeaerate: ${msg}`, 'error');
+			}
 		}
 	} catch (err: unknown) {
+		stopFullyConfirmed = false;
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`Error stopping ZIP/Deaeration: ${msg}`, 'error');
 	} finally {
-		// GARANTIERTER RESET: Virtueller Status und Restlaufzeit immer auf AUS / 0 setzen
-		const virtualDp = getDpPath('Virtual_ZIP_Status');
-		if (virtualDp) {
-			await adapter.setStateChangedAsync(virtualDp, { val: false, ack: true });
-		}
+		// Restlaufzeit-Timer ist abgelaufen/gestoppt -> immer auf 0 setzen
 		const remainingDp = getDpPath('Virtual_ZIP_Remaining_Time');
 		if (remainingDp) {
 			await adapter.setStateChangedAsync(remainingDp, { val: 0, ack: true });
+		}
+
+		const dpZip = getDpPath('Activate_Zip');
+		const virtualDp = getDpPath('Virtual_ZIP_Status');
+
+		if (stopFullyConfirmed) {
+			if (dpZip) {
+				await adapter.setOwnStateIfDifferent(dpZip, false, true);
+			}
+			if (virtualDp) {
+				await adapter.setStateChangedAsync(virtualDp, { val: false, ack: true });
+			}
+		} else {
+			writeLog(
+				`[ZIP] Stop NOT fully confirmed (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true to signal unconfirmed pump state!`,
+				'error',
+			);
+			if (virtualDp) {
+				await adapter.setStateChangedAsync(virtualDp, { val: true, ack: true });
+			}
+			if (dpZip) {
+				await adapter.setState(dpZip, { val: false, ack: false });
+			}
 		}
 	}
 }
@@ -595,7 +684,7 @@ async function stopZipAndDeaerationInternal(adapter: LuxtronikAdapter, isShutdow
  * @param adapter Die aktuelle Adapter-Instanz.
  */
 export async function restoreOriginalZipConfig(adapter: LuxtronikAdapter): Promise<void> {
-	return enqueueZipOp(adapter, () => restoreOriginalZipConfigInternal(adapter, false));
+	await enqueueZipOp(adapter, () => restoreOriginalZipConfigInternal(adapter, false));
 }
 
 /**
@@ -636,7 +725,8 @@ export async function recoverZipAfterCrash(adapter: LuxtronikAdapter): Promise<v
 
 /**
  * Activates the circulation pump (ZIP) via the selected control mode for a specified duration.
- * Serialized per adapter instance; refuses hardware timer modifications if persisting original config fails.
+ * Serialized per adapter instance; refuses hardware timer modifications if persisting original config fails
+ * and rolls back partial deaeration writes cleanly on error.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param id Die ID des Datenpunkts.
@@ -799,12 +889,48 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			rL > rSoll - hzHyst;
 
 		if (useDeaeration) {
+			const prevDeaerate = await readCurrentRawFlag(adapter, 'runDeaerate', CONSTANTS.CMD_DEAERATE);
+			const prevCircDeaerate = await readCurrentRawFlag(adapter, 'hotWaterCircPumpDeaerate', CONSTANTS.CMD_ZIP);
+
+			let wroteDeaerate = false;
+			let wroteCircDeaerate = false;
+
 			try {
-				await safeRawWrite(adapter, 'runDeaerate', CONSTANTS.CMD_DEAERATE, 1);
-				await safeRawWrite(adapter, 'hotWaterCircPumpDeaerate', CONSTANTS.CMD_ZIP, 1);
+				wroteDeaerate = await safeRawWrite(adapter, 'runDeaerate', CONSTANTS.CMD_DEAERATE, 1);
+				wroteCircDeaerate = await safeRawWrite(adapter, 'hotWaterCircPumpDeaerate', CONSTANTS.CMD_ZIP, 1);
 			} catch (err: unknown) {
 				const msg = err instanceof Error ? err.message : String(err);
-				writeLog(`[ZIP] Failed to start deaeration ZIP mode: ${msg}`, 'error');
+				writeLog(
+					`[ZIP] Failed to start deaeration ZIP mode (${msg}). Rolling back changed registers...`,
+					'error',
+				);
+
+				if (wroteCircDeaerate) {
+					try {
+						await queueWrite(adapter, CONSTANTS.CMD_ZIP, prevCircDeaerate);
+						const dpCirc = getDpPath('hotWaterCircPumpDeaerate');
+						if (dpCirc) {
+							await adapter.setOwnStateIfDifferent(dpCirc, prevCircDeaerate === 1, true);
+						}
+					} catch (rbErr: unknown) {
+						const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
+						writeLog(`[ZIP] Failed to roll back hotWaterCircPumpDeaerate: ${rbMsg}`, 'error');
+					}
+				}
+
+				if (wroteDeaerate) {
+					try {
+						await queueWrite(adapter, CONSTANTS.CMD_DEAERATE, prevDeaerate);
+						const dpDeaer = getDpPath('runDeaerate');
+						if (dpDeaer) {
+							await adapter.setOwnStateIfDifferent(dpDeaer, prevDeaerate === 1, true);
+						}
+					} catch (rbErr: unknown) {
+						const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
+						writeLog(`[ZIP] Failed to roll back runDeaerate: ${rbMsg}`, 'error');
+					}
+				}
+
 				await adapter.setState(localId, { val: false, ack: true });
 				return;
 			}
@@ -881,7 +1007,10 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				}
 			} catch (err: unknown) {
 				const msg = err instanceof Error ? err.message : String(err);
-				writeLog(`[ZIP] Hardware write failed during controller ZIP activation (${msg}). Rolling back.`, 'error');
+				writeLog(
+					`[ZIP] Hardware write failed during controller ZIP activation (${msg}). Rolling back.`,
+					'error',
+				);
 				await restoreOriginalZipConfigInternal(adapter, false);
 				await adapter.setState(localId, { val: false, ack: true });
 				return;

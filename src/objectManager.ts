@@ -507,7 +507,7 @@ export async function ensureAllObjectsExist(
 				}
 				const stateObj: ioBroker.SettableObject = { type: 'state', common: commonDef, native: {} };
 				await adapter.setObjectNotExistsAsync(stateId, stateObj);
-				existingObjects[fullId] = { ...stateObj, _id: fullId } as ioBroker.Object;
+				existingObjects[fullId] = { ...stateObj, _id: fullId };
 			} else {
 				let needsUpdate = false;
 				const existingCommon = existingObj.common as Record<string, any>;
@@ -588,7 +588,7 @@ export async function ensureCustomObjectsExist(
 				native: {},
 			};
 			await adapter.setObjectNotExistsAsync('Custom', rootObj);
-			existingObjects[customRootFullId] = { ...rootObj, _id: customRootFullId } as ioBroker.Object;
+			existingObjects[customRootFullId] = { ...rootObj, _id: customRootFullId };
 		}
 	}
 
@@ -607,10 +607,7 @@ export async function ensureCustomObjectsExist(
 
 		const sanitized = sanitizeName(custom.name);
 		if (!sanitized) {
-			writeLog(
-				`[Custom] Skipping custom datapoint '${custom.name}' because sanitized ID is empty.`,
-				'warn',
-			);
+			writeLog(`[Custom] Skipping custom datapoint '${custom.name}' because sanitized ID is empty.`, 'warn');
 			continue;
 		}
 
@@ -666,7 +663,7 @@ export async function ensureCustomObjectsExist(
 		const existingObj = existingObjects[fullId];
 		if (!existingObj) {
 			await adapter.setObjectNotExistsAsync(stateId, objDef);
-			existingObjects[fullId] = { ...objDef, _id: fullId } as ioBroker.Object;
+			existingObjects[fullId] = { ...objDef, _id: fullId };
 		} else {
 			const exCommon = (existingObj.common || {}) as Record<string, any>;
 			const exNative = (existingObj.native || {}) as Record<string, any>;

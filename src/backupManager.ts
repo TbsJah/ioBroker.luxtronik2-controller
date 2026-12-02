@@ -126,6 +126,7 @@ function parseBackupTimestamp(fileName: string): number | null {
 /**
  * Wendet optionale Aufbewahrungsregeln (`autoBackupMaxFiles` und/oder `autoBackupRetentionDays`)
  * auf die im Backup-Ordner abgelegten DTA-Dateien an.
+ * Sortiert strikt nach extrahiertem Zeitstempel (unabhängig vom Präfix dta_live vs. dta_history).
  *
  * @param adapter Die ioBroker Adapter-Instanz
  * @param keepFileName Dateiname des soeben erfolgreich gespeicherten Backups (wird nie gelöscht)
@@ -150,33 +151,32 @@ async function applyBackupRetention(adapter: LuxtronikAdapter, keepFileName: str
 		const entries = await adapter.readDirAsync(BACKUP_TARGET_ID, BACKUP_FOLDER);
 		const dtaFiles = entries
 			.filter(e => !e.isDir && DTA_FILENAME_REGEX.test(e.file))
-			.sort((a, b) => b.file.localeCompare(a.file)); // Neueste zuerst (ISO-ähnliches Präfix)
+			.map(e => ({
+				file: e.file,
+				ts: parseBackupTimestamp(e.file) ?? 0,
+			}))
+			// Neueste zuerst anhand des echten Zeitstempels (nicht alphabetisch nach dta_live/dta_history!)
+			.sort((a, b) => b.ts - a.ts || b.file.localeCompare(a.file));
 
 		const cutoffTs = retentionDays > 0 ? Date.now() - retentionDays * 86_400_000 : 0;
 		let deletedCount = 0;
 
 		for (let i = 0; i < dtaFiles.length; i++) {
-			const fileName = dtaFiles[i].file;
-			if (fileName === keepFileName) {
+			const entry = dtaFiles[i];
+			if (entry.file === keepFileName) {
 				continue;
 			}
 
 			const exceedsCount = maxFiles > 0 && i >= maxFiles;
-			let exceedsAge = false;
-			if (retentionDays > 0) {
-				const fileTs = parseBackupTimestamp(fileName);
-				if (fileTs !== null && fileTs < cutoffTs) {
-					exceedsAge = true;
-				}
-			}
+			const exceedsAge = retentionDays > 0 && entry.ts > 0 && entry.ts < cutoffTs;
 
 			if (exceedsCount || exceedsAge) {
 				try {
-					await adapter.delFileAsync(BACKUP_TARGET_ID, `${BACKUP_FOLDER}/${fileName}`);
+					await adapter.delFileAsync(BACKUP_TARGET_ID, `${BACKUP_FOLDER}/${entry.file}`);
 					deletedCount++;
 				} catch (delErr: unknown) {
 					const delMsg = delErr instanceof Error ? delErr.message : String(delErr);
-					writeLog(`[Backup] Could not delete expired DTA backup '${fileName}': ${delMsg}`, 'warn');
+					writeLog(`[Backup] Could not delete expired DTA backup '${entry.file}': ${delMsg}`, 'warn');
 				}
 			}
 		}

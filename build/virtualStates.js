@@ -33,28 +33,106 @@ var import_codes = require("./codes");
 var import_logger = require("./logger");
 var import_objectManager = require("./objectManager");
 var import_stateMapping = require("./stateMapping");
+const SUM_ZERO_RESET_CONFIRM_POLLS = 3;
+const sumZeroDropStreaks = /* @__PURE__ */ new WeakMap();
+const timerTableJsonCache = /* @__PURE__ */ new WeakMap();
+function getSumZeroStreakMap(adapter) {
+  let map = sumZeroDropStreaks.get(adapter);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    sumZeroDropStreaks.set(adapter, map);
+  }
+  return map;
+}
+function getTimerCacheMap(adapter) {
+  let map = timerTableJsonCache.get(adapter);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    timerTableJsonCache.set(adapter, map);
+  }
+  return map;
+}
+function readFiniteNonNegative(state) {
+  if (!state || state.val === null || state.val === void 0 || state.val === "") {
+    return null;
+  }
+  if (typeof state.val === "number") {
+    return Number.isFinite(state.val) && state.val >= 0 ? state.val : null;
+  }
+  if (typeof state.val === "string") {
+    const parsed = Number(state.val.trim().replace(",", "."));
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+function formatSecondsToHHMM(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    return "00:00";
+  }
+  const clamped = Math.min(86400, Math.floor(seconds));
+  const h = Math.floor(clamped / 3600).toString().padStart(2, "0");
+  const m = Math.floor(clamped % 3600 / 60).toString().padStart(2, "0");
+  return `${h}:${m}`;
+}
 async function calculateSum(adapter, sourceId1, sourceId2, targetId, logName, rawValues, rawIndex1, rawIndex2, factor = 0.1) {
+  var _a;
   try {
     const [state1, state2, currentState] = await Promise.all([
       adapter.getStateAsync(sourceId1),
       adapter.getStateAsync(sourceId2),
       adapter.getStateAsync(targetId)
     ]);
-    let val1 = state1 && typeof state1.val === "number" ? state1.val : 0;
-    let val2 = state2 && typeof state2.val === "number" ? state2.val : 0;
-    if ((val1 === 0 || val2 === 0) && rawValues && rawIndex1 !== void 0 && rawIndex2 !== void 0) {
+    let val1 = readFiniteNonNegative(state1);
+    let val2 = readFiniteNonNegative(state2);
+    const config = adapter.config;
+    const rawParamsCache = adapter.currentRawParams;
+    const includeZwe = config.include_zwe_in_heating_energy === true;
+    const zweKwh = includeZwe && rawParamsCache && typeof rawParamsCache[1059] === "number" && Number.isFinite(rawParamsCache[1059]) && rawParamsCache[1059] > 0 ? Math.round(rawParamsCache[1059] / 10 * 100) / 100 : 0;
+    if (rawValues && rawIndex1 !== void 0 && val1 === null) {
       const rawVal1 = rawValues[rawIndex1];
-      const rawVal2 = rawValues[rawIndex2];
-      if (rawVal1 !== void 0 && rawVal2 !== void 0) {
+      if (typeof rawVal1 === "number" && Number.isFinite(rawVal1) && rawVal1 >= 0) {
         val1 = rawVal1 * factor;
+        if (zweKwh > 0 && (rawIndex1 === 151 || rawIndex1 === 1136)) {
+          val1 += zweKwh;
+        }
+      }
+    }
+    if (rawValues && rawIndex2 !== void 0 && val2 === null) {
+      const rawVal2 = rawValues[rawIndex2];
+      if (typeof rawVal2 === "number" && Number.isFinite(rawVal2) && rawVal2 >= 0) {
         val2 = rawVal2 * factor;
       }
     }
-    const newSum = Math.round((val1 + val2) * 100) / 100;
-    const currentVal = currentState && typeof currentState.val === "number" ? currentState.val : 0;
-    if (newSum >= currentVal) {
-      await adapter.setStateChangedAsync(targetId, newSum, true);
+    if (val1 === null || val2 === null) {
+      return;
     }
+    const newSum = Math.round((val1 + val2) * 100) / 100;
+    const currentVal = readFiniteNonNegative(currentState);
+    const streaks = getSumZeroStreakMap(adapter);
+    if (currentVal !== null && newSum < currentVal) {
+      if (newSum === 0) {
+        const nextStreak = ((_a = streaks.get(targetId)) != null ? _a : 0) + 1;
+        if (nextStreak < SUM_ZERO_RESET_CONFIRM_POLLS) {
+          streaks.set(targetId, nextStreak);
+          (0, import_logger.writeLog)(
+            `Ignored transient zero drop for ${logName} (${currentVal} -> 0 kWh, ${nextStreak}/${SUM_ZERO_RESET_CONFIRM_POLLS}).`,
+            "debug"
+          );
+          return;
+        }
+        streaks.delete(targetId);
+        (0, import_logger.writeLog)(`Confirmed zero meter reset for ${logName} (${currentVal} -> 0 kWh). Updating total.`, "info");
+      } else {
+        streaks.delete(targetId);
+        (0, import_logger.writeLog)(
+          `Detected meter reset or adjustment for ${logName} (${currentVal} -> ${newSum} kWh). Updating total.`,
+          "info"
+        );
+      }
+    } else {
+      streaks.delete(targetId);
+    }
+    await adapter.setStateChangedAsync(targetId, newSum, true);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Error calculating ${logName}: ${msg}`, "error");
@@ -156,8 +234,8 @@ async function calculateTemperatureSpread(adapter) {
       adapter.getStateAsync(vorlaufPath),
       adapter.getStateAsync(ruecklaufPath)
     ]);
-    if (vorlaufState && ruecklaufState && vorlaufState.val !== null && ruecklaufState.val !== null) {
-      const spreizung = parseFloat((Number(vorlaufState.val) - Number(ruecklaufState.val)).toFixed(2));
+    if (vorlaufState && ruecklaufState && typeof vorlaufState.val === "number" && typeof ruecklaufState.val === "number" && Number.isFinite(vorlaufState.val) && Number.isFinite(ruecklaufState.val)) {
+      const spreizung = parseFloat((vorlaufState.val - ruecklaufState.val).toFixed(2));
       const targetSpreadPath = (0, import_stateMapping.getDpPath)("spreizung_vorlauf_ruecklauf");
       if (targetSpreadPath) {
         await adapter.setStateChangedAsync(targetSpreadPath, spreizung, true);
@@ -342,12 +420,22 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
     (0, import_logger.writeLog)(`Error updating status strings: ${msg}`, "error");
   }
 }
-async function updateTimerTables(adapter) {
+async function updateTimerTables(adapter, rawParams) {
   try {
-    const timeCache = /* @__PURE__ */ new Map();
+    const effectiveRawParams = rawParams && rawParams.length > 0 ? rawParams : adapter.currentRawParams;
+    const hasRawSnapshot = Boolean(effectiveRawParams && effectiveRawParams.length > 0);
+    const createdStates = adapter.createdStates;
+    const jsonCache = getTimerCacheMap(adapter);
+    const fallbackTimeCache = /* @__PURE__ */ new Map();
     const getTime = async (key) => {
-      if (timeCache.has(key)) {
-        return timeCache.get(key) || "00:00";
+      if (hasRawSnapshot && effectiveRawParams) {
+        const luxIdx = (0, import_stateMapping.getLuxIdByKey)(key);
+        if (luxIdx !== void 0 && luxIdx >= 0 && effectiveRawParams[luxIdx] !== void 0) {
+          return formatSecondsToHHMM(effectiveRawParams[luxIdx]);
+        }
+      }
+      if (fallbackTimeCache.has(key)) {
+        return fallbackTimeCache.get(key) || "00:00";
       }
       try {
         const dpPath = (0, import_stateMapping.getDpPath)(key);
@@ -359,7 +447,7 @@ async function updateTimerTables(adapter) {
           const match = state.val.match(/^(\d{1,2}):(\d{1,2})/);
           if (match) {
             const formatted = `${match[1].padStart(2, "0")}:${match[2].padStart(2, "0")}`;
-            timeCache.set(key, formatted);
+            fallbackTimeCache.set(key, formatted);
             return formatted;
           }
         }
@@ -370,6 +458,13 @@ async function updateTimerTables(adapter) {
     };
     const processTable = async (targetKey, prefix, endStr, slots) => {
       try {
+        const targetPath = (0, import_stateMapping.getDpPath)(targetKey);
+        if (!targetPath) {
+          return;
+        }
+        if (createdStates && createdStates.size > 0 && !createdStates.has(targetPath)) {
+          return;
+        }
         const table = [];
         for (let i = 1; i <= slots; i++) {
           const [onTime, offTime] = await Promise.all([
@@ -378,11 +473,12 @@ async function updateTimerTables(adapter) {
           ]);
           table.push({ on: onTime, off: offTime });
         }
-        const targetPath = (0, import_stateMapping.getDpPath)(targetKey);
-        if (targetPath) {
-          const jsonStr = JSON.stringify(table, null, 2);
-          await adapter.setStateChangedAsync(targetPath, jsonStr, true);
+        const jsonStr = JSON.stringify(table, null, 2);
+        if (jsonCache.get(targetPath) === jsonStr) {
+          return;
         }
+        await adapter.setStateChangedAsync(targetPath, jsonStr, true);
+        jsonCache.set(targetPath, jsonStr);
       } catch {
       }
     };

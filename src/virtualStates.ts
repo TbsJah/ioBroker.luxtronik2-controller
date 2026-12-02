@@ -630,9 +630,7 @@ export async function updateStatusStrings(
 export async function updateTimerTables(adapter: AdapterInstance, rawParams?: number[]): Promise<void> {
 	try {
 		const effectiveRawParams =
-			rawParams && rawParams.length > 0
-				? rawParams
-				: ((adapter as any).currentRawParams as number[] | undefined);
+			rawParams && rawParams.length > 0 ? rawParams : ((adapter as any).currentRawParams as number[] | undefined);
 		const hasRawSnapshot = Boolean(effectiveRawParams && effectiveRawParams.length > 0);
 		const createdStates = (adapter as any).createdStates as Set<string> | undefined;
 		const jsonCache = getTimerCacheMap(adapter);

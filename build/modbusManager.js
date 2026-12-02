@@ -33,9 +33,13 @@ __export(modbusManager_exports, {
 module.exports = __toCommonJS(modbusManager_exports);
 var import_modbus_serial = __toESM(require("modbus-serial"));
 var import_logger = require("./logger");
+const INT16_MIN = -32768;
+const INT16_MAX = 32767;
 class ModbusManager {
   /** Indicates whether the Modbus interface on the heat pump is reachable */
   isAvailable = false;
+  /** Erkannte Modbus-Generation ('legacy' = 0..23, 'shi' = 10000+ ab V3.90) */
+  protocolVersion = "legacy";
   adapter;
   host;
   port;
@@ -83,8 +87,37 @@ class ModbusManager {
       });
     }
   }
-  /** Erkannte Modbus-Generation ('legacy' = 0..23, 'shi' = 10000+ ab V3.90) */
-  protocolVersion = "legacy";
+  /**
+   * Validiert Registeradresse und Schreibwert vor einem Modbus-Schreibvorgang.
+   *
+   * @param register - Die Ziel-Registeradresse.
+   * @param value - Der zu schreibende Wert.
+   * @param isCoil - Ob ein Coil (Boolean) oder ein Holding-Register (Int16) geschrieben wird.
+   * @returns Validierte Daten für den Transfer.
+   */
+  validateWriteInput(register, value, isCoil) {
+    if (!Number.isInteger(register) || register < 0 || register > 65535) {
+      throw new Error(`[Modbus] Invalid register address: ${String(register)}`);
+    }
+    if (isCoil) {
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        throw new Error(`[Modbus] Refusing to write non-finite coil value (${String(value)}) to coil ${register}`);
+      }
+      const coilVal = value === 1 || Boolean(value);
+      return { rounded: coilVal ? 1 : 0, wireValue: coilVal ? 1 : 0, coilVal };
+    }
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new Error(`[Modbus] Refusing to write non-finite value (${String(value)}) to register ${register}`);
+    }
+    const rounded = Math.round(value);
+    if (rounded < INT16_MIN || rounded > INT16_MAX) {
+      throw new Error(
+        `[Modbus] Value ${rounded} for register ${register} exceeds Int16 bounds (${INT16_MIN}..${INT16_MAX})`
+      );
+    }
+    const wireValue = rounded < 0 ? 65536 + rounded : rounded;
+    return { rounded, wireValue, coilVal: rounded !== 0 };
+  }
   /**
    * Prüft beim Start automatisch, ob das neue V3.9x SHI (10000+) oder das klassische Modbus (0..23) aktiv ist.
    */
@@ -283,17 +316,20 @@ class ModbusManager {
    * Schreibt einen flüchtigen Wert per Modbus TCP.
    * Übersetzt im SHI-Modus (V3.9x) automatisch die klassischen Register-Nummern auf 10000+
    * und setzt das erforderliche SHI-Mode-Register (10000 / 10005).
+   * Wirft Fehler explizit weiter, damit Aufrufer fehlgeschlagene Schreibvorgänge nicht als bestätigt markieren.
    *
-   * @param register - Die klassische Modbus-Register- oder Coil-Adresse (z.B. 1, 5, 23 oder Coil 7).
+   * @param register - Die klassische Modbus-Register- oder Coil-Adresse (z.B. 2, 5, 23 oder Coil 7).
    * @param value - Der zu schreibende Rohwert (inkl. passendem Skalierungsfaktor, z.B. 235 für 23,5 °C).
    * @param isCoil - Gibt an, ob es sich um einen booleschen Coil (true) oder ein Holding-Register (false) handelt.
-   * @returns Ein Promise, das aufgelöst wird, sobald der Schreibvorgang abgeschlossen ist.
+   * @returns Ein Promise, das aufgelöst wird, sobald der Schreibvorgang erfolgreich abgeschlossen ist.
    */
   async writeRegister(register, value, isCoil = false) {
     if (!this.isAvailable) {
-      (0, import_logger.writeLog)(`[Modbus] Abbruch: Modbus nicht erreichbar. Kann Register ${register} nicht schreiben.`, "warn");
-      return;
+      const errMsg = `[Modbus] Abbruch: Modbus nicht erreichbar. Kann Register ${register} nicht schreiben.`;
+      (0, import_logger.writeLog)(errMsg, "warn");
+      throw new Error(errMsg);
     }
+    const { rounded, wireValue, coilVal } = this.validateWriteInput(register, value, isCoil);
     return this.enqueue(async () => {
       var _a;
       const client = new import_modbus_serial.default();
@@ -304,7 +340,7 @@ class ModbusManager {
         if (this.protocolVersion === "shi") {
           if (isCoil) {
             if (register === 7) {
-              const zipVal = value === 1 || Boolean(value) ? 1 : 0;
+              const zipVal = coilVal ? 1 : 0;
               await client.writeRegister(10070, zipVal);
               if (this.adapter.isDebugLogActive) {
                 (0, import_logger.writeLog)(
@@ -312,16 +348,12 @@ class ModbusManager {
                   "debug"
                 );
               }
-            } else {
-              (0, import_logger.writeLog)(
-                `[Modbus SHI] Coil ${register} wird im V3.9x SHI-Protokoll nicht schreibend unterst\xFCtzt.`,
-                "warn"
-              );
+              return;
             }
-            return;
+            const unsupportedCoilMsg = `[Modbus SHI] Coil ${register} wird im V3.9x SHI-Protokoll nicht schreibend unterst\xFCtzt.`;
+            (0, import_logger.writeLog)(unsupportedCoilMsg, "warn");
+            throw new Error(unsupportedCoilMsg);
           }
-          const rounded = Math.round(Number(value));
-          const wireValue = rounded < 0 ? 65536 + rounded : rounded;
           if (register === 2) {
             await client.writeRegister(10065, 0);
             await client.writeRegister(1e4, 1);
@@ -374,22 +406,18 @@ class ModbusManager {
           } else if (register >= 1e4) {
             await client.writeRegister(register, wireValue);
           } else {
-            (0, import_logger.writeLog)(
-              `[Modbus SHI] Klassisches Holding-Register ${register} hat kein direktes Gegenst\xFCck im V3.9x SHI-Protokoll.`,
-              "warn"
-            );
+            const unsupportedRegMsg = `[Modbus SHI] Klassisches Holding-Register ${register} hat kein direktes Gegenst\xFCck im V3.9x SHI-Protokoll.`;
+            (0, import_logger.writeLog)(unsupportedRegMsg, "warn");
+            throw new Error(unsupportedRegMsg);
           }
           return;
         }
         if (isCoil) {
-          const coilVal = value === 1 || Boolean(value);
           await client.writeCoil(register, coilVal);
           if (this.adapter.isDebugLogActive) {
             (0, import_logger.writeLog)(`[Modbus] Coil ${register} erfolgreich auf ${coilVal} gesetzt.`, "debug");
           }
         } else {
-          const rounded = Math.round(Number(value));
-          const wireValue = rounded < 0 ? 65536 + rounded : rounded;
           await client.writeRegister(register, wireValue);
           if (this.adapter.isDebugLogActive) {
             (0, import_logger.writeLog)(`[Modbus] Holding-Register ${register} erfolgreich auf ${rounded} gesetzt.`, "debug");
@@ -398,6 +426,7 @@ class ModbusManager {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         (0, import_logger.writeLog)(`[Modbus] Schreibfehler auf Register ${register}: ${msg}`, "error");
+        throw err instanceof Error ? err : new Error(msg);
       } finally {
         await this.safeClose(client);
       }

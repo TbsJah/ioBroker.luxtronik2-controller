@@ -94,11 +94,7 @@ function validateWriteArgs(cmd: string | number, val: unknown): { paramId: numbe
 		throw new Error(`Refusing to write unsupported value type (${typeof val}) to parameter ${paramId}`);
 	}
 
-	if (
-		!Number.isInteger(numericValue) ||
-		numericValue < CONSTANTS.INT32_MIN ||
-		numericValue > CONSTANTS.INT32_MAX
-	) {
+	if (!Number.isInteger(numericValue) || numericValue < CONSTANTS.INT32_MIN || numericValue > CONSTANTS.INT32_MAX) {
 		throw new Error(`Value ${numericValue} for parameter ${paramId} exceeds Int32 bounds`);
 	}
 

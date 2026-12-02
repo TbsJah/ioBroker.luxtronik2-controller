@@ -27,42 +27,108 @@ __export(pvManager_exports, {
   pvWaitingForCycleEnd: () => pvWaitingForCycleEnd
 });
 module.exports = __toCommonJS(pvManager_exports);
+var import_convert = require("./convert");
 var import_logger = require("./logger");
 var import_stateMapping = require("./stateMapping");
+const MIN_REAL_SURPLUS_FOR_START_W = 100;
+const DEFAULT_SENSOR_MAX_AGE_MS = 5 * 60 * 1e3;
+const MAX_WATCHDOG_INTERVAL_MS = 60 * 1e3;
+const MIN_WW_TARGET_C = 30;
+const MAX_WW_TARGET_C = 70;
+function createEmptySample() {
+  return { value: 0, valid: false, ts: 0, receivedAt: 0 };
+}
 let pvStartTimer;
 let pvStopTimer;
+let pvWatchdogInterval;
 let pvIsBoostActive = false;
 let pvWaitingForCycleEnd = false;
 let activeBoostWwApplied = false;
 let activeBoostHzApplied = false;
-let currentGridNetW = 0;
-let currentGridImportW = 0;
-let currentBatteryNetW = 0;
-let currentBatteryDischargeW = 0;
-let currentWpPowerW = 0;
+let isEvaluatingPv = false;
+let isDeactivatingPv = false;
+let pendingEvaluation = false;
+let pendingForceReapply = false;
+let gridNetSample = createEmptySample();
+let gridImportSample = createEmptySample();
+let batteryNetSample = createEmptySample();
+let batteryDischargeSample = createEmptySample();
+let wpPowerSample = createEmptySample();
 let originalWw = null;
 let originalHz = null;
 let systemLatitude = null;
 let systemLongitude = null;
 let sunsetBlockLoggedDate = "";
+let lastStaleWarnTs = 0;
 function parseConfigFloat(val, fallback = 0) {
-  if (typeof val === "number" && !isNaN(val)) {
+  if (typeof val === "number" && Number.isFinite(val)) {
     return val;
   }
   if (typeof val === "string" && val.trim() !== "") {
-    const parsed = parseFloat(val.replace(",", "."));
-    return isNaN(parsed) ? fallback : parsed;
+    const parsed = parseFloat(val.trim().replace(",", "."));
+    return Number.isFinite(parsed) ? parsed : fallback;
   }
   return fallback;
 }
-function calculateSunsetTimestamp(date, lat, lon) {
+function readFiniteStateNumber(state) {
+  if (!state || state.val === null || state.val === void 0 || state.val === "") {
+    return null;
+  }
+  const parsed = parseConfigFloat(state.val, NaN);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+function getSensorMaxAgeMs(config) {
+  const configuredSec = parseConfigFloat(config.pv_sensor_max_age_sec, NaN);
+  if (Number.isFinite(configuredSec) && configuredSec >= 5) {
+    return configuredSec * 1e3;
+  }
+  return DEFAULT_SENSOR_MAX_AGE_MS;
+}
+function isSampleFresh(sample, now, maxAgeMs) {
+  if (!sample.valid || sample.receivedAt <= 0) {
+    return false;
+  }
+  const effectiveTs = sample.ts > 0 ? Math.min(sample.ts, sample.receivedAt) : sample.receivedAt;
+  return now - effectiveTs <= maxAgeMs;
+}
+function syncFreshnessWatchdog(adapter) {
+  const needsWatchdog = pvIsBoostActive || pvWaitingForCycleEnd || Boolean(pvStartTimer) || Boolean(pvStopTimer);
+  if (needsWatchdog) {
+    if (!pvWatchdogInterval) {
+      const maxAgeMs = getSensorMaxAgeMs(adapter.config);
+      const intervalMs = Math.min(MAX_WATCHDOG_INTERVAL_MS, Math.max(1e3, Math.floor(maxAgeMs / 2)));
+      pvWatchdogInterval = adapter.setInterval(() => {
+        if (!adapter.config.pv_active) {
+          stopFreshnessWatchdog(adapter);
+          return;
+        }
+        processSurplusThresholds(adapter);
+      }, intervalMs);
+    }
+  } else {
+    stopFreshnessWatchdog(adapter);
+  }
+}
+function stopFreshnessWatchdog(adapter) {
+  if (pvWatchdogInterval) {
+    adapter.clearInterval(pvWatchdogInterval);
+    pvWatchdogInterval = void 0;
+  }
+}
+function getLocalDateKey(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+function calculateSunEventTimestamp(date, lat, lon, isSunrise) {
   const rad = Math.PI / 180;
   const deg = 180 / Math.PI;
   const startOfYear = Date.UTC(date.getFullYear(), 0, 1);
   const currentDay = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
   const dayOfYear = Math.floor((currentDay - startOfYear) / 864e5) + 1;
   const lngHour = lon / 15;
-  const t = dayOfYear + (18 - lngHour) / 24;
+  const t = dayOfYear + ((isSunrise ? 6 : 18) - lngHour) / 24;
   const meanAnomaly = 0.9856 * t - 3.289;
   let trueLong = meanAnomaly + 1.916 * Math.sin(meanAnomaly * rad) + 0.02 * Math.sin(2 * meanAnomaly * rad) + 282.634;
   trueLong = (trueLong % 360 + 360) % 360;
@@ -77,32 +143,53 @@ function calculateSunsetTimestamp(date, lat, lon) {
   if (cosH > 1 || cosH < -1) {
     return null;
   }
-  const hourAngle = Math.acos(cosH) * deg / 15;
+  const hourAngle = isSunrise ? (360 - Math.acos(cosH) * deg) / 15 : Math.acos(cosH) * deg / 15;
   const localMeanTime = hourAngle + rightAscension - 0.06571 * t - 6.622;
   const utcHours = ((localMeanTime - lngHour) % 24 + 24) % 24;
   const solarNoonUtcHours = 12 - lngHour;
+  if (isSunrise) {
+    const hoursBeforeNoon = ((solarNoonUtcHours - utcHours) % 24 + 24) % 24;
+    return currentDay + (solarNoonUtcHours - hoursBeforeNoon) * 36e5;
+  }
   const hoursAfterNoon = ((utcHours - solarNoonUtcHours) % 24 + 24) % 24;
   return currentDay + (solarNoonUtcHours + hoursAfterNoon) * 36e5;
 }
-function isBlockedBySunsetCutoff(adapter) {
+function getSunBlockStatus(adapter) {
   const config = adapter.config;
   if (!config.pv_sunset_cutoff_active || systemLatitude === null || systemLongitude === null) {
-    return false;
+    return "none";
   }
-  const bufferMinutes = parseConfigFloat(config.pv_sunset_buffer, 60);
-  if (bufferMinutes <= 0) {
-    return false;
-  }
+  const bufferMinutes = Math.max(0, parseConfigFloat(config.pv_sunset_buffer, 60));
   const now = /* @__PURE__ */ new Date();
-  const sunsetTs = calculateSunsetTimestamp(now, systemLatitude, systemLongitude);
-  if (sunsetTs === null) {
-    return false;
+  const nowTs = now.getTime();
+  const sunriseTs = calculateSunEventTimestamp(now, systemLatitude, systemLongitude, true);
+  const sunsetTs = calculateSunEventTimestamp(now, systemLatitude, systemLongitude, false);
+  if (sunriseTs === null || sunsetTs === null) {
+    return "none";
+  }
+  const todayKey = getLocalDateKey(now);
+  if (nowTs < sunriseTs || nowTs >= sunsetTs) {
+    if (sunsetBlockLoggedDate !== `${todayKey}:night`) {
+      sunsetBlockLoggedDate = `${todayKey}:night`;
+      const sunriseStr = new Date(sunriseTs).toLocaleTimeString("de-DE", {
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+      const sunsetStr = new Date(sunsetTs).toLocaleTimeString("de-DE", {
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+      (0, import_logger.writeLog)(
+        `[PV] Night lock active (outside daylight ${sunriseStr}\u2013${sunsetStr}): Blocking PV boost.`,
+        "info"
+      );
+    }
+    return "night";
   }
   const cutoffTs = sunsetTs - bufferMinutes * 6e4;
-  if (now.getTime() >= cutoffTs) {
-    const todayKey = now.toISOString().substring(0, 10);
-    if (sunsetBlockLoggedDate !== todayKey) {
-      sunsetBlockLoggedDate = todayKey;
+  if (bufferMinutes > 0 && nowTs >= cutoffTs) {
+    if (sunsetBlockLoggedDate !== `${todayKey}:cutoff`) {
+      sunsetBlockLoggedDate = `${todayKey}:cutoff`;
       const sunsetStr = new Date(sunsetTs).toLocaleTimeString("de-DE", {
         hour: "2-digit",
         minute: "2-digit"
@@ -112,11 +199,300 @@ function isBlockedBySunsetCutoff(adapter) {
         "info"
       );
     }
+    return "cutoff";
+  }
+  return "none";
+}
+function computeSurplus(config, now = Date.now()) {
+  var _a, _b, _c, _d;
+  const maxAgeMs = getSensorMaxAgeMs(config);
+  const hasGridImportDp = Boolean((_a = config.pv_grid_import_dp) == null ? void 0 : _a.trim());
+  const hasBatteryDp = Boolean(config.pv_battery_active && ((_b = config.pv_battery_dp) == null ? void 0 : _b.trim()));
+  const hasBatteryDischargeDp = Boolean(config.pv_battery_active && ((_c = config.pv_battery_discharge_dp) == null ? void 0 : _c.trim()));
+  const hasWpPowerDp = Boolean(config.pv_wp_power_active && ((_d = config.pv_wp_power_dp) == null ? void 0 : _d.trim()));
+  let mandatoryFresh = true;
+  let staleReason = "";
+  if (!isSampleFresh(gridNetSample, now, maxAgeMs)) {
+    mandatoryFresh = false;
+    staleReason = gridNetSample.valid ? `grid feed-in value is stale (> ${Math.round(maxAgeMs / 1e3)}s old)` : "grid feed-in value is unavailable/invalid";
+  } else if (hasGridImportDp && !gridImportSample.valid) {
+    mandatoryFresh = false;
+    staleReason = "grid import value is unavailable/invalid";
+  } else if (hasBatteryDp && !batteryNetSample.valid) {
+    mandatoryFresh = false;
+    staleReason = "battery power value is unavailable/invalid";
+  } else if (hasBatteryDischargeDp && !batteryDischargeSample.valid) {
+    mandatoryFresh = false;
+    staleReason = "battery discharge value is unavailable/invalid";
+  } else if (hasWpPowerDp && !wpPowerSample.valid) {
+    mandatoryFresh = false;
+    staleReason = "WP power value is unavailable/invalid";
+  }
+  const gridNetW = isSampleFresh(gridNetSample, now, maxAgeMs) ? gridNetSample.value : 0;
+  const gridImportW = hasGridImportDp && gridImportSample.valid ? gridImportSample.value : 0;
+  let batteryNetW = 0;
+  if (hasBatteryDp && batteryNetSample.valid) {
+    if (batteryNetSample.value > 0 && !isSampleFresh(batteryNetSample, now, maxAgeMs)) {
+      batteryNetW = 0;
+      if (!staleReason) {
+        staleReason = "battery charge surplus value is stale";
+      }
+    } else {
+      batteryNetW = batteryNetSample.value;
+    }
+  }
+  const batteryDischargeW = hasBatteryDischargeDp && batteryDischargeSample.valid ? batteryDischargeSample.value : 0;
+  let effectiveWpW = 0;
+  if (hasWpPowerDp && wpPowerSample.valid) {
+    if (wpPowerSample.value > 0 && !isSampleFresh(wpPowerSample, now, maxAgeMs)) {
+      effectiveWpW = 0;
+      if (!staleReason) {
+        staleReason = "WP power compensation value is stale";
+      }
+    } else {
+      effectiveWpW = wpPowerSample.value;
+    }
+  }
+  const netGridW = gridNetW - gridImportW;
+  const netBatteryW = batteryNetW - batteryDischargeW;
+  const realSurplusW = Math.round(netGridW + netBatteryW);
+  const totalSurplusW = Math.round(realSurplusW + effectiveWpW);
+  return { realSurplusW, totalSurplusW, effectiveWpW, mandatoryFresh, staleReason };
+}
+function hasSufficientRealSurplusForStart(config, realSurplusW, effectiveWpW) {
+  if (!config.pv_wp_power_active || effectiveWpW <= 0) {
     return true;
   }
-  return false;
+  return realSurplusW >= MIN_REAL_SURPLUS_FOR_START_W;
+}
+function updateSensorCache(adapter, id, state) {
+  var _a, _b, _c, _d, _e;
+  const config = adapter.config;
+  if (!config.pv_active) {
+    return false;
+  }
+  const isGridDp = id === ((_a = config.pv_feed_in_dp) == null ? void 0 : _a.trim());
+  const isGridImportDp = Boolean((_b = config.pv_grid_import_dp) == null ? void 0 : _b.trim()) && id === config.pv_grid_import_dp.trim();
+  const isBatteryDp = config.pv_battery_active && id === ((_c = config.pv_battery_dp) == null ? void 0 : _c.trim());
+  const isBatteryDischargeDp = config.pv_battery_active && Boolean((_d = config.pv_battery_discharge_dp) == null ? void 0 : _d.trim()) && id === config.pv_battery_discharge_dp.trim();
+  const isWpPowerDp = config.pv_wp_power_active && id === ((_e = config.pv_wp_power_dp) == null ? void 0 : _e.trim());
+  if (!isGridDp && !isGridImportDp && !isBatteryDp && !isBatteryDischargeDp && !isWpPowerDp) {
+    return false;
+  }
+  const now = Date.now();
+  const stateTs = state && typeof state.ts === "number" && Number.isFinite(state.ts) && state.ts > 0 ? state.ts : now;
+  const baseValue = state ? parseConfigFloat(state.val, NaN) : NaN;
+  const isValidNum = Number.isFinite(baseValue);
+  const writeInvalid = (target) => {
+    target.value = 0;
+    target.valid = false;
+    target.ts = stateTs;
+    target.receivedAt = now;
+  };
+  const writeValid = (target, val) => {
+    target.value = val;
+    target.valid = true;
+    target.ts = stateTs;
+    target.receivedAt = now;
+  };
+  if (isGridDp) {
+    if (!isValidNum) {
+      writeInvalid(gridNetSample);
+    } else {
+      const watts = config.pv_feed_in_unit === "kW" ? baseValue * 1e3 : baseValue;
+      writeValid(gridNetSample, config.pv_feed_in_sign === "negative" ? -watts : watts);
+    }
+  }
+  if (isGridImportDp) {
+    if (!isValidNum) {
+      writeInvalid(gridImportSample);
+    } else {
+      const watts = config.pv_feed_in_unit === "kW" ? baseValue * 1e3 : baseValue;
+      writeValid(gridImportSample, Math.abs(watts));
+    }
+  }
+  if (isBatteryDp) {
+    if (!isValidNum) {
+      writeInvalid(batteryNetSample);
+    } else {
+      const watts = config.pv_battery_unit === "kW" ? baseValue * 1e3 : baseValue;
+      writeValid(batteryNetSample, config.pv_battery_sign === "negative" ? -watts : watts);
+    }
+  }
+  if (isBatteryDischargeDp) {
+    if (!isValidNum) {
+      writeInvalid(batteryDischargeSample);
+    } else {
+      const watts = config.pv_battery_unit === "kW" ? baseValue * 1e3 : baseValue;
+      writeValid(batteryDischargeSample, Math.abs(watts));
+    }
+  }
+  if (isWpPowerDp) {
+    if (!isValidNum) {
+      writeInvalid(wpPowerSample);
+    } else {
+      const watts = config.pv_wp_power_unit === "kW" ? baseValue * 1e3 : baseValue;
+      writeValid(wpPowerSample, watts > 0 ? watts : 0);
+    }
+  }
+  return true;
+}
+function processSurplusThresholds(adapter) {
+  const config = adapter.config;
+  const now = Date.now();
+  const sunBlock = getSunBlockStatus(adapter);
+  if (sunBlock === "night") {
+    if (pvStartTimer) {
+      adapter.clearTimeout(pvStartTimer);
+      pvStartTimer = void 0;
+      (0, import_logger.writeLog)("[PV] Cancelled pending PV start timer due to night lock.", "debug");
+    }
+    if (pvIsBoostActive && !isDeactivatingPv) {
+      if (pvStopTimer) {
+        adapter.clearTimeout(pvStopTimer);
+        pvStopTimer = void 0;
+      }
+      (0, import_logger.writeLog)("[PV] Night emergency stop: Deactivating lingering PV boost outside daylight hours.", "warn");
+      void deactivateBoost(adapter).catch(() => void 0);
+    }
+    syncFreshnessWatchdog(adapter);
+    return;
+  }
+  const { realSurplusW, totalSurplusW, effectiveWpW, mandatoryFresh, staleReason } = computeSurplus(config, now);
+  const thresholdStart = parseConfigFloat(config.pv_threshold_start, 2e3);
+  const thresholdStop = parseConfigFloat(config.pv_threshold_stop, 0);
+  const delayStartMs = Math.max(0, parseConfigFloat(config.pv_delay_start, 5)) * 6e4;
+  const delayStopMs = Math.max(0, parseConfigFloat(config.pv_delay_stop, 10)) * 6e4;
+  if (!mandatoryFresh) {
+    if (pvStartTimer) {
+      adapter.clearTimeout(pvStartTimer);
+      pvStartTimer = void 0;
+      (0, import_logger.writeLog)(`[PV] Start timer cancelled: ${staleReason}.`, "warn");
+    } else if (now - lastStaleWarnTs > 6e4) {
+      lastStaleWarnTs = now;
+      (0, import_logger.writeLog)(`[PV] Blocking PV boost evaluation: ${staleReason}.`, "debug");
+    }
+    if (pvIsBoostActive && !pvStopTimer && !pvWaitingForCycleEnd && !isDeactivatingPv) {
+      (0, import_logger.writeLog)(
+        `[PV] Mandatory PV telemetry unavailable/stale (${staleReason}). Starting ${config.pv_delay_stop} min deactivation timer.`,
+        "warn"
+      );
+      pvStopTimer = adapter.setTimeout(() => {
+        void initiateDeactivation(adapter);
+      }, delayStopMs);
+    }
+    syncFreshnessWatchdog(adapter);
+    return;
+  }
+  if (totalSurplusW >= thresholdStart) {
+    if (pvStopTimer) {
+      adapter.clearTimeout(pvStopTimer);
+      pvStopTimer = void 0;
+      (0, import_logger.writeLog)(
+        `[PV] Surplus restored (${totalSurplusW} W >= ${thresholdStart} W). Stop timer cancelled.`,
+        "info"
+      );
+    }
+    pvWaitingForCycleEnd = false;
+    if (!pvIsBoostActive) {
+      if (sunBlock === "cutoff") {
+        if (pvStartTimer) {
+          adapter.clearTimeout(pvStartTimer);
+          pvStartTimer = void 0;
+        }
+        syncFreshnessWatchdog(adapter);
+        return;
+      }
+      if (!hasSufficientRealSurplusForStart(config, realSurplusW, effectiveWpW)) {
+        if (pvStartTimer) {
+          adapter.clearTimeout(pvStartTimer);
+          pvStartTimer = void 0;
+          (0, import_logger.writeLog)(
+            `[PV] Start timer cancelled: Real net surplus (${realSurplusW} W) < ${MIN_REAL_SURPLUS_FOR_START_W} W while WP power compensation (${Math.round(effectiveWpW)} W) is active.`,
+            "debug"
+          );
+        }
+        syncFreshnessWatchdog(adapter);
+        return;
+      }
+      if (!pvStartTimer) {
+        (0, import_logger.writeLog)(
+          `[PV] Surplus of ${totalSurplusW} W (net: ${realSurplusW} W, WP: ${Math.round(effectiveWpW)} W) exceeds start threshold (${thresholdStart} W). Starting ${config.pv_delay_start} min activation timer.`,
+          "info"
+        );
+        pvStartTimer = adapter.setTimeout(() => {
+          void activateBoost(adapter);
+        }, delayStartMs);
+      }
+    } else {
+      void evaluatePvBoost(adapter).catch(() => void 0);
+    }
+  } else if (totalSurplusW <= thresholdStop) {
+    if (pvStartTimer) {
+      adapter.clearTimeout(pvStartTimer);
+      pvStartTimer = void 0;
+      (0, import_logger.writeLog)(
+        `[PV] Surplus dropped to ${totalSurplusW} W (<= ${thresholdStop} W). Start timer cancelled.`,
+        "debug"
+      );
+    }
+    if (pvIsBoostActive && !pvStopTimer && !pvWaitingForCycleEnd && !isDeactivatingPv) {
+      (0, import_logger.writeLog)(
+        `[PV] Surplus dropped to ${totalSurplusW} W (<= stop threshold ${thresholdStop} W). Starting ${config.pv_delay_stop} min deactivation timer.`,
+        "info"
+      );
+      pvStopTimer = adapter.setTimeout(() => {
+        void initiateDeactivation(adapter);
+      }, delayStopMs);
+    }
+  } else {
+    if (pvStartTimer) {
+      adapter.clearTimeout(pvStartTimer);
+      pvStartTimer = void 0;
+      (0, import_logger.writeLog)(`[PV] Surplus ${totalSurplusW} W is below start threshold. Start timer cancelled.`, "debug");
+    }
+    if (pvIsBoostActive) {
+      void evaluatePvBoost(adapter).catch(() => void 0);
+    }
+  }
+  syncFreshnessWatchdog(adapter);
+}
+async function getCompressorRuntimeInfo(adapter) {
+  const [vd1State, wpOnTimerState] = await Promise.all([
+    adapter.getStateAsync((0, import_stateMapping.getDpPath)("VD1out")),
+    adapter.getStateAsync((0, import_stateMapping.getDpPath)("Time_WPein_akt"))
+  ]);
+  const hasVd1 = vd1State !== null && vd1State !== void 0 && vd1State.val !== null && vd1State.val !== void 0;
+  const vd1Active = hasVd1 ? vd1State.val === true || vd1State.val === 1 || String(vd1State.val).trim().toLowerCase() === "true" || String(vd1State.val).trim() === "1" || String(vd1State.val).trim().toLowerCase() === "ein" : false;
+  if (hasVd1 && !vd1Active) {
+    return { isCompressorRunning: false, runtimeMinutes: 0 };
+  }
+  if (wpOnTimerState && wpOnTimerState.val !== null && wpOnTimerState.val !== void 0) {
+    let seconds = NaN;
+    if (typeof wpOnTimerState.val === "number" && Number.isFinite(wpOnTimerState.val)) {
+      seconds = wpOnTimerState.val;
+    } else if (typeof wpOnTimerState.val === "string") {
+      seconds = (0, import_convert.timeStringToSeconds)(wpOnTimerState.val, true);
+    }
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return { isCompressorRunning: true, runtimeMinutes: seconds / 60 };
+    }
+  }
+  if (vd1Active && typeof (vd1State == null ? void 0 : vd1State.lc) === "number" && vd1State.lc > 0) {
+    return { isCompressorRunning: true, runtimeMinutes: Math.max(0, (Date.now() - vd1State.lc) / 6e4) };
+  }
+  return { isCompressorRunning: vd1Active, runtimeMinutes: null };
 }
 async function initPvManagement(adapter) {
+  if (pvStartTimer) {
+    adapter.clearTimeout(pvStartTimer);
+    pvStartTimer = void 0;
+  }
+  if (pvStopTimer) {
+    adapter.clearTimeout(pvStopTimer);
+    pvStopTimer = void 0;
+  }
+  stopFreshnessWatchdog(adapter);
   const config = adapter.config;
   if (!config.pv_active || !config.pv_feed_in_dp || config.pv_feed_in_dp.trim() === "") {
     (0, import_logger.writeLog)("[PV] PV surplus management is disabled or no valid datapoint provided.", "debug");
@@ -125,20 +501,24 @@ async function initPvManagement(adapter) {
   systemLatitude = null;
   systemLongitude = null;
   sunsetBlockLoggedDate = "";
+  lastStaleWarnTs = 0;
   if (config.pv_sunset_cutoff_active) {
     try {
       const sysConfig = await adapter.getForeignObjectAsync("system.config");
       const sysCommon = sysConfig == null ? void 0 : sysConfig.common;
       const lat = parseConfigFloat(sysCommon == null ? void 0 : sysCommon.latitude, NaN);
       const lon = parseConfigFloat(sysCommon == null ? void 0 : sysCommon.longitude, NaN);
-      if (!isNaN(lat) && !isNaN(lon) && (lat !== 0 || lon !== 0)) {
+      if (Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0)) {
         systemLatitude = lat;
         systemLongitude = lon;
-        const sunsetTs = calculateSunsetTimestamp(/* @__PURE__ */ new Date(), lat, lon);
+        const now = /* @__PURE__ */ new Date();
+        const sunriseTs = calculateSunEventTimestamp(now, lat, lon, true);
+        const sunsetTs = calculateSunEventTimestamp(now, lat, lon, false);
+        const sunriseStr = sunriseTs ? new Date(sunriseTs).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "n/a";
         const sunsetStr = sunsetTs ? new Date(sunsetTs).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "n/a";
         const bufferMin = parseConfigFloat(config.pv_sunset_buffer, 60);
         (0, import_logger.writeLog)(
-          `[PV] Sunset cutoff enabled (${bufferMin} min before sunset). System coordinates loaded (${lat}, ${lon}, today's sunset: ${sunsetStr}).`,
+          `[PV] Sunset cutoff & night lock enabled (${bufferMin} min before sunset). System coordinates loaded (${lat}, ${lon}, today's daylight: ${sunriseStr}\u2013${sunsetStr}).`,
           "info"
         );
       } else {
@@ -153,19 +533,25 @@ async function initPvManagement(adapter) {
     }
   }
   try {
-    currentGridNetW = 0;
-    currentGridImportW = 0;
-    currentBatteryNetW = 0;
-    currentBatteryDischargeW = 0;
-    currentWpPowerW = 0;
-    pvIsBoostActive = false;
+    gridNetSample = createEmptySample();
+    gridImportSample = createEmptySample();
+    batteryNetSample = createEmptySample();
+    batteryDischargeSample = createEmptySample();
+    wpPowerSample = createEmptySample();
     pvIsBoostActive = false;
     pvWaitingForCycleEnd = false;
     activeBoostWwApplied = false;
     activeBoostHzApplied = false;
+    isEvaluatingPv = false;
+    isDeactivatingPv = false;
+    pendingEvaluation = false;
+    pendingForceReapply = false;
+    originalWw = null;
+    originalHz = null;
     const dpActive = (0, import_stateMapping.getDpPath)("pv_boost_active");
     const dpSince = (0, import_stateMapping.getDpPath)("pv_boost_active_since");
     const prevActiveState = dpActive ? await adapter.getStateAsync(dpActive) : null;
+    let recoveryComplete = true;
     if ((prevActiveState == null ? void 0 : prevActiveState.val) === true) {
       const defaultWw = parseConfigFloat(config.sync_warmwater_target_temperature, 54);
       const defaultHz = parseConfigFloat(config.sync_heating_temperature, 0);
@@ -173,72 +559,72 @@ async function initPvManagement(adapter) {
         `[PV] Previous PV boost was active before restart. Restoring baseline (WW: ${defaultWw}\xB0C, Heating Offset: ${defaultHz}K).`,
         "info"
       );
-      await adapter.syncConfigValue("temperature_hot_water_target", defaultWw);
-      await adapter.syncConfigValue("heating_temperature", defaultHz);
+      try {
+        await adapter.syncConfigValue("temperature_hot_water_target", defaultWw);
+      } catch (recErr) {
+        recoveryComplete = false;
+        const msg = recErr instanceof Error ? recErr.message : String(recErr);
+        (0, import_logger.writeLog)(`[PV] Failed to restore hot water baseline after restart: ${msg}`, "error");
+      }
+      try {
+        await adapter.syncConfigValue("heating_temperature", defaultHz);
+      } catch (recErr) {
+        recoveryComplete = false;
+        const msg = recErr instanceof Error ? recErr.message : String(recErr);
+        (0, import_logger.writeLog)(`[PV] Failed to restore heating offset baseline after restart: ${msg}`, "error");
+      }
     }
-    if (dpActive) {
-      await adapter.setState(dpActive, { val: false, ack: true });
+    if (recoveryComplete) {
+      if (dpActive) {
+        await adapter.setState(dpActive, { val: false, ack: true });
+      }
+      if (dpSince) {
+        await adapter.setState(dpSince, { val: "", ack: true });
+      }
     }
-    if (dpSince) {
-      await adapter.setState(dpSince, { val: "", ack: true });
-    }
+    const sensorIdsToSeed = [];
     const gridDp = config.pv_feed_in_dp.trim();
     await adapter.subscribeForeignStatesAsync(gridDp);
+    sensorIdsToSeed.push(gridDp);
     (0, import_logger.writeLog)(`[PV] Initialized PV management. Subscribed to grid feed-in: ${gridDp}`, "info");
     if (config.pv_grid_import_dp && config.pv_grid_import_dp.trim() !== "") {
       const gridImpDp = config.pv_grid_import_dp.trim();
       await adapter.subscribeForeignStatesAsync(gridImpDp);
+      sensorIdsToSeed.push(gridImpDp);
       (0, import_logger.writeLog)(`[PV] Subscribed to separate grid import datapoint: ${gridImpDp}`, "info");
-      try {
-        const initialImpState = await adapter.getForeignStateAsync(gridImpDp);
-        if (initialImpState) {
-          handlePvFeedInChange(adapter, gridImpDp, initialImpState);
-        }
-      } catch {
-      }
     }
     if (config.pv_battery_active && config.pv_battery_dp && config.pv_battery_dp.trim() !== "") {
       const batDp = config.pv_battery_dp.trim();
       await adapter.subscribeForeignStatesAsync(batDp);
+      sensorIdsToSeed.push(batDp);
       (0, import_logger.writeLog)(`[PV] Battery prioritization active. Subscribed to battery datapoint: ${batDp}`, "info");
-      try {
-        const initialBatState = await adapter.getForeignStateAsync(batDp);
-        if (initialBatState) {
-          handlePvFeedInChange(adapter, batDp, initialBatState);
-        }
-      } catch {
-      }
     }
     if (config.pv_battery_active && config.pv_battery_discharge_dp && config.pv_battery_discharge_dp.trim() !== "") {
       const batDisDp = config.pv_battery_discharge_dp.trim();
       await adapter.subscribeForeignStatesAsync(batDisDp);
+      sensorIdsToSeed.push(batDisDp);
       (0, import_logger.writeLog)(`[PV] Subscribed to separate battery discharge datapoint: ${batDisDp}`, "info");
-      try {
-        const initialDisState = await adapter.getForeignStateAsync(batDisDp);
-        if (initialDisState) {
-          handlePvFeedInChange(adapter, batDisDp, initialDisState);
-        }
-      } catch {
-      }
     }
     if (config.pv_wp_power_active && config.pv_wp_power_dp && config.pv_wp_power_dp.trim() !== "") {
       const wpDp = config.pv_wp_power_dp.trim();
       await adapter.subscribeForeignStatesAsync(wpDp);
+      sensorIdsToSeed.push(wpDp);
       (0, import_logger.writeLog)(`[PV] Heat pump power compensation active. Subscribed to WP power datapoint: ${wpDp}`, "info");
-      try {
-        const initialWpState = await adapter.getForeignStateAsync(wpDp);
-        if (initialWpState) {
-          handlePvFeedInChange(adapter, wpDp, initialWpState);
-        }
-      } catch {
-      }
     }
-    try {
-      const initialGridState = await adapter.getForeignStateAsync(gridDp);
-      if (initialGridState) {
-        handlePvFeedInChange(adapter, gridDp, initialGridState);
-      }
-    } catch {
+    let seededAny = false;
+    await Promise.all(
+      sensorIdsToSeed.map(async (oid) => {
+        try {
+          const initialState = await adapter.getForeignStateAsync(oid);
+          if (updateSensorCache(adapter, oid, initialState)) {
+            seededAny = true;
+          }
+        } catch {
+        }
+      })
+    );
+    if (seededAny) {
+      processSurplusThresholds(adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -246,125 +632,52 @@ async function initPvManagement(adapter) {
   }
 }
 function handlePvFeedInChange(adapter, id, state) {
-  var _a, _b, _c, _d, _e;
-  const config = adapter.config;
-  if (!config.pv_active || !state || state.val === null || state.val === void 0) {
+  if (!updateSensorCache(adapter, id, state)) {
     return;
   }
-  const isGridDp = id === ((_a = config.pv_feed_in_dp) == null ? void 0 : _a.trim());
-  const isGridImportDp = Boolean((_b = config.pv_grid_import_dp) == null ? void 0 : _b.trim()) && id === config.pv_grid_import_dp.trim();
-  const isBatteryDp = config.pv_battery_active && id === ((_c = config.pv_battery_dp) == null ? void 0 : _c.trim());
-  const isBatteryDischargeDp = config.pv_battery_active && Boolean((_d = config.pv_battery_discharge_dp) == null ? void 0 : _d.trim()) && id === config.pv_battery_discharge_dp.trim();
-  const isWpPowerDp = config.pv_wp_power_active && id === ((_e = config.pv_wp_power_dp) == null ? void 0 : _e.trim());
-  if (!isGridDp && !isGridImportDp && !isBatteryDp && !isBatteryDischargeDp && !isWpPowerDp) {
-    return;
-  }
-  let rawValue = parseConfigFloat(state.val, NaN);
-  if (isNaN(rawValue)) {
-    return;
-  }
-  if (isGridDp) {
-    if (config.pv_feed_in_unit === "kW") {
-      rawValue *= 1e3;
-    }
-    currentGridNetW = config.pv_feed_in_sign === "negative" ? -rawValue : rawValue;
-  }
-  if (isGridImportDp) {
-    if (config.pv_feed_in_unit === "kW") {
-      rawValue *= 1e3;
-    }
-    currentGridImportW = Math.abs(rawValue);
-  }
-  if (isBatteryDp) {
-    if (config.pv_battery_unit === "kW") {
-      rawValue *= 1e3;
-    }
-    currentBatteryNetW = config.pv_battery_sign === "negative" ? -rawValue : rawValue;
-  }
-  if (isBatteryDischargeDp) {
-    if (config.pv_battery_unit === "kW") {
-      rawValue *= 1e3;
-    }
-    currentBatteryDischargeW = Math.abs(rawValue);
-  }
-  if (isWpPowerDp) {
-    if (config.pv_wp_power_unit === "kW") {
-      rawValue *= 1e3;
-    }
-    currentWpPowerW = rawValue > 0 ? rawValue : 0;
-  }
-  const netGridW = currentGridNetW - currentGridImportW;
-  const netBatteryW = currentBatteryNetW - currentBatteryDischargeW;
-  const totalSurplus = Math.round(netGridW + netBatteryW + currentWpPowerW);
-  const thresholdStart = parseConfigFloat(config.pv_threshold_start, 2e3);
-  const thresholdStop = parseConfigFloat(config.pv_threshold_stop, 0);
-  const delayStartMs = parseConfigFloat(config.pv_delay_start, 5) * 6e4;
-  const delayStopMs = parseConfigFloat(config.pv_delay_stop, 10) * 6e4;
-  if (totalSurplus >= thresholdStart) {
-    if (pvStopTimer) {
-      adapter.clearTimeout(pvStopTimer);
-      pvStopTimer = void 0;
-      (0, import_logger.writeLog)(`[PV] Surplus restored (${totalSurplus} W >= ${thresholdStart} W). Stop timer cancelled.`, "info");
-    }
-    pvWaitingForCycleEnd = false;
-    if (!pvIsBoostActive && !pvStartTimer) {
-      if (isBlockedBySunsetCutoff(adapter)) {
-        return;
-      }
-      (0, import_logger.writeLog)(
-        `[PV] Surplus of ${totalSurplus} W exceeds start threshold (${thresholdStart} W). Starting ${config.pv_delay_start} min activation timer.`,
-        "info"
-      );
-      pvStartTimer = adapter.setTimeout(() => activateBoost(adapter), delayStartMs);
-    } else if (pvIsBoostActive) {
-      void evaluatePvBoost(adapter);
-    }
-  } else if (totalSurplus <= thresholdStop) {
-    if (pvStartTimer) {
-      adapter.clearTimeout(pvStartTimer);
-      pvStartTimer = void 0;
-      (0, import_logger.writeLog)(
-        `[PV] Surplus dropped to ${totalSurplus} W (<= ${thresholdStop} W). Start timer cancelled.`,
-        "debug"
-      );
-    }
-    if (pvIsBoostActive && !pvStopTimer && !pvWaitingForCycleEnd) {
-      (0, import_logger.writeLog)(
-        `[PV] Surplus dropped to ${totalSurplus} W (<= stop threshold ${thresholdStop} W). Starting ${config.pv_delay_stop} min deactivation timer.`,
-        "info"
-      );
-      pvStopTimer = adapter.setTimeout(() => initiateDeactivation(adapter), delayStopMs);
-    }
-  } else {
-    if (pvStartTimer) {
-      adapter.clearTimeout(pvStartTimer);
-      pvStartTimer = void 0;
-      (0, import_logger.writeLog)(`[PV] Surplus ${totalSurplus} W is below start threshold. Start timer cancelled.`, "debug");
-    }
-    if (pvIsBoostActive) {
-      void evaluatePvBoost(adapter);
-    }
-  }
+  processSurplusThresholds(adapter);
 }
 async function activateBoost(adapter) {
   pvStartTimer = void 0;
   if (pvIsBoostActive) {
+    syncFreshnessWatchdog(adapter);
     return;
   }
   const config = adapter.config;
-  const thresholdStart = parseConfigFloat(config.pv_threshold_start, 2e3);
-  const totalSurplus = Math.round(
-    currentGridNetW - currentGridImportW + currentBatteryNetW - currentBatteryDischargeW + currentWpPowerW
-  );
-  if (totalSurplus < thresholdStart) {
-    (0, import_logger.writeLog)(
-      `[PV] Activation aborted: Current surplus (${totalSurplus} W) is below start threshold (${thresholdStart} W).`,
-      "info"
-    );
+  const sunBlock = getSunBlockStatus(adapter);
+  if (sunBlock !== "none") {
+    (0, import_logger.writeLog)(`[PV] Activation aborted: ${sunBlock === "night" ? "Night lock" : "Sunset cutoff"} active.`, "info");
+    syncFreshnessWatchdog(adapter);
     return;
   }
-  if (isBlockedBySunsetCutoff(adapter)) {
-    (0, import_logger.writeLog)("[PV] Activation aborted: Sunset cutoff window reached during start delay.", "info");
+  const thresholdStart = parseConfigFloat(config.pv_threshold_start, 2e3);
+  const { realSurplusW, totalSurplusW, effectiveWpW, mandatoryFresh, staleReason } = computeSurplus(config);
+  if (!mandatoryFresh) {
+    (0, import_logger.writeLog)(`[PV] Activation aborted: ${staleReason}.`, "warn");
+    syncFreshnessWatchdog(adapter);
+    return;
+  }
+  if (totalSurplusW < thresholdStart) {
+    (0, import_logger.writeLog)(
+      `[PV] Activation aborted: Current surplus (${totalSurplusW} W) is below start threshold (${thresholdStart} W).`,
+      "info"
+    );
+    syncFreshnessWatchdog(adapter);
+    return;
+  }
+  if (!hasSufficientRealSurplusForStart(config, realSurplusW, effectiveWpW)) {
+    (0, import_logger.writeLog)(
+      `[PV] Activation aborted: Real net surplus (${realSurplusW} W) < ${MIN_REAL_SURPLUS_FOR_START_W} W while WP power compensation (${Math.round(effectiveWpW)} W) is active.`,
+      "info"
+    );
+    syncFreshnessWatchdog(adapter);
+    return;
+  }
+  const boostWwAmount = Math.max(0, parseConfigFloat(config.pv_boost_ww, 0));
+  const boostHzAmount = Math.max(0, parseConfigFloat(config.pv_boost_hz, 0));
+  if (boostWwAmount <= 0 && boostHzAmount <= 0) {
+    (0, import_logger.writeLog)("[PV] Activation skipped: Both hot water and heating boost amounts are configured to 0 K.", "debug");
+    syncFreshnessWatchdog(adapter);
     return;
   }
   try {
@@ -378,7 +691,28 @@ async function activateBoost(adapter) {
       `[PV] Timer finished. Activating boost logic with clean config base (WW: ${originalWw}\xB0C, Hz: ${originalHz}K)...`,
       "info"
     );
-    await evaluatePvBoost(adapter, true);
+    let evalError = null;
+    try {
+      await evaluatePvBoost(adapter, true);
+    } catch (err) {
+      evalError = err instanceof Error ? err : new Error(typeof err === "string" ? err : "Unexpected PV evaluation error");
+    }
+    if (!activeBoostWwApplied && !activeBoostHzApplied) {
+      pvIsBoostActive = false;
+      pvWaitingForCycleEnd = false;
+      originalWw = null;
+      originalHz = null;
+      const msg = evalError ? evalError.message : "no boost setpoint could be applied";
+      (0, import_logger.writeLog)(`[PV] Activation failed (hardware write not confirmed): ${msg}`, "error");
+      syncFreshnessWatchdog(adapter);
+      return;
+    }
+    if (evalError) {
+      (0, import_logger.writeLog)(
+        `[PV] Partial activation: At least one boost setpoint was applied, but another failed (${evalError.message}).`,
+        "warn"
+      );
+    }
     const nowStr = (/* @__PURE__ */ new Date()).toISOString().replace("T", " ").substring(0, 19);
     const dpActive = (0, import_stateMapping.getDpPath)("pv_boost_active");
     const dpSince = (0, import_stateMapping.getDpPath)("pv_boost_active_since");
@@ -393,19 +727,34 @@ async function activateBoost(adapter) {
       await adapter.setState(dpLast, { val: nowStr, ack: true });
     }
   } catch (err) {
+    if (!activeBoostWwApplied && !activeBoostHzApplied) {
+      pvIsBoostActive = false;
+      originalWw = null;
+      originalHz = null;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`[PV] Error activating boost: ${msg}`, "error");
+  } finally {
+    syncFreshnessWatchdog(adapter);
   }
 }
 async function evaluatePvBoost(adapter, forceReapply = false) {
+  var _a, _b;
   if (!pvIsBoostActive || pvWaitingForCycleEnd) {
     return;
   }
+  if (isEvaluatingPv) {
+    pendingEvaluation = true;
+    pendingForceReapply = pendingForceReapply || forceReapply;
+    return;
+  }
+  isEvaluatingPv = true;
+  let writeError = null;
   try {
     const config = adapter.config;
     const priority = config.pv_priority || "both";
-    const boostWwAmount = parseConfigFloat(config.pv_boost_ww, 0);
-    const boostHzAmount = parseConfigFloat(config.pv_boost_hz, 0);
+    const boostWwAmount = Math.max(0, parseConfigFloat(config.pv_boost_ww, 0));
+    const boostHzAmount = Math.max(0, parseConfigFloat(config.pv_boost_hz, 0));
     const wwDone = activeBoostWwApplied || boostWwAmount <= 0;
     const hzDone = activeBoostHzApplied || boostHzAmount <= 0;
     if (!forceReapply && wwDone && hzDone) {
@@ -420,13 +769,25 @@ async function evaluatePvBoost(adapter, forceReapply = false) {
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("Mitteltemperatur")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("thresholdHeatingLimit"))
     ]);
-    const wwIst = wwIstState && typeof wwIstState.val === "number" ? wwIstState.val : 0;
-    const rlIst = rlIstState && typeof rlIstState.val === "number" ? rlIstState.val : 0;
-    const rlSoll = rlSollState && typeof rlSollState.val === "number" ? rlSollState.val : 0;
-    const hzHyst = hzHystState && typeof hzHystState.val === "number" ? hzHystState.val : 1.5;
-    const heatingBlockedByLimit = Number(hzLimitState == null ? void 0 : hzLimitState.val) === 1 && Number(mittelTempState == null ? void 0 : mittelTempState.val) >= Number(threshLimitState == null ? void 0 : threshLimitState.val);
-    const isWwFull = boostWwAmount <= 0 || originalWw !== null && wwIst >= originalWw + boostWwAmount;
-    const isHzFull = boostHzAmount <= 0 || heatingBlockedByLimit || rlSoll > 0 && rlIst >= rlSoll + hzHyst;
+    const wwIst = readFiniteStateNumber(wwIstState);
+    const rlIst = readFiniteStateNumber(rlIstState);
+    const rlSoll = readFiniteStateNumber(rlSollState);
+    const hzHyst = (_a = readFiniteStateNumber(hzHystState)) != null ? _a : 1.5;
+    const mittelTemp = readFiniteStateNumber(mittelTempState);
+    const threshLimit = readFiniteStateNumber(threshLimitState);
+    const isHeatingLimitEnabled = (hzLimitState == null ? void 0 : hzLimitState.val) === 1 || (hzLimitState == null ? void 0 : hzLimitState.val) === true || String(hzLimitState == null ? void 0 : hzLimitState.val) === "1" || String(hzLimitState == null ? void 0 : hzLimitState.val).toLowerCase() === "true";
+    const heatingBlockedByLimit = isHeatingLimitEnabled && mittelTemp !== null && threshLimit !== null && mittelTemp >= threshLimit;
+    const isShiHeatingOffset = Boolean(
+      config.modbus_active && ((_b = adapter.modbusManager) == null ? void 0 : _b.isAvailable) && adapter.modbusManager.protocolVersion === "shi" && config.sync_modbus_holding_23 === true
+    );
+    const maxHzOffset = isShiHeatingOffset ? 10 : 5;
+    const clampedWwTarget = originalWw !== null ? Math.min(
+      MAX_WW_TARGET_C,
+      Math.max(MIN_WW_TARGET_C, Math.round((originalWw + boostWwAmount) * 10) / 10)
+    ) : null;
+    const clampedHzTarget = originalHz !== null ? Math.min(maxHzOffset, Math.max(-maxHzOffset, Math.round((originalHz + boostHzAmount) * 10) / 10)) : null;
+    const isWwFull = boostWwAmount <= 0 || clampedWwTarget !== null && wwIst !== null && wwIst >= clampedWwTarget;
+    const isHzFull = boostHzAmount <= 0 || heatingBlockedByLimit || rlIst !== null && rlSoll !== null && rlSoll > 0 && rlIst >= rlSoll + hzHyst;
     let shouldBoostWw = false;
     let shouldBoostHz = false;
     if (priority === "ww") {
@@ -443,25 +804,37 @@ async function evaluatePvBoost(adapter, forceReapply = false) {
       shouldBoostWw = true;
       shouldBoostHz = true;
     }
-    if (shouldBoostWw && boostWwAmount > 0 && originalWw !== null) {
+    if (shouldBoostWw && boostWwAmount > 0 && clampedWwTarget !== null) {
       if (!activeBoostWwApplied || forceReapply) {
-        await adapter.syncConfigValue("temperature_hot_water_target", originalWw + boostWwAmount);
-        if (!activeBoostWwApplied) {
-          activeBoostWwApplied = true;
-          (0, import_logger.writeLog)(
-            `[PV] Priority logic: Applying Hot Water boost (+${boostWwAmount}K -> ${originalWw + boostWwAmount}\xB0C).`,
-            "info"
-          );
+        try {
+          await adapter.syncConfigValue("temperature_hot_water_target", clampedWwTarget);
+          if (!activeBoostWwApplied) {
+            activeBoostWwApplied = true;
+            (0, import_logger.writeLog)(
+              `[PV] Priority logic: Applying Hot Water boost (+${boostWwAmount}K -> ${clampedWwTarget}\xB0C).`,
+              "info"
+            );
+          }
+        } catch (err) {
+          const errObj = err instanceof Error ? err : new Error(String(err));
+          writeError = writeError != null ? writeError : errObj;
+          (0, import_logger.writeLog)(`[PV] Failed to apply Hot Water boost: ${errObj.message}`, "error");
         }
       }
     } else if ((activeBoostWwApplied || forceReapply) && originalWw !== null) {
-      await adapter.syncConfigValue("temperature_hot_water_target", originalWw);
-      if (activeBoostWwApplied) {
-        activeBoostWwApplied = false;
-        (0, import_logger.writeLog)(`[PV] Priority logic: Target reached. Revoking Hot Water boost.`, "info");
+      try {
+        await adapter.syncConfigValue("temperature_hot_water_target", originalWw);
+        if (activeBoostWwApplied) {
+          activeBoostWwApplied = false;
+          (0, import_logger.writeLog)(`[PV] Priority logic: Target reached. Revoking Hot Water boost.`, "info");
+        }
+      } catch (err) {
+        const errObj = err instanceof Error ? err : new Error(String(err));
+        writeError = writeError != null ? writeError : errObj;
+        (0, import_logger.writeLog)(`[PV] Failed to revoke Hot Water boost: ${errObj.message}`, "error");
       }
     }
-    if (shouldBoostHz && boostHzAmount > 0 && originalHz !== null) {
+    if (shouldBoostHz && boostHzAmount > 0 && clampedHzTarget !== null) {
       if (!activeBoostHzApplied || forceReapply) {
         if (adapter.forcedHeatingBoostActive) {
           (0, import_logger.writeLog)(
@@ -469,39 +842,96 @@ async function evaluatePvBoost(adapter, forceReapply = false) {
             "debug"
           );
         } else {
-          await adapter.syncConfigValue("heating_temperature", originalHz + boostHzAmount);
-          if (!activeBoostHzApplied) {
-            activeBoostHzApplied = true;
-            (0, import_logger.writeLog)(
-              `[PV] Priority logic: Applying Heating boost (+${boostHzAmount}K -> ${originalHz + boostHzAmount}K).`,
-              "info"
-            );
+          try {
+            await adapter.syncConfigValue("heating_temperature", clampedHzTarget);
+            if (!activeBoostHzApplied) {
+              activeBoostHzApplied = true;
+              (0, import_logger.writeLog)(
+                `[PV] Priority logic: Applying Heating boost (+${boostHzAmount}K -> ${clampedHzTarget}K).`,
+                "info"
+              );
+            }
+          } catch (err) {
+            const errObj = err instanceof Error ? err : new Error(String(err));
+            writeError = writeError != null ? writeError : errObj;
+            (0, import_logger.writeLog)(`[PV] Failed to apply Heating boost: ${errObj.message}`, "error");
           }
         }
       }
     } else if ((activeBoostHzApplied || forceReapply) && originalHz !== null) {
       if (!adapter.forcedHeatingBoostActive) {
-        await adapter.syncConfigValue("heating_temperature", originalHz);
-      }
-      if (activeBoostHzApplied) {
+        try {
+          await adapter.syncConfigValue("heating_temperature", originalHz);
+          if (activeBoostHzApplied) {
+            activeBoostHzApplied = false;
+            (0, import_logger.writeLog)(`[PV] Priority logic: Target reached. Revoking Heating boost.`, "info");
+          }
+        } catch (err) {
+          const errObj = err instanceof Error ? err : new Error(String(err));
+          writeError = writeError != null ? writeError : errObj;
+          (0, import_logger.writeLog)(`[PV] Failed to revoke Heating boost: ${errObj.message}`, "error");
+        }
+      } else if (activeBoostHzApplied) {
         activeBoostHzApplied = false;
         (0, import_logger.writeLog)(`[PV] Priority logic: Target reached. Revoking Heating boost.`, "info");
       }
     }
+    if (writeError) {
+      throw writeError;
+    }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`[PV] Error evaluating boost priority: ${msg}`, "error");
+    if (err !== writeError) {
+      const msg = err instanceof Error ? err.message : String(err);
+      (0, import_logger.writeLog)(`[PV] Error evaluating boost priority: ${msg}`, "error");
+    }
+    throw err instanceof Error ? err : new Error(String(err));
+  } finally {
+    isEvaluatingPv = false;
+    if (pendingEvaluation && pvIsBoostActive && !pvWaitingForCycleEnd) {
+      const nextForce = pendingForceReapply;
+      pendingEvaluation = false;
+      pendingForceReapply = false;
+      void evaluatePvBoost(adapter, nextForce).catch(() => void 0);
+    } else {
+      pendingEvaluation = false;
+      pendingForceReapply = false;
+    }
   }
 }
 async function deactivateBoost(adapter) {
+  if (isDeactivatingPv) {
+    return;
+  }
+  isDeactivatingPv = true;
   try {
     const config = adapter.config;
     const targetWw = parseConfigFloat(config.sync_warmwater_target_temperature, 54);
     const targetHz = parseConfigFloat(config.sync_heating_temperature, 0);
     (0, import_logger.writeLog)(`[PV] Reverting values to original base targets (WW: ${targetWw}\xB0C, Hz: ${targetHz}K).`, "info");
-    await adapter.syncConfigValue("temperature_hot_water_target", targetWw);
+    let firstError = null;
+    try {
+      await adapter.syncConfigValue("temperature_hot_water_target", targetWw);
+      activeBoostWwApplied = false;
+    } catch (err) {
+      const errObj = err instanceof Error ? err : new Error(String(err));
+      firstError = firstError != null ? firstError : errObj;
+      (0, import_logger.writeLog)(`[PV] Failed to revert hot water target to ${targetWw}\xB0C: ${errObj.message}`, "error");
+    }
     if (!adapter.forcedHeatingBoostActive) {
-      await adapter.syncConfigValue("heating_temperature", targetHz);
+      try {
+        await adapter.syncConfigValue("heating_temperature", targetHz);
+        activeBoostHzApplied = false;
+      } catch (err) {
+        const errObj = err instanceof Error ? err : new Error(String(err));
+        firstError = firstError != null ? firstError : errObj;
+        (0, import_logger.writeLog)(`[PV] Failed to revert heating offset to ${targetHz}K: ${errObj.message}`, "error");
+      }
+    } else {
+      activeBoostHzApplied = false;
+    }
+    if (firstError) {
+      pvWaitingForCycleEnd = false;
+      throw firstError;
     }
     pvIsBoostActive = false;
     pvWaitingForCycleEnd = false;
@@ -520,11 +950,16 @@ async function deactivateBoost(adapter) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`[PV] Error deactivating boost: ${msg}`, "error");
+    throw err instanceof Error ? err : new Error(msg);
+  } finally {
+    isDeactivatingPv = false;
+    syncFreshnessWatchdog(adapter);
   }
 }
 async function initiateDeactivation(adapter) {
   pvStopTimer = void 0;
   if (!pvIsBoostActive) {
+    syncFreshnessWatchdog(adapter);
     return;
   }
   const config = adapter.config;
@@ -534,29 +969,45 @@ async function initiateDeactivation(adapter) {
   if (config.pv_finish_cycle) {
     try {
       const bzPath = (0, import_stateMapping.getDpPath)("WP_BZ_akt");
-      const bzState = bzPath ? await adapter.getStateAsync(bzPath) : null;
+      const [bzState, compressorInfo] = await Promise.all([
+        bzPath ? adapter.getStateAsync(bzPath) : Promise.resolve(null),
+        getCompressorRuntimeInfo(adapter)
+      ]);
       const bzVal = bzState && bzState.val !== null ? Number(bzState.val) : 5;
-      const runningMinutes = (bzState == null ? void 0 : bzState.lc) ? (Date.now() - bzState.lc) / 6e4 : 999;
       if (bzVal === 0 || bzVal === 4) {
-        await adapter.syncConfigValue("temperature_hot_water_target", targetWw);
-        activeBoostWwApplied = false;
+        try {
+          await adapter.syncConfigValue("temperature_hot_water_target", targetWw);
+          activeBoostWwApplied = false;
+        } catch (wwErr) {
+          const msg = wwErr instanceof Error ? wwErr.message : String(wwErr);
+          (0, import_logger.writeLog)(`[PV] Failed to reset inactive hot water target: ${msg}`, "error");
+        }
       } else if (bzVal === 1) {
         if (!adapter.forcedHeatingBoostActive) {
-          await adapter.syncConfigValue("heating_temperature", targetHz);
+          try {
+            await adapter.syncConfigValue("heating_temperature", targetHz);
+            activeBoostHzApplied = false;
+          } catch (hzErr) {
+            const msg = hzErr instanceof Error ? hzErr.message : String(hzErr);
+            (0, import_logger.writeLog)(`[PV] Failed to reset inactive heating offset: ${msg}`, "error");
+          }
+        } else {
+          activeBoostHzApplied = false;
         }
-        activeBoostHzApplied = false;
       }
-      if (bzVal !== 5 && runningMinutes < 10) {
-        const remainingMs = Math.max(1e4, Math.ceil((10 - runningMinutes) * 6e4));
+      const runtimeMinutes = compressorInfo.runtimeMinutes !== null ? compressorInfo.runtimeMinutes : (bzState == null ? void 0 : bzState.lc) ? (Date.now() - bzState.lc) / 6e4 : 999;
+      if (compressorInfo.isCompressorRunning && bzVal !== 5 && runtimeMinutes < 10) {
+        const remainingMs = Math.max(1e4, Math.ceil((10 - runtimeMinutes) * 6e4));
         (0, import_logger.writeLog)(
-          `[PV] Compressor running for ${Math.round(runningMinutes)} min (< 10 min minimum runtime). Delaying final reset by ${Math.ceil(remainingMs / 6e4)} min.`,
+          `[PV] Compressor running for ${Math.round(runtimeMinutes)} min (< 10 min minimum runtime). Delaying final reset by ${Math.ceil(remainingMs / 6e4)} min.`,
           "info"
         );
         pvWaitingForCycleEnd = true;
         pvStopTimer = adapter.setTimeout(() => {
           pvStopTimer = void 0;
-          void deactivateBoost(adapter);
+          void deactivateBoost(adapter).catch(() => void 0);
         }, remainingMs);
+        syncFreshnessWatchdog(adapter);
         return;
       }
     } catch (err) {
@@ -564,7 +1015,7 @@ async function initiateDeactivation(adapter) {
       (0, import_logger.writeLog)(`[PV] Error checking compressor status: ${msg}`, "error");
     }
   }
-  await deactivateBoost(adapter);
+  await deactivateBoost(adapter).catch(() => void 0);
 }
 async function handlePvCycleCheck(adapter, newBzVal) {
   if (pvWaitingForCycleEnd && newBzVal === 5) {
@@ -573,21 +1024,26 @@ async function handlePvCycleCheck(adapter, newBzVal) {
       pvStopTimer = void 0;
     }
     (0, import_logger.writeLog)("[PV] Compressor finished cycle (Status: 5). Resetting PV boost targets now.", "info");
-    await deactivateBoost(adapter);
+    await deactivateBoost(adapter).catch(() => void 0);
   }
 }
 async function forceResetPvBoost(adapter) {
-  if (pvIsBoostActive || pvStartTimer || pvStopTimer) {
-    (0, import_logger.writeLog)("[PV] Manual override triggered. Cancelling active PV boost...", "info");
-    if (pvStartTimer) {
-      adapter.clearTimeout(pvStartTimer);
-      pvStartTimer = void 0;
+  if (pvStartTimer) {
+    adapter.clearTimeout(pvStartTimer);
+    pvStartTimer = void 0;
+  }
+  if (pvStopTimer) {
+    adapter.clearTimeout(pvStopTimer);
+    pvStopTimer = void 0;
+  }
+  stopFreshnessWatchdog(adapter);
+  if (pvIsBoostActive || pvWaitingForCycleEnd) {
+    (0, import_logger.writeLog)("[PV] Manual override / shutdown triggered. Cancelling active PV boost...", "info");
+    try {
+      await deactivateBoost(adapter);
+    } finally {
+      stopFreshnessWatchdog(adapter);
     }
-    if (pvStopTimer) {
-      adapter.clearTimeout(pvStopTimer);
-      pvStopTimer = void 0;
-    }
-    await deactivateBoost(adapter);
   }
 }
 // Annotate the CommonJS export names for ESM import in node:

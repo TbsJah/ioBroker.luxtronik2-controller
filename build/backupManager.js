@@ -36,6 +36,148 @@ module.exports = __toCommonJS(backupManager_exports);
 var schedule = __toESM(require("node-schedule"));
 var import_logger = require("./logger");
 const BACKUP_TIMEOUT_MS = 3e4;
+const MIN_BACKUP_SIZE_BYTES = 1e3;
+const MAX_BACKUP_SIZE_BYTES = 20 * 1024 * 1024;
+const BACKUP_TARGET_ID = "0_userdata.0";
+const BACKUP_FOLDER = "luxtronik_backups";
+const DTA_FILENAME_REGEX = /^dta_(?:live|history)_(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})\.dta$/;
+const runningBackups = /* @__PURE__ */ new WeakSet();
+async function fetchDtaWithLimit(url) {
+  var _a, _b, _c, _d, _e;
+  let response;
+  try {
+    response = await fetch(url, {
+      signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS)
+    });
+  } catch {
+    return null;
+  }
+  if (!response.ok) {
+    await ((_a = response.body) == null ? void 0 : _a.cancel().catch(() => void 0));
+    return null;
+  }
+  const contentType = (((_b = response.headers) == null ? void 0 : _b.get("content-type")) || "").toLowerCase();
+  if (contentType.includes("text/html")) {
+    await ((_c = response.body) == null ? void 0 : _c.cancel().catch(() => void 0));
+    return null;
+  }
+  const contentLengthHeader = (_d = response.headers) == null ? void 0 : _d.get("content-length");
+  if (contentLengthHeader) {
+    const declaredLength = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_BACKUP_SIZE_BYTES) {
+      await ((_e = response.body) == null ? void 0 : _e.cancel().catch(() => void 0));
+      throw new Error(
+        `DTA download from ${url} aborted: Content-Length (${declaredLength} bytes) exceeds limit of ${MAX_BACKUP_SIZE_BYTES} bytes.`
+      );
+    }
+  }
+  let buffer;
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_BACKUP_SIZE_BYTES) {
+            await reader.cancel().catch(() => void 0);
+            throw new Error(
+              `DTA download from ${url} aborted: Stream exceeded maximum size limit of ${MAX_BACKUP_SIZE_BYTES} bytes.`
+            );
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    buffer = Buffer.concat(chunks, totalBytes);
+  } else {
+    const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength > MAX_BACKUP_SIZE_BYTES) {
+      throw new Error(
+        `DTA download from ${url} aborted: Payload (${arrayBuffer.byteLength} bytes) exceeds limit of ${MAX_BACKUP_SIZE_BYTES} bytes.`
+      );
+    }
+    buffer = Buffer.from(arrayBuffer);
+  }
+  if (buffer.byteLength < MIN_BACKUP_SIZE_BYTES) {
+    return null;
+  }
+  const headerPreview = buffer.subarray(0, 64).toString("utf8").trimStart().toLowerCase();
+  if (headerPreview.startsWith("<!doctype html") || headerPreview.startsWith("<html")) {
+    return null;
+  }
+  return buffer;
+}
+function parseBackupTimestamp(fileName) {
+  const match = fileName.match(DTA_FILENAME_REGEX);
+  if (!match) {
+    return null;
+  }
+  const ts = new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    Number(match[6])
+  ).getTime();
+  return Number.isFinite(ts) ? ts : null;
+}
+async function applyBackupRetention(adapter, keepFileName) {
+  const config = adapter.config;
+  const rawMaxFiles = Number(config.autoBackupMaxFiles);
+  const rawRetentionDays = Number(config.autoBackupRetentionDays);
+  const maxFiles = Number.isFinite(rawMaxFiles) && rawMaxFiles > 0 ? Math.floor(rawMaxFiles) : 0;
+  const retentionDays = Number.isFinite(rawRetentionDays) && rawRetentionDays > 0 ? rawRetentionDays : 0;
+  if (maxFiles === 0 && retentionDays === 0) {
+    return;
+  }
+  if (typeof adapter.readDirAsync !== "function" || typeof adapter.delFileAsync !== "function") {
+    return;
+  }
+  try {
+    const entries = await adapter.readDirAsync(BACKUP_TARGET_ID, BACKUP_FOLDER);
+    const dtaFiles = entries.filter((e) => !e.isDir && DTA_FILENAME_REGEX.test(e.file)).map((e) => {
+      var _a;
+      return {
+        file: e.file,
+        ts: (_a = parseBackupTimestamp(e.file)) != null ? _a : 0
+      };
+    }).sort((a, b) => b.ts - a.ts || b.file.localeCompare(a.file));
+    const cutoffTs = retentionDays > 0 ? Date.now() - retentionDays * 864e5 : 0;
+    let deletedCount = 0;
+    for (let i = 0; i < dtaFiles.length; i++) {
+      const entry = dtaFiles[i];
+      if (entry.file === keepFileName) {
+        continue;
+      }
+      const exceedsCount = maxFiles > 0 && i >= maxFiles;
+      const exceedsAge = retentionDays > 0 && entry.ts > 0 && entry.ts < cutoffTs;
+      if (exceedsCount || exceedsAge) {
+        try {
+          await adapter.delFileAsync(BACKUP_TARGET_ID, `${BACKUP_FOLDER}/${entry.file}`);
+          deletedCount++;
+        } catch (delErr) {
+          const delMsg = delErr instanceof Error ? delErr.message : String(delErr);
+          (0, import_logger.writeLog)(`[Backup] Could not delete expired DTA backup '${entry.file}': ${delMsg}`, "warn");
+        }
+      }
+    }
+    if (deletedCount > 0) {
+      (0, import_logger.writeLog)(`[Backup] Retention policy removed ${deletedCount} old DTA backup file(s).`, "info");
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    (0, import_logger.writeLog)(`[Backup] Retention check skipped due to directory read error: ${msg}`, "warn");
+  }
+}
 function initAutoBackup(adapter) {
   const config = adapter.config;
   stopAutoBackup(adapter);
@@ -52,36 +194,30 @@ function initAutoBackup(adapter) {
   }
 }
 async function executeDtaBackup(adapter) {
+  if (runningBackups.has(adapter)) {
+    (0, import_logger.writeLog)("Backup skipped: Another DTA backup is already in progress.", "warn");
+    return;
+  }
   const config = adapter.config;
-  const ip = config.host;
-  if (!ip) {
+  const rawHost = typeof config.host === "string" ? config.host.trim() : "";
+  const cleanHost = rawHost.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  if (!cleanHost) {
     (0, import_logger.writeLog)("Backup aborted: No IP address configured.", "warn");
     return;
   }
+  runningBackups.add(adapter);
   try {
     (0, import_logger.writeLog)("Fetching live DTA file (/NewProc)...", "debug");
     let isLive = true;
-    let arrayBuffer = null;
-    let response = await fetch(`http://${ip}/NewProc`, {
-      signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS)
-    }).catch(() => null);
-    if (response && response.ok) {
-      arrayBuffer = await response.arrayBuffer();
-    }
-    if (!arrayBuffer || arrayBuffer.byteLength < 1e3) {
+    let buffer = await fetchDtaWithLimit(`http://${cleanHost}/NewProc`);
+    if (!buffer) {
       (0, import_logger.writeLog)("/NewProc did not return a valid file. Trying /procdta...", "debug");
       isLive = false;
-      response = await fetch(`http://${ip}/procdta`, {
-        signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS)
-      }).catch(() => null);
-      if (response && response.ok) {
-        arrayBuffer = await response.arrayBuffer();
-      }
+      buffer = await fetchDtaWithLimit(`http://${cleanHost}/procdta`);
     }
-    if (!arrayBuffer || arrayBuffer.byteLength < 1e3) {
-      throw new Error(`HTTP Error - No valid DTA file found on heat pump webserver.`);
+    if (!buffer) {
+      throw new Error("HTTP Error - No valid DTA file found on heat pump webserver.");
     }
-    const buffer = Buffer.from(arrayBuffer);
     const now = /* @__PURE__ */ new Date();
     const y = now.getFullYear();
     const m = String(now.getMonth() + 1).padStart(2, "0");
@@ -91,13 +227,18 @@ async function executeDtaBackup(adapter) {
     const s = String(now.getSeconds()).padStart(2, "0");
     const timestamp = `${y}-${m}-${d}T${h}-${min}-${s}`;
     const filePrefix = isLive ? "dta_live" : "dta_history";
-    const targetId = "0_userdata.0";
-    const fileName = `luxtronik_backups/${filePrefix}_${timestamp}.dta`;
-    await adapter.writeFileAsync(targetId, fileName, buffer);
-    adapter.log.info(`DTA Backup successfully saved as ${fileName} in folder ${targetId}.`);
+    const shortFileName = `${filePrefix}_${timestamp}.dta`;
+    const filePath = `${BACKUP_FOLDER}/${shortFileName}`;
+    await adapter.writeFileAsync(BACKUP_TARGET_ID, filePath, buffer);
+    adapter.log.info(
+      `DTA Backup successfully saved as ${filePath} in folder ${BACKUP_TARGET_ID} (${Math.round(buffer.byteLength / 1024)} KB).`
+    );
+    await applyBackupRetention(adapter, shortFileName);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Failed to execute automated DTA backup: ${msg}`, "error");
+  } finally {
+    runningBackups.delete(adapter);
   }
 }
 function stopAutoBackup(adapter) {

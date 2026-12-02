@@ -11,6 +11,8 @@ import type { LuxtronikAdapter } from './types';
 const MIN_REAL_SURPLUS_FOR_START_W = 100;
 /** Standard-Höchstalter für PV-Messwerte (5 Minuten), bevor veraltete Überschüsse ignoriert/gesperrt werden */
 const DEFAULT_SENSOR_MAX_AGE_MS = 5 * 60 * 1000;
+/** Obergrenze für das Intervall des periodischen Frische-/Nacht-Watchdogs (60 Sekunden) */
+const MAX_WATCHDOG_INTERVAL_MS = 60 * 1000;
 /** Zulässiger Warmwasser-Sollwertbereich (°C) */
 const MIN_WW_TARGET_C = 30;
 const MAX_WW_TARGET_C = 70;
@@ -30,6 +32,7 @@ function createEmptySample(): SensorSample {
 
 let pvStartTimer: ioBroker.Timeout | undefined;
 let pvStopTimer: ioBroker.Timeout | undefined;
+let pvWatchdogInterval: ioBroker.Interval | undefined;
 export let pvIsBoostActive = false;
 export let pvWaitingForCycleEnd = false;
 
@@ -37,6 +40,7 @@ export let pvWaitingForCycleEnd = false;
 let activeBoostWwApplied = false;
 let activeBoostHzApplied = false;
 let isEvaluatingPv = false;
+let isDeactivatingPv = false;
 let pendingEvaluation = false;
 let pendingForceReapply = false;
 
@@ -106,7 +110,7 @@ function readFiniteStateNumber(state: ioBroker.State | null | undefined): number
  */
 function getSensorMaxAgeMs(config: Record<string, any>): number {
 	const configuredSec = parseConfigFloat(config.pv_sensor_max_age_sec, NaN);
-	if (Number.isFinite(configuredSec) && configuredSec >= 30) {
+	if (Number.isFinite(configuredSec) && configuredSec >= 5) {
 		return configuredSec * 1000;
 	}
 	return DEFAULT_SENSOR_MAX_AGE_MS;
@@ -126,6 +130,45 @@ function isSampleFresh(sample: SensorSample, now: number, maxAgeMs: number): boo
 	}
 	const effectiveTs = sample.ts > 0 ? Math.min(sample.ts, sample.receivedAt) : sample.receivedAt;
 	return now - effectiveTs <= maxAgeMs;
+}
+
+/**
+ * Startet oder stoppt den periodischen Frische-/Nacht-Watchdog bedarfsgerecht.
+ * Solange ein Boost oder Start-/Stop-Timer aktiv ist, prüft der Watchdog regelmäßig
+ * Sensor-Frische und Nachtsperre — auch wenn sämtliche Sensorereignisse ausbleiben.
+ *
+ * @param adapter - Die aktuelle Adapter-Instanz.
+ */
+function syncFreshnessWatchdog(adapter: LuxtronikAdapter): void {
+	const needsWatchdog = pvIsBoostActive || pvWaitingForCycleEnd || Boolean(pvStartTimer) || Boolean(pvStopTimer);
+
+	if (needsWatchdog) {
+		if (!pvWatchdogInterval) {
+			const maxAgeMs = getSensorMaxAgeMs(adapter.config as Record<string, any>);
+			const intervalMs = Math.min(MAX_WATCHDOG_INTERVAL_MS, Math.max(1000, Math.floor(maxAgeMs / 2)));
+			pvWatchdogInterval = adapter.setInterval(() => {
+				if (!adapter.config.pv_active) {
+					stopFreshnessWatchdog(adapter);
+					return;
+				}
+				processSurplusThresholds(adapter);
+			}, intervalMs);
+		}
+	} else {
+		stopFreshnessWatchdog(adapter);
+	}
+}
+
+/**
+ * Stoppt das laufende Watchdog-Intervall sauber.
+ *
+ * @param adapter - Die aktuelle Adapter-Instanz.
+ */
+function stopFreshnessWatchdog(adapter: LuxtronikAdapter): void {
+	if (pvWatchdogInterval) {
+		adapter.clearInterval(pvWatchdogInterval);
+		pvWatchdogInterval = undefined;
+	}
 }
 
 /**
@@ -478,17 +521,15 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 			pvStartTimer = undefined;
 			writeLog('[PV] Cancelled pending PV start timer due to night lock.', 'debug');
 		}
-		if (pvIsBoostActive) {
+		if (pvIsBoostActive && !isDeactivatingPv) {
 			if (pvStopTimer) {
 				adapter.clearTimeout(pvStopTimer);
 				pvStopTimer = undefined;
 			}
-			writeLog(
-				'[PV] Night emergency stop: Deactivating lingering PV boost outside daylight hours.',
-				'warn',
-			);
-			void deactivateBoost(adapter);
+			writeLog('[PV] Night emergency stop: Deactivating lingering PV boost outside daylight hours.', 'warn');
+			void deactivateBoost(adapter).catch(() => undefined);
 		}
+		syncFreshnessWatchdog(adapter);
 		return;
 	}
 
@@ -498,7 +539,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 	const delayStartMs = Math.max(0, parseConfigFloat(config.pv_delay_start, 5)) * 60000;
 	const delayStopMs = Math.max(0, parseConfigFloat(config.pv_delay_stop, 10)) * 60000;
 
-	// Fehlende oder veraltete Pflicht-Sensordaten: Start-Timer sofort abbrechen, bei aktivem Boost Stop-Timer zulassen
+	// Fehlende oder veraltete Pflicht-Sensordaten: Start-Timer sofort abbrechen, bei aktivem Boost Stop-Timer anstoßen
 	if (!mandatoryFresh) {
 		if (pvStartTimer) {
 			adapter.clearTimeout(pvStartTimer);
@@ -509,7 +550,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 			writeLog(`[PV] Blocking PV boost evaluation: ${staleReason}.`, 'debug');
 		}
 
-		if (pvIsBoostActive && !pvStopTimer && !pvWaitingForCycleEnd) {
+		if (pvIsBoostActive && !pvStopTimer && !pvWaitingForCycleEnd && !isDeactivatingPv) {
 			writeLog(
 				`[PV] Mandatory PV telemetry unavailable/stale (${staleReason}). Starting ${config.pv_delay_stop} min deactivation timer.`,
 				'warn',
@@ -518,6 +559,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 				void initiateDeactivation(adapter);
 			}, delayStopMs);
 		}
+		syncFreshnessWatchdog(adapter);
 		return;
 	}
 
@@ -525,7 +567,10 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 		if (pvStopTimer) {
 			adapter.clearTimeout(pvStopTimer);
 			pvStopTimer = undefined;
-			writeLog(`[PV] Surplus restored (${totalSurplusW} W >= ${thresholdStart} W). Stop timer cancelled.`, 'info');
+			writeLog(
+				`[PV] Surplus restored (${totalSurplusW} W >= ${thresholdStart} W). Stop timer cancelled.`,
+				'info',
+			);
 		}
 		pvWaitingForCycleEnd = false;
 
@@ -535,6 +580,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 					adapter.clearTimeout(pvStartTimer);
 					pvStartTimer = undefined;
 				}
+				syncFreshnessWatchdog(adapter);
 				return;
 			}
 
@@ -547,6 +593,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 						'debug',
 					);
 				}
+				syncFreshnessWatchdog(adapter);
 				return;
 			}
 
@@ -560,7 +607,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 				}, delayStartMs);
 			}
 		} else {
-			void evaluatePvBoost(adapter);
+			void evaluatePvBoost(adapter).catch(() => undefined);
 		}
 	} else if (totalSurplusW <= thresholdStop) {
 		if (pvStartTimer) {
@@ -572,7 +619,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 			);
 		}
 
-		if (pvIsBoostActive && !pvStopTimer && !pvWaitingForCycleEnd) {
+		if (pvIsBoostActive && !pvStopTimer && !pvWaitingForCycleEnd && !isDeactivatingPv) {
 			writeLog(
 				`[PV] Surplus dropped to ${totalSurplusW} W (<= stop threshold ${thresholdStop} W). Starting ${config.pv_delay_stop} min deactivation timer.`,
 				'info',
@@ -591,9 +638,11 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 			writeLog(`[PV] Surplus ${totalSurplusW} W is below start threshold. Start timer cancelled.`, 'debug');
 		}
 		if (pvIsBoostActive) {
-			void evaluatePvBoost(adapter);
+			void evaluatePvBoost(adapter).catch(() => undefined);
 		}
 	}
+
+	syncFreshnessWatchdog(adapter);
 }
 
 /**
@@ -664,6 +713,7 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 		adapter.clearTimeout(pvStopTimer);
 		pvStopTimer = undefined;
 	}
+	stopFreshnessWatchdog(adapter);
 
 	const config = adapter.config;
 	if (!config.pv_active || !config.pv_feed_in_dp || config.pv_feed_in_dp.trim() === '') {
@@ -722,6 +772,7 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 		activeBoostWwApplied = false;
 		activeBoostHzApplied = false;
 		isEvaluatingPv = false;
+		isDeactivatingPv = false;
 		pendingEvaluation = false;
 		pendingForceReapply = false;
 		originalWw = null;
@@ -732,8 +783,9 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 
 		// RECOVERY NACH ADAPTER-NEUSTART:
 		// Falls vor einem Adapter-Neustart noch ein Boost aktiv war, setzen wir die Sollwerte
-		// sauber auf die Normalwerte zurück, damit keine 60°C als Geisterwert hängen bleiben.
+		// sauber auf die Normalwerte zurück und markieren pv_boost_active nur bei Erfolg als false.
 		const prevActiveState = dpActive ? await adapter.getStateAsync(dpActive) : null;
+		let recoveryComplete = true;
 		if (prevActiveState?.val === true) {
 			const defaultWw = parseConfigFloat(config.sync_warmwater_target_temperature, 54);
 			const defaultHz = parseConfigFloat(config.sync_heating_temperature, 0);
@@ -741,15 +793,29 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 				`[PV] Previous PV boost was active before restart. Restoring baseline (WW: ${defaultWw}°C, Heating Offset: ${defaultHz}K).`,
 				'info',
 			);
-			await adapter.syncConfigValue('temperature_hot_water_target', defaultWw);
-			await adapter.syncConfigValue('heating_temperature', defaultHz);
+			try {
+				await adapter.syncConfigValue('temperature_hot_water_target', defaultWw);
+			} catch (recErr: unknown) {
+				recoveryComplete = false;
+				const msg = recErr instanceof Error ? recErr.message : String(recErr);
+				writeLog(`[PV] Failed to restore hot water baseline after restart: ${msg}`, 'error');
+			}
+			try {
+				await adapter.syncConfigValue('heating_temperature', defaultHz);
+			} catch (recErr: unknown) {
+				recoveryComplete = false;
+				const msg = recErr instanceof Error ? recErr.message : String(recErr);
+				writeLog(`[PV] Failed to restore heating offset baseline after restart: ${msg}`, 'error');
+			}
 		}
 
-		if (dpActive) {
-			await adapter.setState(dpActive, { val: false, ack: true });
-		}
-		if (dpSince) {
-			await adapter.setState(dpSince, { val: '', ack: true });
+		if (recoveryComplete) {
+			if (dpActive) {
+				await adapter.setState(dpActive, { val: false, ack: true });
+			}
+			if (dpSince) {
+				await adapter.setState(dpSince, { val: '', ack: true });
+			}
 		}
 
 		const sensorIdsToSeed: string[] = [];
@@ -836,12 +902,14 @@ export function handlePvFeedInChange(adapter: LuxtronikAdapter, id: string, stat
 
 /**
  * Startet den dynamischen PV-Boost basierend auf den strikten Konfigurationswerten.
+ * Markiert den Boost nur dann als aktiv, wenn mindestens ein Sollwert erfolgreich auf die Hardware geschrieben wurde.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  */
 async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 	pvStartTimer = undefined;
 	if (pvIsBoostActive) {
+		syncFreshnessWatchdog(adapter);
 		return;
 	}
 
@@ -850,6 +918,7 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 	const sunBlock = getSunBlockStatus(adapter);
 	if (sunBlock !== 'none') {
 		writeLog(`[PV] Activation aborted: ${sunBlock === 'night' ? 'Night lock' : 'Sunset cutoff'} active.`, 'info');
+		syncFreshnessWatchdog(adapter);
 		return;
 	}
 
@@ -859,6 +928,7 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 
 	if (!mandatoryFresh) {
 		writeLog(`[PV] Activation aborted: ${staleReason}.`, 'warn');
+		syncFreshnessWatchdog(adapter);
 		return;
 	}
 
@@ -867,6 +937,7 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 			`[PV] Activation aborted: Current surplus (${totalSurplusW} W) is below start threshold (${thresholdStart} W).`,
 			'info',
 		);
+		syncFreshnessWatchdog(adapter);
 		return;
 	}
 
@@ -875,6 +946,15 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 			`[PV] Activation aborted: Real net surplus (${realSurplusW} W) < ${MIN_REAL_SURPLUS_FOR_START_W} W while WP power compensation (${Math.round(effectiveWpW)} W) is active.`,
 			'info',
 		);
+		syncFreshnessWatchdog(adapter);
+		return;
+	}
+
+	const boostWwAmount = Math.max(0, parseConfigFloat(config.pv_boost_ww, 0));
+	const boostHzAmount = Math.max(0, parseConfigFloat(config.pv_boost_hz, 0));
+	if (boostWwAmount <= 0 && boostHzAmount <= 0) {
+		writeLog('[PV] Activation skipped: Both hot water and heating boost amounts are configured to 0 K.', 'debug');
+		syncFreshnessWatchdog(adapter);
 		return;
 	}
 
@@ -892,7 +972,35 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 			`[PV] Timer finished. Activating boost logic with clean config base (WW: ${originalWw}°C, Hz: ${originalHz}K)...`,
 			'info',
 		);
-		await evaluatePvBoost(adapter, true);
+
+		let evalError: Error | null = null;
+		try {
+			await evaluatePvBoost(adapter, true);
+		} catch (err: unknown) {
+			evalError =
+				err instanceof Error
+					? err
+					: new Error(typeof err === 'string' ? err : 'Unexpected PV evaluation error');
+		}
+
+		// Wurde KEIN einziger Sollwert erfolgreich auf die Hardware geschrieben -> Boost nicht als aktiv markieren!
+		if (!activeBoostWwApplied && !activeBoostHzApplied) {
+			pvIsBoostActive = false;
+			pvWaitingForCycleEnd = false;
+			originalWw = null;
+			originalHz = null;
+			const msg = evalError ? evalError.message : 'no boost setpoint could be applied';
+			writeLog(`[PV] Activation failed (hardware write not confirmed): ${msg}`, 'error');
+			syncFreshnessWatchdog(adapter);
+			return;
+		}
+
+		if (evalError) {
+			writeLog(
+				`[PV] Partial activation: At least one boost setpoint was applied, but another failed (${evalError.message}).`,
+				'warn',
+			);
+		}
 
 		const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
 		const dpActive = getDpPath('pv_boost_active');
@@ -909,14 +1017,21 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 			await adapter.setState(dpLast, { val: nowStr, ack: true });
 		}
 	} catch (err: unknown) {
+		if (!activeBoostWwApplied && !activeBoostHzApplied) {
+			pvIsBoostActive = false;
+			originalWw = null;
+			originalHz = null;
+		}
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`[PV] Error activating boost: ${msg}`, 'error');
+	} finally {
+		syncFreshnessWatchdog(adapter);
 	}
 }
 
 /**
  * Evaluiert fortlaufend die Prioritäten und gibt das sekundäre Ziel frei, sobald das primäre Ziel erreicht ist.
- * Serialisiert parallele Aufrufe bei hochfrequenten Sensor-Updates.
+ * Serialisiert parallele Aufrufe und aktualisiert Erfolgsmerker ausschließlich nach bestätigtem Hardware-Schreiben.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  * @param forceReapply - Erzwingt das erneute Schreiben der PV-Sollwerte (z.B. nach einem Leerlauf-Reset).
@@ -933,6 +1048,8 @@ export async function evaluatePvBoost(adapter: LuxtronikAdapter, forceReapply = 
 	}
 
 	isEvaluatingPv = true;
+	let writeError: Error | null = null;
+
 	try {
 		const config = adapter.config as Record<string, any>;
 		const priority = config.pv_priority || 'both';
@@ -982,7 +1099,10 @@ export async function evaluatePvBoost(adapter: LuxtronikAdapter, forceReapply = 
 
 		const clampedWwTarget =
 			originalWw !== null
-				? Math.min(MAX_WW_TARGET_C, Math.max(MIN_WW_TARGET_C, Math.round((originalWw + boostWwAmount) * 10) / 10))
+				? Math.min(
+						MAX_WW_TARGET_C,
+						Math.max(MIN_WW_TARGET_C, Math.round((originalWw + boostWwAmount) * 10) / 10),
+					)
 				: null;
 		const clampedHzTarget =
 			originalHz !== null
@@ -1013,25 +1133,39 @@ export async function evaluatePvBoost(adapter: LuxtronikAdapter, forceReapply = 
 			shouldBoostHz = true;
 		}
 
+		// 1. Warmwasser-Sollwert anwenden oder zurücksetzen (Statusflag erst NACH bestätigtem Write ändern)
 		if (shouldBoostWw && boostWwAmount > 0 && clampedWwTarget !== null) {
 			if (!activeBoostWwApplied || forceReapply) {
-				await adapter.syncConfigValue('temperature_hot_water_target', clampedWwTarget);
-				if (!activeBoostWwApplied) {
-					activeBoostWwApplied = true;
-					writeLog(
-						`[PV] Priority logic: Applying Hot Water boost (+${boostWwAmount}K -> ${clampedWwTarget}°C).`,
-						'info',
-					);
+				try {
+					await adapter.syncConfigValue('temperature_hot_water_target', clampedWwTarget);
+					if (!activeBoostWwApplied) {
+						activeBoostWwApplied = true;
+						writeLog(
+							`[PV] Priority logic: Applying Hot Water boost (+${boostWwAmount}K -> ${clampedWwTarget}°C).`,
+							'info',
+						);
+					}
+				} catch (err: unknown) {
+					const errObj = err instanceof Error ? err : new Error(String(err));
+					writeError = writeError ?? errObj;
+					writeLog(`[PV] Failed to apply Hot Water boost: ${errObj.message}`, 'error');
 				}
 			}
 		} else if ((activeBoostWwApplied || forceReapply) && originalWw !== null) {
-			await adapter.syncConfigValue('temperature_hot_water_target', originalWw);
-			if (activeBoostWwApplied) {
-				activeBoostWwApplied = false;
-				writeLog(`[PV] Priority logic: Target reached. Revoking Hot Water boost.`, 'info');
+			try {
+				await adapter.syncConfigValue('temperature_hot_water_target', originalWw);
+				if (activeBoostWwApplied) {
+					activeBoostWwApplied = false;
+					writeLog(`[PV] Priority logic: Target reached. Revoking Hot Water boost.`, 'info');
+				}
+			} catch (err: unknown) {
+				const errObj = err instanceof Error ? err : new Error(String(err));
+				writeError = writeError ?? errObj;
+				writeLog(`[PV] Failed to revoke Hot Water boost: ${errObj.message}`, 'error');
 			}
 		}
 
+		// 2. Heizungs-Offset anwenden oder zurücksetzen (Statusflag erst NACH bestätigtem Write ändern)
 		if (shouldBoostHz && boostHzAmount > 0 && clampedHzTarget !== null) {
 			if (!activeBoostHzApplied || forceReapply) {
 				if (adapter.forcedHeatingBoostActive) {
@@ -1040,35 +1174,57 @@ export async function evaluatePvBoost(adapter: LuxtronikAdapter, forceReapply = 
 						'debug',
 					);
 				} else {
-					await adapter.syncConfigValue('heating_temperature', clampedHzTarget);
-					if (!activeBoostHzApplied) {
-						activeBoostHzApplied = true;
-						writeLog(
-							`[PV] Priority logic: Applying Heating boost (+${boostHzAmount}K -> ${clampedHzTarget}K).`,
-							'info',
-						);
+					try {
+						await adapter.syncConfigValue('heating_temperature', clampedHzTarget);
+						if (!activeBoostHzApplied) {
+							activeBoostHzApplied = true;
+							writeLog(
+								`[PV] Priority logic: Applying Heating boost (+${boostHzAmount}K -> ${clampedHzTarget}K).`,
+								'info',
+							);
+						}
+					} catch (err: unknown) {
+						const errObj = err instanceof Error ? err : new Error(String(err));
+						writeError = writeError ?? errObj;
+						writeLog(`[PV] Failed to apply Heating boost: ${errObj.message}`, 'error');
 					}
 				}
 			}
 		} else if ((activeBoostHzApplied || forceReapply) && originalHz !== null) {
 			if (!adapter.forcedHeatingBoostActive) {
-				await adapter.syncConfigValue('heating_temperature', originalHz);
-			}
-			if (activeBoostHzApplied) {
+				try {
+					await adapter.syncConfigValue('heating_temperature', originalHz);
+					if (activeBoostHzApplied) {
+						activeBoostHzApplied = false;
+						writeLog(`[PV] Priority logic: Target reached. Revoking Heating boost.`, 'info');
+					}
+				} catch (err: unknown) {
+					const errObj = err instanceof Error ? err : new Error(String(err));
+					writeError = writeError ?? errObj;
+					writeLog(`[PV] Failed to revoke Heating boost: ${errObj.message}`, 'error');
+				}
+			} else if (activeBoostHzApplied) {
 				activeBoostHzApplied = false;
 				writeLog(`[PV] Priority logic: Target reached. Revoking Heating boost.`, 'info');
 			}
 		}
+
+		if (writeError) {
+			throw writeError;
+		}
 	} catch (err: unknown) {
-		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`[PV] Error evaluating boost priority: ${msg}`, 'error');
+		if (err !== writeError) {
+			const msg = err instanceof Error ? err.message : String(err);
+			writeLog(`[PV] Error evaluating boost priority: ${msg}`, 'error');
+		}
+		throw err instanceof Error ? err : new Error(String(err));
 	} finally {
 		isEvaluatingPv = false;
 		if (pendingEvaluation && pvIsBoostActive && !pvWaitingForCycleEnd) {
 			const nextForce = pendingForceReapply;
 			pendingEvaluation = false;
 			pendingForceReapply = false;
-			void evaluatePvBoost(adapter, nextForce);
+			void evaluatePvBoost(adapter, nextForce).catch(() => undefined);
 		} else {
 			pendingEvaluation = false;
 			pendingForceReapply = false;
@@ -1077,11 +1233,18 @@ export async function evaluatePvBoost(adapter: LuxtronikAdapter, forceReapply = 
 }
 
 /**
- * Setzt die Werte hart auf die Konfigurations-Standards zurück.
+ * Setzt die Werte auf die Konfigurations-Standards zurück.
+ * Markiert den Boost nur dann als deaktiviert (`pvIsBoostActive = false`), wenn alle
+ * erforderlichen Hardware-Rücksetzungen bestätigt wurden.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  */
 async function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
+	if (isDeactivatingPv) {
+		return;
+	}
+	isDeactivatingPv = true;
+
 	try {
 		const config = adapter.config;
 
@@ -1091,9 +1254,34 @@ async function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
 
 		writeLog(`[PV] Reverting values to original base targets (WW: ${targetWw}°C, Hz: ${targetHz}K).`, 'info');
 
-		await adapter.syncConfigValue('temperature_hot_water_target', targetWw);
+		let firstError: Error | null = null;
+
+		try {
+			await adapter.syncConfigValue('temperature_hot_water_target', targetWw);
+			activeBoostWwApplied = false;
+		} catch (err: unknown) {
+			const errObj = err instanceof Error ? err : new Error(String(err));
+			firstError = firstError ?? errObj;
+			writeLog(`[PV] Failed to revert hot water target to ${targetWw}°C: ${errObj.message}`, 'error');
+		}
+
 		if (!adapter.forcedHeatingBoostActive) {
-			await adapter.syncConfigValue('heating_temperature', targetHz);
+			try {
+				await adapter.syncConfigValue('heating_temperature', targetHz);
+				activeBoostHzApplied = false;
+			} catch (err: unknown) {
+				const errObj = err instanceof Error ? err : new Error(String(err));
+				firstError = firstError ?? errObj;
+				writeLog(`[PV] Failed to revert heating offset to ${targetHz}K: ${errObj.message}`, 'error');
+			}
+		} else {
+			activeBoostHzApplied = false;
+		}
+
+		// Bei Schreibfehler Boost NICHT fälschlich als zurückgesetzt markieren -> Watchdog/nächster Lauf wiederholt!
+		if (firstError) {
+			pvWaitingForCycleEnd = false;
+			throw firstError;
 		}
 
 		pvIsBoostActive = false;
@@ -1115,6 +1303,10 @@ async function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`[PV] Error deactivating boost: ${msg}`, 'error');
+		throw err instanceof Error ? err : new Error(msg);
+	} finally {
+		isDeactivatingPv = false;
+		syncFreshnessWatchdog(adapter);
 	}
 }
 
@@ -1128,6 +1320,7 @@ async function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
 async function initiateDeactivation(adapter: LuxtronikAdapter): Promise<void> {
 	pvStopTimer = undefined;
 	if (!pvIsBoostActive) {
+		syncFreshnessWatchdog(adapter);
 		return;
 	}
 
@@ -1147,15 +1340,27 @@ async function initiateDeactivation(adapter: LuxtronikAdapter): Promise<void> {
 			]);
 			const bzVal = bzState && bzState.val !== null ? Number(bzState.val) : 5;
 
-			// 1. Inaktive Betriebsart IMMER sofort auf Normalwert zurücksetzen!
+			// 1. Inaktive Betriebsart IMMER sofort auf Normalwert zurücksetzen (Flag erst nach Erfolg löschen)
 			if (bzVal === 0 || bzVal === 4) {
-				await adapter.syncConfigValue('temperature_hot_water_target', targetWw);
-				activeBoostWwApplied = false;
+				try {
+					await adapter.syncConfigValue('temperature_hot_water_target', targetWw);
+					activeBoostWwApplied = false;
+				} catch (wwErr: unknown) {
+					const msg = wwErr instanceof Error ? wwErr.message : String(wwErr);
+					writeLog(`[PV] Failed to reset inactive hot water target: ${msg}`, 'error');
+				}
 			} else if (bzVal === 1) {
 				if (!adapter.forcedHeatingBoostActive) {
-					await adapter.syncConfigValue('heating_temperature', targetHz);
+					try {
+						await adapter.syncConfigValue('heating_temperature', targetHz);
+						activeBoostHzApplied = false;
+					} catch (hzErr: unknown) {
+						const msg = hzErr instanceof Error ? hzErr.message : String(hzErr);
+						writeLog(`[PV] Failed to reset inactive heating offset: ${msg}`, 'error');
+					}
+				} else {
+					activeBoostHzApplied = false;
 				}
-				activeBoostHzApplied = false;
 			}
 
 			// 2. Mindestlaufzeit-Schutz nur wenn der Verdichter tatsächlich läuft und < 10 Min Laufzeit hat
@@ -1175,8 +1380,9 @@ async function initiateDeactivation(adapter: LuxtronikAdapter): Promise<void> {
 				pvWaitingForCycleEnd = true;
 				pvStopTimer = adapter.setTimeout(() => {
 					pvStopTimer = undefined;
-					void deactivateBoost(adapter);
+					void deactivateBoost(adapter).catch(() => undefined);
 				}, remainingMs);
+				syncFreshnessWatchdog(adapter);
 				return;
 			}
 		} catch (err: unknown) {
@@ -1185,7 +1391,7 @@ async function initiateDeactivation(adapter: LuxtronikAdapter): Promise<void> {
 		}
 	}
 
-	await deactivateBoost(adapter);
+	await deactivateBoost(adapter).catch(() => undefined);
 }
 
 /**
@@ -1201,7 +1407,7 @@ export async function handlePvCycleCheck(adapter: LuxtronikAdapter, newBzVal: nu
 			pvStopTimer = undefined;
 		}
 		writeLog('[PV] Compressor finished cycle (Status: 5). Resetting PV boost targets now.', 'info');
-		await deactivateBoost(adapter);
+		await deactivateBoost(adapter).catch(() => undefined);
 	}
 }
 
@@ -1219,9 +1425,14 @@ export async function forceResetPvBoost(adapter: LuxtronikAdapter): Promise<void
 		adapter.clearTimeout(pvStopTimer);
 		pvStopTimer = undefined;
 	}
+	stopFreshnessWatchdog(adapter);
 
 	if (pvIsBoostActive || pvWaitingForCycleEnd) {
 		writeLog('[PV] Manual override / shutdown triggered. Cancelling active PV boost...', 'info');
-		await deactivateBoost(adapter);
+		try {
+			await deactivateBoost(adapter);
+		} finally {
+			stopFreshnessWatchdog(adapter);
+		}
 	}
 }

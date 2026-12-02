@@ -34,10 +34,9 @@ interface BucketBooking {
 	deltaThermal: number;
 }
 
-interface AppliedBucketRollback {
-	category: CopCategory;
-	prevPower: number;
-	prevThermal: number;
+interface AppliedStateWrite {
+	id: string;
+	prevVal: ioBroker.StateValue;
 }
 
 /**
@@ -171,7 +170,7 @@ async function ensureCopObject(adapter: LuxtronikAdapter, id: string, obj: ioBro
 
 /**
  * Berechnet das Zählerdelta rein lesend (OHNE den Referenzzähler vorab zu überschreiben).
- * Der Referenzzähler wird erst nach erfolgreicher Buchung aller Verbrauchsspeicher fortgeschrieben.
+ * Der Referenzzähler wird erst gemeinsam mit allen Verbrauchsspeichern transaktional fortgeschrieben.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param id Die interne Referenz-State-ID.
@@ -257,37 +256,10 @@ async function planMeterDelta(
 }
 
 /**
- * Schreibt die geplanten Referenzzähler erst nach erfolgreicher Buchung aller Buckets fort.
- *
- * @param adapter Die Instanz des ioBroker-Adapters.
- * @param plans Alle berechneten Zählerpläne dieses Polls.
- */
-async function commitMeterReferences(adapter: LuxtronikAdapter, plans: MeterDeltaPlan[]): Promise<void> {
-	const streaks = getDecreaseStreakMap(adapter);
-
-	for (const plan of plans) {
-		if (plan.shouldCommitRef && plan.nextRef !== null) {
-			await adapter.setState(plan.id, { val: plan.nextRef, ack: true });
-			if (plan.resetConfirmed) {
-				writeLog(
-					`[COP] Meter reset confirmed for '${plan.id}' (${plan.prevRef} -> ${plan.nextRef} kWh). Re-seeding reference value.`,
-					'info',
-				);
-			}
-		}
-
-		if (plan.nextDecreaseStreak > 0) {
-			streaks.set(plan.id, plan.nextDecreaseStreak);
-		} else {
-			streaks.delete(plan.id);
-		}
-	}
-}
-
-/**
  * Führt alle Bucket-Buchungen und das anschließende Fortschreiben der Referenzzähler gemeinsam aus.
- * Schlägt ein Datenbank-Schreibzugriff fehl, werden bereits gebuchte Buckets zurückgerollt und die
- * Referenzzähler unverändert belassen, sodass der nächste Poll die Energieverlust-frei wiederholt.
+ * Schlägt ein beliebiger Datenbank-Schreibzugriff (Bucket ODER Referenz) fehl, werden sämtliche
+ * bereits geschriebenen Buckets UND Referenzzähler in umgekehrter Reihenfolge zurückgesetzt,
+ * sodass der nächste Poll die Energie vollständig und verlustfrei wiederholen kann.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param bookings Liste der zu buchenden Energie-Deltas.
@@ -298,9 +270,10 @@ async function executeAtomicBookingsAndCommit(
 	bookings: BucketBooking[],
 	plans: MeterDeltaPlan[],
 ): Promise<void> {
-	const applied: AppliedBucketRollback[] = [];
+	const appliedWrites: AppliedStateWrite[] = [];
 
 	try {
+		// 1. Energie-Buckets fortschreiben und jeden einzelnen State-Write für Rollback protokollieren
 		for (const booking of bookings) {
 			const prevPower = await getAbsoluteValue(adapter, booking.category, 'power');
 			const prevThermal = await getAbsoluteValue(adapter, booking.category, 'thermal');
@@ -309,38 +282,44 @@ async function executeAtomicBookingsAndCommit(
 			const thermalId = `hidden.cop_buckets.${booking.category}_thermal_absolute`;
 
 			await adapter.setState(powerId, { val: prevPower + booking.deltaPower, ack: true });
-			try {
-				await adapter.setState(thermalId, { val: prevThermal + booking.deltaThermal, ack: true });
-			} catch (thermalErr: unknown) {
-				// Best-Effort-Rollback des bereits geschriebenen Strom-Buckets
-				try {
-					await adapter.setState(powerId, { val: prevPower, ack: true });
-				} catch {
-					/* ignore secondary rollback error */
-				}
-				throw thermalErr;
-			}
+			appliedWrites.push({ id: powerId, prevVal: prevPower });
 
-			applied.push({ category: booking.category, prevPower, prevThermal });
+			await adapter.setState(thermalId, { val: prevThermal + booking.deltaThermal, ack: true });
+			appliedWrites.push({ id: thermalId, prevVal: prevThermal });
 		}
 
-		// Erst nachdem ALLE Bucket-Buchungen erfolgreich waren, Referenzzähler fortschreiben
-		await commitMeterReferences(adapter, plans);
+		// 2. Referenzzähler fortschreiben und ebenfalls für Rollback protokollieren
+		for (const plan of plans) {
+			if (plan.shouldCommitRef && plan.nextRef !== null) {
+				await adapter.setState(plan.id, { val: plan.nextRef, ack: true });
+				appliedWrites.push({ id: plan.id, prevVal: plan.prevRef });
+			}
+		}
+
+		// 3. Erst nach vollständig erfolgreichem Commit aller DB-Writes die In-Memory-Streaks & Logs übernehmen
+		const streaks = getDecreaseStreakMap(adapter);
+		for (const plan of plans) {
+			if (plan.shouldCommitRef && plan.nextRef !== null && plan.resetConfirmed) {
+				writeLog(
+					`[COP] Meter reset confirmed for '${plan.id}' (${plan.prevRef} -> ${plan.nextRef} kWh). Re-seeding reference value.`,
+					'info',
+				);
+			}
+			if (plan.nextDecreaseStreak > 0) {
+				streaks.set(plan.id, plan.nextDecreaseStreak);
+			} else {
+				streaks.delete(plan.id);
+			}
+		}
 	} catch (err: unknown) {
-		// Rollback aller in diesem Poll bereits geschriebenen Buckets, damit der nächste Poll exakt wiederholen kann
-		for (const entry of applied.reverse()) {
+		// Vollständiger Rollback aller bereits geschriebenen Referenzen UND Buckets (LIFO)
+		for (let i = appliedWrites.length - 1; i >= 0; i--) {
+			const entry = appliedWrites[i];
 			try {
-				await adapter.setState(`hidden.cop_buckets.${entry.category}_power_absolute`, {
-					val: entry.prevPower,
-					ack: true,
-				});
-				await adapter.setState(`hidden.cop_buckets.${entry.category}_thermal_absolute`, {
-					val: entry.prevThermal,
-					ack: true,
-				});
+				await adapter.setState(entry.id, { val: entry.prevVal, ack: true });
 			} catch (rbErr: unknown) {
 				const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
-				writeLog(`[COP] Rollback failed for bucket '${entry.category}': ${rbMsg}`, 'error');
+				writeLog(`[COP] Rollback failed for state '${entry.id}': ${rbMsg}`, 'error');
 			}
 		}
 		throw err;
@@ -658,7 +637,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			}
 		}
 
-		// 6. ATOMARE BUCHUNG & REFERENZ-COMMIT (bei DB-Fehler Rollback -> kein dauerhafter kWh-Verlust)
+		// 6. ATOMARE BUCHUNG & REFERENZ-COMMIT (bei DB-Fehler vollständiger Rollback inkl. Referenzen)
 		await executeAtomicBookingsAndCommit(adapter, bookings, plans);
 
 		// 7. LIVE COP / EER BERECHNEN UND SCHREIBEN
@@ -953,8 +932,7 @@ async function calculateAndWriteCop(adapter: LuxtronikAdapter, category: string)
 	const { entries: history, wasRepaired } = parseHistory7d(hState?.val, historyId);
 
 	if (wasRepaired) {
-		const repaired =
-			history.length > 0 ? history : [{ power: currentPower, thermal: currentThermal }];
+		const repaired = history.length > 0 ? history : [{ power: currentPower, thermal: currentThermal }];
 		await adapter.setState(historyId, { val: JSON.stringify(repaired), ack: true });
 	}
 
