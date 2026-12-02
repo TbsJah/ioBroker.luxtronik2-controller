@@ -237,8 +237,10 @@
     "heating_manifolds": [],
     "pv_grid_import_dp": "",
     "pv_battery_discharge_dp": "",
+    "autoBackupActive": false,
+    "autoBackupCron": "0 2 * * *",
     "autoBackupMaxFiles": 0,
-		"autoBackupRetentionDays": 0
+    "autoBackupRetentionDays": 0
   },
   "notifications": [
     {
