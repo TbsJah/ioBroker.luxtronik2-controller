@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.0.1 (2026-12-03)
 
 - Hardened ZIP shutoff handling and timer safety in `src/zipManager.ts`: prevented state-change feedback loops on failed stops by always acknowledging `Activate_Zip` (`ack: true`), keeping unconfirmed stops visible via `Virtual_ZIP_Status = true`, and scheduling bounded backoff retries (max. 3 attempts: 5 s / 10 s / 15 s); guaranteed automatic shutoff timers independently of database/display state writes (`Virtual_ZIP_Remaining_Time`) and replaced existing timers only after scheduling the new timer
 - Fixed concurrent PV evaluations and Compact-Mode instance isolation in `src/pvManager.ts`, `src/actionHandlers.ts`, `src/logger.ts`, and `src/main.ts`: concurrent `evaluatePvBoost()` and `deactivateBoost()` calls now await the actual pending hardware operation and propagate its result or error; moved all PV runtime state, timers, and sensor caches into per-instance `WeakMap` storage (`isPvBoostActive(adapter)`, `isPvWaitingForCycleEnd(adapter)`) and refactored `logger.ts` with per-instance `WeakMap` + `AsyncLocalStorage` contexts (`runWithLoggerContext`, `unregisterLogger`)
@@ -144,11 +143,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Added Cooling efficiency tracking (**EER / SEER**) under `Information.16_Efficiency.Cooling.*` (_Today_, _Last 7 Days_, _Current Month_, _Current Year_) in `copManager.ts` and `<luxtronik-cop-cockpit>`, cleanly separating cooling cycles (`WP_BZ_akt = 7`) from the heating/DHW `Total` COP/JAZ bucket so summer cooling power does not skew annual heating efficiency
 - Fixed PV sunset cutoff (`src/pvManager.ts`) across midnight by calculating both local sunrise and sunset (blocking new PV boost starts from `sunset - buffer` through `sunrise` instead of unlocking at `00:00`) and added an astronomical night fail-safe to automatically deactivate lingering boosts after sunset
 - Added optional separate datapoints for grid import (`pv_grid_import_dp`) and battery discharge (`pv_battery_discharge_dp`) in the PV surplus configuration so unidirectional export/charge meters can be balanced accurately alongside heat pump power compensation, plus detailed `(Grid / Bat / WP)` surplus breakdown logging
-
-### 1.5.1 (2026-12-01)
-
-- Fixed false short-circuit warnings in `HeatingCircuitManager` during heat pump idle/standstill by gating hydraulic evaluations behind a valid snapshot or active stable heating cycle (added `waiting_cycle` status) and requiring a positive return temperature deviation above average instead of triggering on low spread alone
-- Updated `<luxtronik-heating-circuits>` to display a neutral `Warte auf Takt` badge for `waiting_cycle` and exclude waiting circuits from the issues-only filter
 
 ## License
 
