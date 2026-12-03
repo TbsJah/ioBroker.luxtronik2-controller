@@ -143,6 +143,10 @@ interface CircuitRuntime {
 }
 
 const BASE_FOLDER = 'Information.18_HeatingCircuits';
+/** Zeitfenster zum Bündeln schneller Fremd-Sensor-Updates (ms) */
+const SENSOR_DEBOUNCE_MS = 300;
+/** Obergrenze der Verzögerung bei durchgehenden Sensor-Bursts (ms) */
+const SENSOR_MAX_DEBOUNCE_WAIT_MS = 1000;
 
 /**
  * Erzeugt einen ioBroker-kompatiblen Kanalnamen aus einer Bezeichnung.
@@ -230,10 +234,13 @@ export class HeatingCircuitManager {
 
 	/** Cache zuletzt geschriebener State-Werte zur Reduzierung unnötiger DB-Writes */
 	private lastPublishedValues = new Map<string, ioBroker.StateValue>();
-	/** Serialisierungs- und Bündelungs-Zustand für parallele/schnelle Sensor-Updates */
+	/** Serialisierungs- und zeitlicher Debounce-Zustand für schnelle Sensor-Bursts */
 	private isRecalculating = false;
 	private recalcPending = false;
-	private pendingBatchPromise: Promise<void> | null = null;
+	private debounceTimer: ioBroker.Timeout | undefined;
+	private debounceFirstRequestTs: number | null = null;
+	private debouncePromise: Promise<void> | null = null;
+	private debounceResolvers: Array<() => void> = [];
 	private followUpPromise: Promise<void> | null = null;
 	private followUpResolvers: Array<() => void> = [];
 
@@ -244,6 +251,23 @@ export class HeatingCircuitManager {
 	 */
 	public constructor(adapter: LuxtronikAdapter) {
 		this.adapter = adapter;
+	}
+
+	/**
+	 * Räumt offene Debounce-Timer beim Adapter-Shutdown sauber auf.
+	 */
+	public dispose(): void {
+		if (this.debounceTimer) {
+			this.adapter.clearTimeout(this.debounceTimer);
+			this.debounceTimer = undefined;
+		}
+		this.debounceFirstRequestTs = null;
+		const resolvers = this.debounceResolvers;
+		this.debounceResolvers = [];
+		this.debouncePromise = null;
+		for (const resolve of resolvers) {
+			resolve();
+		}
 	}
 
 	/**
@@ -409,12 +433,12 @@ export class HeatingCircuitManager {
 		this.adapter.log.info(
 			`[HeatingCircuits] Initialized ${this.circuits.length} active heating circuits across ${this.manifolds.length} configured manifolds.`,
 		);
-		await this.scheduleRecalculate();
+		await this.scheduleRecalculate(true);
 	}
 
 	/**
 	 * Verarbeitet eingehende Änderungen abonnierter Fremd-States aus onStateChange().
-	 * Behält den zuletzt bekannten Heizbetrieb bei und bündelt/serialisiert parallele Updates.
+	 * Behält den zuletzt bekannten Heizbetrieb bei und bündelt schnelle Updates zeitlich (300 ms Debounce).
 	 *
 	 * @param id - Vollständige ioBroker-State-ID
 	 * @param state - Neuer State
@@ -425,7 +449,7 @@ export class HeatingCircuitManager {
 		}
 		const matched = this.applyForeignValue(id, state);
 		if (matched) {
-			await this.scheduleRecalculate();
+			await this.scheduleRecalculate(false);
 		}
 		return matched;
 	}
@@ -465,23 +489,80 @@ export class HeatingCircuitManager {
 			this.isStableHeating = false;
 		}
 
-		await this.scheduleRecalculate();
+		await this.scheduleRecalculate(true);
 	}
 
 	/**
-	 * Bündelt gleichzeitig eintreffende Neuberechnungen in einem Microtask und serialisiert
-	 * aufeinanderfolgende Läufe (Single-Flight mit maximal einem nachgelagerten Durchlauf).
+	 * Bündelt Fremd-Sensor-Updates über ein zeitliches Debounce-Fenster (300 ms, max. 1000 ms),
+	 * während Poll-Zyklen und Initialisierung sofort flushen und wartende Sensor-Aufrufe mitauflösen.
+	 *
+	 * @param immediate - Bei true wird ohne Debounce-Wartezeit sofort neu berechnet
 	 */
-	private scheduleRecalculate(): Promise<void> {
-		if (!this.pendingBatchPromise) {
-			this.pendingBatchPromise = new Promise<void>(resolve => {
-				queueMicrotask(() => {
-					this.pendingBatchPromise = null;
-					void this.runSerializedRecalculate().finally(resolve);
-				});
+	private scheduleRecalculate(immediate = false): Promise<void> {
+		if (immediate) {
+			if (this.debounceTimer) {
+				this.adapter.clearTimeout(this.debounceTimer);
+				this.debounceTimer = undefined;
+			}
+			this.debounceFirstRequestTs = null;
+			const pendingResolvers = this.debounceResolvers;
+			this.debounceResolvers = [];
+			this.debouncePromise = null;
+
+			return this.runSerializedRecalculate().finally(() => {
+				for (const resolve of pendingResolvers) {
+					resolve();
+				}
 			});
 		}
-		return this.pendingBatchPromise;
+
+		if (!this.debouncePromise) {
+			this.debouncePromise = new Promise<void>(resolve => {
+				this.debounceResolvers.push(resolve);
+			});
+		}
+
+		const now = Date.now();
+		if (this.debounceFirstRequestTs === null) {
+			this.debounceFirstRequestTs = now;
+		}
+		const elapsed = now - this.debounceFirstRequestTs;
+		const delayMs = Math.max(0, Math.min(SENSOR_DEBOUNCE_MS, SENSOR_MAX_DEBOUNCE_WAIT_MS - elapsed));
+
+		if (this.debounceTimer) {
+			this.adapter.clearTimeout(this.debounceTimer);
+			this.debounceTimer = undefined;
+		}
+
+		const timerHandle = this.adapter.setTimeout(() => {
+			this.debounceTimer = undefined;
+			this.debounceFirstRequestTs = null;
+			const resolvers = this.debounceResolvers;
+			this.debounceResolvers = [];
+			this.debouncePromise = null;
+
+			void this.runSerializedRecalculate().finally(() => {
+				for (const resolve of resolvers) {
+					resolve();
+				}
+			});
+		}, delayMs);
+
+		if (timerHandle) {
+			this.debounceTimer = timerHandle;
+		} else {
+			// Fallback (z. B. während Shutdown, wenn adapter.setTimeout undefined liefert)
+			this.debounceFirstRequestTs = null;
+			const resolvers = this.debounceResolvers;
+			this.debounceResolvers = [];
+			this.debouncePromise = null;
+			for (const resolve of resolvers) {
+				resolve();
+			}
+			return Promise.resolve();
+		}
+
+		return this.debouncePromise;
 	}
 
 	/**
@@ -625,7 +706,6 @@ export class HeatingCircuitManager {
 		);
 		const calculatedTotalFlowLph = Math.round(calculatedTotalFlowLpm * 60);
 
-		// Live-Durchfluss aus Verteilern summieren (falls konfiguriert)
 		let manifoldLiveFlowSum = 0;
 		for (const m of this.manifolds) {
 			if (m.rawFlow !== null && m.rawFlow > 0) {
@@ -657,7 +737,6 @@ export class HeatingCircuitManager {
 							? 'calculated'
 							: 'none';
 
-		// 1. Längste Durchlaufzeit ermitteln -> dynamische Einschwingzeit berechnen
 		let maxTransitMin = 0;
 		for (const c of this.circuits) {
 			const lengthM = Math.max(0, c.cfg.lengthM ?? 0);
@@ -691,7 +770,6 @@ export class HeatingCircuitManager {
 		}
 		const captureSnapshot = this.isStableHeating;
 
-		// 2. Live-Werte & ggf. stabilen Snapshot aktualisieren
 		if (captureSnapshot) {
 			this.lastStableSnapshotTs = now;
 		}
@@ -708,7 +786,6 @@ export class HeatingCircuitManager {
 			}
 		}
 
-		// 3. Mittelwert der Rücklauftemperaturen bestimmen
 		const refReturns: number[] = [];
 		for (const c of this.circuits) {
 			const liveCorr = c.rawReturn !== null ? c.rawReturn + (c.cfg.offset ?? 0) : null;
@@ -723,7 +800,6 @@ export class HeatingCircuitManager {
 		const maxReturnSpread =
 			refReturns.length >= 2 ? roundTo(Math.max(...refReturns) - Math.min(...refReturns), 2) : 0;
 
-		// 4. Einzelkreise bewerten & nur geänderte States schreiben
 		const summary: CircuitSnapshotEntry[] = [];
 		const writes: Promise<unknown>[] = [];
 
@@ -749,7 +825,6 @@ export class HeatingCircuitManager {
 					: null;
 			const curFlow = c.cfg.currentFlowLpm && c.cfg.currentFlowLpm > 0 ? c.cfg.currentFlowLpm : null;
 
-			// Wasserinhalt, Durchlaufzeit, Strömungsgeschwindigkeit & Ankunft der Wärmefront
 			const waterVolumeL = lengthM > 0 ? roundTo(lengthM * literPerMeter, 2) : null;
 			const flowForTransit = curFlow ?? recFlow;
 			const transitTimeMin =
@@ -842,7 +917,6 @@ export class HeatingCircuitManager {
 			writes.push(this.publishStateIfChanged(`${base}.recommendation`, recommendation));
 		}
 
-		// 5. Verteiler-Zusammenfassung (EG, OG, ...) berechnen & nur geänderte States schreiben
 		const manifoldSummaries: ManifoldSnapshotEntry[] = [];
 		const seenManifoldKeys = new Set<string>();
 
@@ -907,7 +981,6 @@ export class HeatingCircuitManager {
 			}
 		}
 
-		// Falls Kreise einen Verteilernamen tragen, der nicht in heating_manifolds steht, virtuell gruppieren
 		for (const c of this.circuits) {
 			if (c.manifoldKey && !seenManifoldKeys.has(c.manifoldKey)) {
 				seenManifoldKeys.add(c.manifoldKey);
@@ -917,7 +990,6 @@ export class HeatingCircuitManager {
 			}
 		}
 
-		// 6. Globale Kennzahlen & JSON-Payload für das Web Component
 		const elapsedMin =
 			this.heatingStartTs !== null ? roundTo(Math.max(0, (now - this.heatingStartTs) / 60_000), 1) : 0;
 
@@ -980,7 +1052,6 @@ export class HeatingCircuitManager {
 			return { status: 'no_data', recommendation: 'Warte auf Messwerte' };
 		}
 
-		// Kein stabiler Heiztakt / Snapshot vorhanden -> keine Hydraulik-Diagnose auf Stillstandswerten
 		if (!hasValidHydraulicBasis) {
 			if (roomDev !== null) {
 				if (roomDev >= 0.5) {
@@ -997,7 +1068,6 @@ export class HeatingCircuitManager {
 			return { status: 'waiting_cycle', recommendation: 'Warte auf stabilen Heiztakt für Hydraulik-Abgleich' };
 		}
 
-		// 1. Kombinierte Bewertung mit Raumtemperatur (Thermik hat Vorrang)
 		if (roomDev !== null) {
 			if (roomDev >= 0.5) {
 				if (devToAvg !== null && devToAvg >= 0.5) {
@@ -1014,7 +1084,6 @@ export class HeatingCircuitManager {
 					recommendation: 'Raum zu kalt trotz gutem RL → Heizkurve prüfen',
 				};
 			}
-			// Kurzschluss-Verdacht nur, wenn der Kreis wirklich wärmer als der Durchschnitt ist
 			if (devToAvg !== null && (devToAvg >= 1.5 || (devToAvg >= 0.8 && spread !== null && spread <= 2.0))) {
 				return {
 					status: 'warn_shortcircuit',
@@ -1024,7 +1093,6 @@ export class HeatingCircuitManager {
 			return { status: 'ok', recommendation: 'Thermisch im Ziel' };
 		}
 
-		// 2. Reiner Hydraulik-Fallback ohne Raum-Sensor (relativ zum Mittelwert)
 		const lowSpreadLimit = Math.min(2.0, targetSpread - 2.0);
 		if (
 			devToAvg !== null &&

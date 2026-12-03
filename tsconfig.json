@@ -8,6 +8,7 @@
 		// the compilation is configured in tsconfig.build.json
 		"rootDir": "./src",
 		"noEmit": true,
+		"types": ["node", "mocha"],
 
 		// check JS files, but do not compile them => tsconfig.build.json
 		"allowJs": true,

@@ -1,7 +1,7 @@
 import type { AdapterInstance } from '@iobroker/adapter-core';
 import { ERROR_CODES, HP_TYPES, OUTAGE_CODES, STATE_HEATING, STATE_LINE_1, STATE_LINE_2, STATE_LINE_3 } from './codes';
 import { writeLog } from './logger';
-import { type CustomStateConfig, parseCustomFactor, sanitizeName } from './objectManager';
+import { getValidatedCustomStates, parseCustomFactor } from './objectManager';
 import { getDpPath, getLuxIdByKey } from './stateMapping';
 
 const SUM_ZERO_RESET_CONFIRM_POLLS = 3;
@@ -110,7 +110,6 @@ async function calculateSum(
 				? Math.round((rawParamsCache[1059] / 10) * 100) / 100
 				: 0;
 
-		// Fallback auf rawValues nur für fehlende (deaktivierte) Einzel-States
 		if (rawValues && rawIndex1 !== undefined && val1 === null) {
 			const rawVal1 = rawValues[rawIndex1];
 			if (typeof rawVal1 === 'number' && Number.isFinite(rawVal1) && rawVal1 >= 0) {
@@ -128,7 +127,6 @@ async function calculateSum(
 			}
 		}
 
-		// Fehlt eine der beiden Quellen komplett, Gesamtsumme nicht mit einer Teilsumme verfälschen
 		if (val1 === null || val2 === null) {
 			return;
 		}
@@ -139,24 +137,28 @@ async function calculateSum(
 
 		if (currentVal !== null && newSum < currentVal) {
 			if (newSum === 0) {
-				// Reiner 0-Einbruch: gegen kurzzeitige Auslese-Ausreißer entprellen
 				const nextStreak = (streaks.get(targetId) ?? 0) + 1;
 				if (nextStreak < SUM_ZERO_RESET_CONFIRM_POLLS) {
 					streaks.set(targetId, nextStreak);
 					writeLog(
 						`Ignored transient zero drop for ${logName} (${currentVal} -> 0 kWh, ${nextStreak}/${SUM_ZERO_RESET_CONFIRM_POLLS}).`,
 						'debug',
+						adapter,
 					);
 					return;
 				}
 				streaks.delete(targetId);
-				writeLog(`Confirmed zero meter reset for ${logName} (${currentVal} -> 0 kWh). Updating total.`, 'info');
+				writeLog(
+					`Confirmed zero meter reset for ${logName} (${currentVal} -> 0 kWh). Updating total.`,
+					'info',
+					adapter,
+				);
 			} else {
-				// Beide Quellen liefern gültige positive Werte (z. B. nach echtem Zähler-Reset oder ZWE-Umschaltung)
 				streaks.delete(targetId);
 				writeLog(
 					`Detected meter reset or adjustment for ${logName} (${currentVal} -> ${newSum} kWh). Updating total.`,
 					'info',
+					adapter,
 				);
 			}
 		} else {
@@ -166,7 +168,7 @@ async function calculateSum(
 		await adapter.setStateChangedAsync(targetId, newSum, true);
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error calculating ${logName}: ${msg}`, 'error');
+		writeLog(`Error calculating ${logName}: ${msg}`, 'error', adapter);
 	}
 }
 
@@ -289,11 +291,11 @@ async function updateHistory(
 
 		const result = await adapter.setStateChangedAsync(targetStateId, { val: jsonStr, ack: true });
 		if (result && (result as any).numChanges > 0) {
-			writeLog(`History for ${targetStateId} updated from raw data.`, 'info');
+			writeLog(`History for ${targetStateId} updated from raw data.`, 'info', adapter);
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error updating history: ${msg}`, 'error');
+		writeLog(`Error updating history: ${msg}`, 'error', adapter);
 	}
 }
 
@@ -371,7 +373,7 @@ export async function calculateTemperatureSpread(adapter: AdapterInstance): Prom
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error calculating temperature spread: ${msg}`, 'error');
+		writeLog(`Error calculating temperature spread: ${msg}`, 'error', adapter);
 	}
 }
 
@@ -392,15 +394,11 @@ export async function updateStatusStrings(
 		const config = adapter.config as any;
 		const lang = config.language === 'de' ? 'de' : 'en';
 
-		// ==========================================
-		// 1. ZEIT- UND DAUERBERECHNUNG (GLOBAL)
-		// ==========================================
 		let zeitSec = rawValues[120];
 		const codeZ1 = rawValues[117];
 		const codeZ3 = rawValues[119];
 		const isModernFirmware = (codeZ1 === undefined || codeZ1 === 0) && (codeZ3 === undefined || codeZ3 === 0);
 
-		// FW 3.x Fallback: Wenn zeitSec fehlt, berechnen wir es aus der letzten Statusänderung
 		if (isModernFirmware && (zeitSec === undefined || zeitSec === 0)) {
 			const bzState = await adapter.getStateAsync(getDpPath('WP_BZ_akt'));
 			if (bzState && bzState.lc) {
@@ -410,21 +408,16 @@ export async function updateStatusStrings(
 			}
 		}
 
-		// HH:MM:SS Format (z.B. für FW 2.x und heatpump_duration)
 		const h = Math.floor((zeitSec || 0) / 3600);
 		const m = Math.floor(((zeitSec || 0) % 3600) / 60);
 		const s = (zeitSec || 0) % 60;
 		const zeitStringDuration = `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
 
-		// Ausgeschriebenes Format (z.B. für FW 3.x und Kühlung)
 		const hText = lang === 'de' ? (h === 1 ? 'Stunde' : 'Stunden') : h === 1 ? 'hour' : 'hours';
 		const mText = lang === 'de' ? (m === 1 ? 'Minute' : 'Minuten') : m === 1 ? 'minute' : 'minutes';
 		const sText = lang === 'de' ? (s === 1 ? 'Sekunde' : 'Sekunden') : s === 1 ? 'second' : 'seconds';
 		const zeitStringText = `${h} ${hText} ${m} ${mText} ${s} ${sText}`;
 
-		// ==========================================
-		// 2. STATUS HEIZUNG BERECHNEN
-		// ==========================================
 		const line1Map = STATE_LINE_1[lang] || STATE_LINE_1.en;
 		const line2Map = STATE_LINE_2[lang] || STATE_LINE_2.en;
 		const line3Map = STATE_LINE_3[lang] || STATE_LINE_3.en;
@@ -441,7 +434,6 @@ export async function updateStatusStrings(
 		const thresholdHeatingLimit = (rawParams[getLuxIdByKey('thresholdHeatingLimit')] ?? 15) / 10;
 		const temperature_target_return = (rawValues[getLuxIdByKey('temperature_target_return')] ?? 15) / 10;
 
-		// Parallelverschiebung auslesen
 		const Parallelverschiebung = (rawParams[getLuxIdByKey('heating_temperature')] ?? 0) / 10;
 
 		let heatingStr = stateHeatingMap[opStateHeatingVal] || `Unknown (${opStateHeatingVal})`;
@@ -451,7 +443,6 @@ export async function updateStatusStrings(
 		} else if (opStateHeatingVal === 4) {
 			heatingStr += ` (Target 20 °C)`;
 		} else if (opStateHeatingVal === 0 || opStateHeatingVal === 1) {
-			// Prüfen, ob eigentlich Heizgrenze / Frostschutz aktiv ist
 			if (HeatingLimit === 1 && Mitteltemperatur > thresholdHeatingLimit) {
 				if (Außentemperatur < 10) {
 					const textFrost = lang === 'de' ? 'Frostschutz' : 'Frost protection';
@@ -461,7 +452,6 @@ export async function updateStatusStrings(
 					heatingStr = `${text} ${temperature_target_return} °C`;
 				}
 			} else if (opStateHeatingVal === 0) {
-				// Zustand 0: Laut Luxtronik-Uhrzeit befindet sich die Anlage im "Absenk"-Zeitfenster
 				if (Absenkung !== 0) {
 					const vorzeichen = Absenkung > 0 ? '-' : '+';
 					heatingStr = `${stateHeatingMap[0]} ${vorzeichen}${Math.abs(Absenkung)} °C`;
@@ -469,7 +459,6 @@ export async function updateStatusStrings(
 					heatingStr = lang === 'de' ? 'Normal (Zeitprogramm)' : 'Normal (Timer)';
 				}
 			} else if (opStateHeatingVal === 1) {
-				// Zustand 1: Laut Luxtronik-Uhrzeit befindet sich die Anlage im "Normal"-Zeitfenster
 				heatingStr = stateHeatingMap[1] || 'Normal';
 
 				if (BetriebsartHeizung === 0 && Außentemperatur < AbsenkungMax) {
@@ -478,7 +467,6 @@ export async function updateStatusStrings(
 				}
 			}
 
-			// Hänge die Parallelverschiebung an, sofern konfiguriert und kein Frostschutz aktiv
 			if (Parallelverschiebung !== 0 && !(HeatingLimit === 1 && Mitteltemperatur > thresholdHeatingLimit)) {
 				const vorzeichen = Parallelverschiebung > 0 ? '+' : '';
 				heatingStr += ` (Offset ${vorzeichen}${Parallelverschiebung} °C)`;
@@ -490,14 +478,10 @@ export async function updateStatusStrings(
 			await adapter.setStateChangedAsync(dpHeating, heatingStr, true);
 		}
 
-		// ==========================================
-		// 3. ERWEITERTE STATUS-TEXTE (DISPLAY)
-		// ==========================================
 		let stateStr = 'Unknown';
 		let extStateStr = 'Unknown';
 
 		if (!isModernFirmware) {
-			// Alte Firmware
 			const codeZ2 = rawValues[118];
 			stateStr = line3Map[codeZ3] || 'Unknown';
 
@@ -506,7 +490,6 @@ export async function updateStatusStrings(
 				extStateStr = `${line1Map[codeZ1]} ${textZ2} ${zeitStringDuration}`.trim();
 			}
 		} else {
-			// Moderne Firmware 3.x
 			const bzMapEn: Record<number, string> = {
 				0: 'Heating operation',
 				1: 'Hot water',
@@ -554,9 +537,6 @@ export async function updateStatusStrings(
 			await adapter.setStateChangedAsync(dpState, extStateStr, true);
 		}
 
-		// ==========================================
-		// 4. STATUS WARMWASSER
-		// ==========================================
 		const hotWaterBoilerValve = rawValues[getLuxIdByKey('hotWaterBoilerValve')] || 0;
 		const opStateHotWaterOriginal = rawValues[124];
 		let hotWaterStr = 'Unknown';
@@ -578,17 +558,12 @@ export async function updateStatusStrings(
 			await adapter.setStateChangedAsync(dpHotWater, hotWaterStr, true);
 		}
 
-		// ==========================================
-		// STATUS KÜHLUNG BERECHNEN (opStateCoolingString)
-		// ==========================================
-		const coolingOpMode = rawParams[getLuxIdByKey('cooling_operation_mode')]; // 0 = Aus, 1 = Automatik
+		const coolingOpMode = rawParams[getLuxIdByKey('cooling_operation_mode')];
 		const coolingReleaseTemp = (rawParams[getLuxIdByKey('cooling_release_temperature') ?? 110] ?? 0) / 10;
 
-		// Boolean Prüfung für Freigabe (Index 146 / ID_WEB_FreigabKuehl)
 		const rawFreigabe = rawValues[getLuxIdByKey('ID_WEB_FreigabKuehl') ?? 146];
 		const isReleased = rawFreigabe === 1 || String(rawFreigabe).toLowerCase() === 'true';
 
-		// Aktueller Betriebszustand der Wärmepumpe (Index 80 / WP_BZ_akt)
 		const currentStateCode = rawValues[getLuxIdByKey('WP_BZ_akt')];
 
 		let coolingStr = lang === 'de' ? 'Unbekannt' : 'Unknown';
@@ -614,7 +589,7 @@ export async function updateStatusStrings(
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error updating status strings: ${msg}`, 'error');
+		writeLog(`Error updating status strings: ${msg}`, 'error', adapter);
 	}
 }
 
@@ -636,12 +611,6 @@ export async function updateTimerTables(adapter: AdapterInstance, rawParams?: nu
 		const jsonCache = getTimerCacheMap(adapter);
 		const fallbackTimeCache = new Map<string, string>();
 
-		/**
-		 * Internal helper to fetch and parse a specific timer slot value.
-		 *
-		 * @param key The state key to resolve
-		 * @returns A promise resolving to the formatted HH:MM string
-		 */
 		const getTime = async (key: string): Promise<string> => {
 			if (hasRawSnapshot && effectiveRawParams) {
 				const luxIdx = getLuxIdByKey(key);
@@ -675,15 +644,6 @@ export async function updateTimerTables(adapter: AdapterInstance, rawParams?: nu
 			}
 		};
 
-		/**
-		 * Internal helper to compile and save a single timer table array only when changed.
-		 *
-		 * @param targetKey The target state key for the JSON string
-		 * @param prefix The prefix identifying the associated timer slots
-		 * @param endStr The suffix indicating an end-time parameter
-		 * @param slots The total number of slots to iterate over
-		 * @returns A promise resolving when processing finishes
-		 */
 		const processTable = async (
 			targetKey: string,
 			prefix: string,
@@ -767,12 +727,13 @@ export async function updateTimerTables(adapter: AdapterInstance, rawParams?: nu
 		await Promise.all(configs.map(cfg => processTable(cfg.target, cfg.prefix, cfg.end, cfg.slots)));
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error generating JSON timer tables: ${msg}`, 'error');
+		writeLog(`Error generating JSON timer tables: ${msg}`, 'error', adapter);
 	}
 }
 
 /**
- * Updates custom states based on configured Luxtronik IDs.
+ * Updates custom states based on the shared, deduplicated custom-state definition list.
+ * Guarantees that colliding duplicate entries cannot overwrite the accepted custom state during polling.
  *
  * @param adapter - ioBroker adapter instance
  * @param rawValues - Raw telemetry values
@@ -785,19 +746,13 @@ export async function updateCustomStates(
 	rawParams: number[],
 ): Promise<void> {
 	try {
-		const customStates = ((adapter.config as any).custom_states as CustomStateConfig[]) || [];
-		for (const custom of customStates) {
-			if (!custom.active || custom.luxId === undefined || custom.luxId === '' || !custom.name) {
-				continue;
-			}
-
-			const luxIdx = Number(custom.luxId);
-			if (isNaN(luxIdx)) {
-				continue;
-			}
-
+		const validatedStates = getValidatedCustomStates(
+			(adapter.config as unknown as Record<string, unknown>).custom_states,
+		);
+		for (const entry of validatedStates) {
+			const { config: custom, luxId, stateId } = entry;
 			const rawArray = custom.source === 'parameter' ? rawParams : rawValues;
-			const rawVal = rawArray[luxIdx];
+			const rawVal = rawArray[luxId];
 
 			if (rawVal === undefined) {
 				continue;
@@ -821,14 +776,12 @@ export async function updateCustomStates(
 				finalVal = String(rawVal);
 			}
 
-			const cleanId = sanitizeName(custom.name);
-			const stateId = `${adapter.namespace}.Custom.${cleanId}`;
-
-			await adapter.setForeignStateChangedAsync(stateId, finalVal, true);
+			const fullStateId = `${adapter.namespace}.${stateId}`;
+			await adapter.setForeignStateChangedAsync(fullStateId, finalVal, true);
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error updating custom values: ${msg}`, 'error');
+		writeLog(`Error updating custom values: ${msg}`, 'error', adapter);
 	}
 }
 
@@ -858,7 +811,6 @@ export async function updateSystemInfos(adapter: AdapterInstance, rawValues: num
 	try {
 		const firmwareBuf = rawValues.slice(81, 91);
 		const firmwareString = createFirmwareString(firmwareBuf);
-		// Firmware für andere Module global in der Adapter-Instanz ablegen
 		(adapter as any).systemFirmware = firmwareString;
 
 		await setChangedSystemState(adapter, 'firmware', firmwareString);
@@ -880,7 +832,7 @@ export async function updateSystemInfos(adapter: AdapterInstance, rawValues: num
 		await setChangedSystemState(adapter, 'heatpump_type', hpTypeString);
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error updating system information: ${msg}`, 'error');
+		writeLog(`Error updating system information: ${msg}`, 'error', adapter);
 	}
 }
 

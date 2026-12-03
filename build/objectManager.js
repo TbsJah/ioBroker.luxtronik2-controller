@@ -23,6 +23,7 @@ __export(objectManager_exports, {
   cleanupStates: () => cleanupStates,
   ensureAllObjectsExist: () => ensureAllObjectsExist,
   ensureCustomObjectsExist: () => ensureCustomObjectsExist,
+  getValidatedCustomStates: () => getValidatedCustomStates,
   isStateEnabled: () => isStateEnabled,
   parseCustomFactor: () => parseCustomFactor,
   sanitizeName: () => sanitizeName
@@ -60,6 +61,64 @@ function parseCustomFactor(rawFactor) {
   }
   const parsed = parseFloat(cleaned);
   return isFinite(parsed) && parsed !== 0 ? parsed : 1;
+}
+const CHAR_MAP = {
+  \u00E4: "ae",
+  \u00F6: "oe",
+  \u00FC: "ue",
+  \u00C4: "Ae",
+  \u00D6: "Oe",
+  \u00DC: "Ue",
+  \u00DF: "ss"
+};
+function sanitizeName(name) {
+  return name.replace(/[äöüÄÖÜß]/g, (match) => CHAR_MAP[match]).replace(/[^a-zA-Z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+}
+function getValidatedCustomStates(rawCustomStates, options = {}) {
+  if (!Array.isArray(rawCustomStates)) {
+    return [];
+  }
+  const result = [];
+  const seenCustomIds = /* @__PURE__ */ new Map();
+  for (const entry of rawCustomStates) {
+    const custom = entry;
+    if (!custom || !custom.active || custom.luxId === void 0 || custom.luxId === "" || isNaN(Number(custom.luxId)) || typeof custom.name !== "string" || !custom.name.trim()) {
+      continue;
+    }
+    const sanitized = sanitizeName(custom.name);
+    if (!sanitized) {
+      if (options.logWarnings) {
+        (0, import_logger.writeLog)(
+          `[Custom] Skipping custom datapoint '${custom.name}' because sanitized ID is empty.`,
+          "warn",
+          options.adapter
+        );
+      }
+      continue;
+    }
+    const stateId = `Custom.${sanitized}`;
+    const prevName = seenCustomIds.get(stateId);
+    if (prevName !== void 0) {
+      if (options.logWarnings) {
+        (0, import_logger.writeLog)(
+          `[Custom] Naming collision detected: '${custom.name}' and '${prevName}' both resolve to '${stateId}'. Skipping duplicate entry!`,
+          "warn",
+          options.adapter
+        );
+      }
+      continue;
+    }
+    seenCustomIds.set(stateId, custom.name);
+    const parsedFactor = custom.factor !== void 0 && custom.factor !== null && custom.factor !== "" ? parseCustomFactor(custom.factor) : null;
+    result.push({
+      config: custom,
+      sanitized,
+      stateId,
+      luxId: Number(custom.luxId),
+      parsedFactor
+    });
+  }
+  return result;
 }
 const PREFIX_MAPPING = [
   ["HZ_MoSo_", "sync_heatingOperationTimerTableWeek"],
@@ -130,18 +189,6 @@ function isStateEnabled(key, definition, config, visibilities = []) {
   }
   return true;
 }
-const CHAR_MAP = {
-  \u00E4: "ae",
-  \u00F6: "oe",
-  \u00FC: "ue",
-  \u00C4: "Ae",
-  \u00D6: "Oe",
-  \u00DC: "Ue",
-  \u00DF: "ss"
-};
-function sanitizeName(name) {
-  return name.replace(/[äöüÄÖÜß]/g, (match) => CHAR_MAP[match]).replace(/[^a-zA-Z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
-}
 async function cleanupStates(adapter, cachedObjects) {
   const config = adapter.config;
   const activeStateIds = /* @__PURE__ */ new Set();
@@ -171,17 +218,17 @@ async function cleanupStates(adapter, cachedObjects) {
           }
           delete objects[fullId];
           adapter.createdStates.delete(localId);
-          (0, import_logger.writeLog)(`Datapoint '${localId}' rigorously removed.`, "debug");
+          (0, import_logger.writeLog)(`Datapoint '${localId}' rigorously removed.`, "debug", adapter);
           deletedCount++;
         }
       }
     }
     if (deletedCount > 0) {
-      (0, import_logger.writeLog)(`${deletedCount} old datapoints cleaned up.`, "info");
+      (0, import_logger.writeLog)(`${deletedCount} old datapoints cleaned up.`, "info", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error cleaning up old datapoints: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error cleaning up old datapoints: ${msg}`, "error", adapter);
   }
 }
 async function cleanupEmptyFolders(adapter, cachedObjects) {
@@ -217,31 +264,21 @@ async function cleanupEmptyFolders(adapter, cachedObjects) {
         } catch {
         }
         delete objects[fullId];
-        (0, import_logger.writeLog)(`Empty folder '${localId}' cleaned up.`, "debug");
+        (0, import_logger.writeLog)(`Empty folder '${localId}' cleaned up.`, "debug", adapter);
         deletedCount++;
       }
     }
     if (deletedCount > 0) {
-      (0, import_logger.writeLog)(`${deletedCount} empty folders removed from object tree.`, "info");
+      (0, import_logger.writeLog)(`${deletedCount} empty folders removed from object tree.`, "info", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error cleaning up empty folders: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error cleaning up empty folders: ${msg}`, "error", adapter);
   }
 }
 async function cleanupCustomStates(adapter, cachedObjects) {
-  const config = adapter.config;
-  const customStates = config.custom_states || [];
-  const activeIds = /* @__PURE__ */ new Set();
-  for (const c of customStates) {
-    if (!c.active || c.luxId === void 0 || c.luxId === "" || isNaN(Number(c.luxId)) || !c.name) {
-      continue;
-    }
-    const clean = sanitizeName(c.name);
-    if (clean) {
-      activeIds.add(`Custom.${clean}`);
-    }
-  }
+  const validated = getValidatedCustomStates(adapter.config.custom_states);
+  const activeIds = new Set(validated.map((v) => v.stateId));
   try {
     const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
     let deletedCount = 0;
@@ -262,17 +299,17 @@ async function cleanupCustomStates(adapter, cachedObjects) {
           }
           delete objects[id];
           adapter.createdStates.delete(shortId);
-          (0, import_logger.writeLog)(`Custom datapoint '${shortId}' removed.`, "debug");
+          (0, import_logger.writeLog)(`Custom datapoint '${shortId}' removed.`, "debug", adapter);
           deletedCount++;
         }
       }
     }
     if (deletedCount > 0) {
-      (0, import_logger.writeLog)(`${deletedCount} custom values cleaned up.`, "info");
+      (0, import_logger.writeLog)(`${deletedCount} custom values cleaned up.`, "info", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error cleaning up custom values: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error cleaning up custom values: ${msg}`, "error", adapter);
   }
 }
 async function ensureAllObjectsExist(adapter, cachedObjects) {
@@ -362,7 +399,7 @@ async function ensureAllObjectsExist(adapter, cachedObjects) {
         if (needsUpdate) {
           await adapter.extendObject(stateId, { type: "state", common: commonDef });
           existingObj.common = { ...existingObj.common, ...commonDef };
-          (0, import_logger.writeLog)(`Properties of '${stateId}' synchronized (Repair).`, "debug");
+          (0, import_logger.writeLog)(`Properties of '${stateId}' synchronized (Repair).`, "debug", adapter);
         }
       }
       if (isWritableState) {
@@ -384,14 +421,16 @@ async function ensureAllObjectsExist(adapter, cachedObjects) {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error during object validation: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error during object validation: ${msg}`, "error", adapter);
   }
 }
 async function ensureCustomObjectsExist(adapter, cachedObjects) {
-  const config = adapter.config;
-  const customStates = config.custom_states || [];
+  const validatedStates = getValidatedCustomStates(adapter.config.custom_states, {
+    logWarnings: true,
+    adapter
+  });
   const existingObjects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
-  if (customStates.some((c) => c.active)) {
+  if (validatedStates.length > 0) {
     const customRootFullId = `${adapter.namespace}.Custom`;
     if (!existingObjects[customRootFullId]) {
       const rootObj = {
@@ -403,26 +442,8 @@ async function ensureCustomObjectsExist(adapter, cachedObjects) {
       existingObjects[customRootFullId] = { ...rootObj, _id: customRootFullId };
     }
   }
-  const seenCustomIds = /* @__PURE__ */ new Map();
-  for (const custom of customStates) {
-    if (!custom.active || custom.luxId === void 0 || custom.luxId === "" || isNaN(Number(custom.luxId)) || !custom.name) {
-      continue;
-    }
-    const sanitized = sanitizeName(custom.name);
-    if (!sanitized) {
-      (0, import_logger.writeLog)(`[Custom] Skipping custom datapoint '${custom.name}' because sanitized ID is empty.`, "warn");
-      continue;
-    }
-    const stateId = `Custom.${sanitized}`;
-    const prevName = seenCustomIds.get(stateId);
-    if (prevName !== void 0) {
-      (0, import_logger.writeLog)(
-        `[Custom] Naming collision detected: '${custom.name}' and '${prevName}' both resolve to '${stateId}'. Skipping duplicate entry!`,
-        "warn"
-      );
-      continue;
-    }
-    seenCustomIds.set(stateId, custom.name);
+  for (const entry of validatedStates) {
+    const { config: custom, stateId, luxId, parsedFactor } = entry;
     const fullId = `${adapter.namespace}.${stateId}`;
     let role = "state";
     const targetType = custom.type === "datetime" ? "string" : custom.type;
@@ -436,7 +457,6 @@ async function ensureCustomObjectsExist(adapter, cachedObjects) {
     } else if (custom.type === "datetime") {
       role = "value.time";
     }
-    const parsedFactor = custom.factor !== void 0 && custom.factor !== null && custom.factor !== "" ? parseCustomFactor(custom.factor) : null;
     const objDef = {
       type: "state",
       common: {
@@ -448,7 +468,7 @@ async function ensureCustomObjectsExist(adapter, cachedObjects) {
         write: isWritable
       },
       native: {
-        luxId: Number(custom.luxId),
+        luxId,
         source: custom.source,
         factor: parsedFactor,
         customType: custom.type
@@ -466,7 +486,7 @@ async function ensureCustomObjectsExist(adapter, cachedObjects) {
         await adapter.extendObject(stateId, { common: objDef.common, native: objDef.native });
         existingObj.common = { ...existingObj.common, ...objDef.common };
         existingObj.native = { ...existingObj.native, ...objDef.native };
-        (0, import_logger.writeLog)(`[Custom] Properties of '${stateId}' updated.`, "debug");
+        (0, import_logger.writeLog)(`[Custom] Properties of '${stateId}' updated.`, "debug", adapter);
       }
     }
     adapter.createdStates.add(stateId);
@@ -482,6 +502,7 @@ async function ensureCustomObjectsExist(adapter, cachedObjects) {
   cleanupStates,
   ensureAllObjectsExist,
   ensureCustomObjectsExist,
+  getValidatedCustomStates,
   isStateEnabled,
   parseCustomFactor,
   sanitizeName

@@ -117,10 +117,10 @@ class Luxtronik2Controller extends utils.Adapter {
       name: "luxtronik2-controller"
     });
     (0, import_logger.initLogger)(this);
-    this.on("ready", this.onReady.bind(this));
-    this.on("stateChange", this.onStateChange.bind(this));
-    this.on("unload", this.onUnload.bind(this));
-    this.on("message", this.onMessage.bind(this));
+    this.on("ready", () => (0, import_logger.runWithLoggerContext)(this, () => this.onReady()));
+    this.on("stateChange", (id, state) => (0, import_logger.runWithLoggerContext)(this, () => this.onStateChange(id, state)));
+    this.on("unload", (callback) => (0, import_logger.runWithLoggerContext)(this, () => this.onUnload(callback)));
+    this.on("message", (obj) => (0, import_logger.runWithLoggerContext)(this, () => this.onMessage(obj)));
   }
   async onMessage(obj) {
     if (obj.command === "testTelegram") {
@@ -292,7 +292,7 @@ class Luxtronik2Controller extends utils.Adapter {
     }
     const debugState = await this.getStateAsync((0, import_stateMapping.getDpPath)("Schreibe_Debug_Log"));
     this.isDebugLogActive = (debugState == null ? void 0 : debugState.val) === true;
-    (0, import_logger.setCustomDebug)(this.isDebugLogActive);
+    (0, import_logger.setCustomDebug)(this.isDebugLogActive, this);
     const cycleTodayState = await this.getStateAsync((0, import_stateMapping.getDpPath)("write_cycles_today"));
     this.writeCyclesToday = cycleTodayState && typeof cycleTodayState.val === "number" ? cycleTodayState.val : 0;
     const cycleTotalState = await this.getStateAsync((0, import_stateMapping.getDpPath)("write_cycles_total"));
@@ -418,7 +418,7 @@ class Luxtronik2Controller extends utils.Adapter {
         }
       } else if (this.forcedWwOriginalTarget !== null) {
         overrideText = "2. Warmwasser-Kopplung";
-      } else if (import_pvManager.pvIsBoostActive) {
+      } else if ((0, import_pvManager.isPvBoostActive)(this)) {
         overrideText = "3. PV-Boost aktiv";
       }
       const dpActive = (0, import_stateMapping.getDpPath)("cycle_optimization_active");
@@ -559,7 +559,7 @@ class Luxtronik2Controller extends utils.Adapter {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
     try {
       const config = this.config;
-      const isPvControlling = import_pvManager.pvIsBoostActive && !import_pvManager.pvWaitingForCycleEnd;
+      const isPvControlling = (0, import_pvManager.isPvBoostActive)(this) && !(0, import_pvManager.isPvWaitingForCycleEnd)(this);
       if (!this.isShiModbusActive()) {
         await this.syncConfigValue("heating_curve_end_point", (_a = config.endpunkt) != null ? _a : 23);
         await this.syncConfigValue("heating_curve_parallel_offset", (_b = config.fusspunkt) != null ? _b : 21.7);
@@ -733,7 +733,7 @@ class Luxtronik2Controller extends utils.Adapter {
     const maxAllowedOffset = this.isShiModbusActive() ? 10 : 5;
     let targetOffset = Math.round((baseOffset + Math.max(0.5, deltaK)) * 10) / 10;
     targetOffset = Math.min(targetOffset, maxAllowedOffset);
-    if (import_pvManager.pvIsBoostActive) {
+    if ((0, import_pvManager.isPvBoostActive)(this)) {
       const currentState = await this.getStateAsync((0, import_stateMapping.getDpPath)("heating_temperature"));
       if (typeof (currentState == null ? void 0 : currentState.val) === "number" && currentState.val > targetOffset) {
         targetOffset = currentState.val;
@@ -771,7 +771,7 @@ class Luxtronik2Controller extends utils.Adapter {
     }
     const prevReason = this.forcedHeatingReason;
     const prevExtendStartTs = this.forcedHeatingExtendStartTs;
-    if (reapplyPv && import_pvManager.pvIsBoostActive && !import_pvManager.pvWaitingForCycleEnd) {
+    if (reapplyPv && (0, import_pvManager.isPvBoostActive)(this) && !(0, import_pvManager.isPvWaitingForCycleEnd)(this)) {
       this.forcedHeatingBoostActive = false;
       this.forcedHeatingReason = "";
       this.forcedHeatingExtendStartTs = null;
@@ -812,7 +812,7 @@ class Luxtronik2Controller extends utils.Adapter {
     const fallbackWw = parseFloat(String((_a = config.sync_warmwater_target_temperature) != null ? _a : 54).replace(",", ".")) || 54;
     const nextOriginalTarget = config.idle_defaults_aktiv === true ? fallbackWw : wwSoll;
     let forceSoll = wwIst + wwHysterese + 1.5;
-    if (import_pvManager.pvIsBoostActive) {
+    if ((0, import_pvManager.isPvBoostActive)(this)) {
       const boostWw = parseFloat(String((_b = config.pv_boost_ww) != null ? _b : 0).replace(",", ".")) || 0;
       const pvTarget = fallbackWw + boostWw;
       forceSoll = Math.max(forceSoll, pvTarget);
@@ -836,7 +836,7 @@ class Luxtronik2Controller extends utils.Adapter {
     const config = this.config;
     const fallbackWw = parseFloat(String((_a = config.sync_warmwater_target_temperature) != null ? _a : 54).replace(",", ".")) || 54;
     const targetWw = (_b = this.forcedWwOriginalTarget) != null ? _b : fallbackWw;
-    if (reapplyPv && import_pvManager.pvIsBoostActive && !import_pvManager.pvWaitingForCycleEnd) {
+    if (reapplyPv && (0, import_pvManager.isPvBoostActive)(this) && !(0, import_pvManager.isPvWaitingForCycleEnd)(this)) {
       await (0, import_pvManager.evaluatePvBoost)(this, true);
       this.forcedWwOriginalTarget = null;
       await this.updateAdapterOverrideStates();
@@ -1431,10 +1431,12 @@ class Luxtronik2Controller extends utils.Adapter {
    * @param callback - Termination completion trigger function.
    */
   onUnload(callback) {
+    var _a;
     let callbackInvoked = false;
     const finishUnload = () => {
       if (!callbackInvoked) {
         callbackInvoked = true;
+        (0, import_logger.unregisterLogger)(this);
         callback();
       }
     };
@@ -1452,6 +1454,7 @@ class Luxtronik2Controller extends utils.Adapter {
       this.clearTimeout(this.midnightTimer);
       this.midnightTimer = void 0;
     }
+    (_a = this.heatingCircuitManager) == null ? void 0 : _a.dispose();
     const config = this.config;
     const isReadOnly = config.operation_mode === "readonly";
     const shutdownWork = async () => {
@@ -1531,6 +1534,7 @@ class Luxtronik2Controller extends utils.Adapter {
    * @returns A promise that resolves when operations complete.
    */
   async onStateChange(id, state) {
+    var _a;
     if (!state) {
       return;
     }
@@ -1564,7 +1568,7 @@ class Luxtronik2Controller extends utils.Adapter {
     if (mappingKey === "Schreibe_Debug_Log") {
       await this.setState(relativeId, { val: state.val, ack: true });
       this.isDebugLogActive = state.val === true;
-      (0, import_logger.setCustomDebug)(this.isDebugLogActive);
+      (0, import_logger.setCustomDebug)(this.isDebugLogActive, this);
       (0, import_logger.writeLog)(
         `Extended debugging telemetry logging mode has been ${this.isDebugLogActive ? "enabled" : "disabled"}.`,
         "info"
@@ -1585,42 +1589,38 @@ class Luxtronik2Controller extends utils.Adapter {
     }
     if (id.startsWith(`${this.namespace}.Custom.`)) {
       try {
-        const obj = await this.getObjectAsync(id);
-        if (obj && obj.native && obj.native.source === "parameter") {
-          let valueToWrite = state.val;
-          if (obj.native.customType === "boolean") {
-            valueToWrite = state.val ? 1 : 0;
-          } else if (obj.native.customType === "datetime") {
-            valueToWrite = (0, import_convert.dateStringToUnixSeconds)(state.val);
-            if (!Number.isFinite(valueToWrite)) {
-              (0, import_logger.writeLog)(
-                `Invalid datetime value for custom parameter '${id}': ${String(state.val)}`,
-                "warn"
-              );
-              return;
-            }
-          } else if (obj.native.customType === "number" && typeof state.val === "number") {
-            if (!Number.isFinite(state.val)) {
-              (0, import_logger.writeLog)(
-                `Invalid numeric value for custom parameter '${id}': ${String(state.val)}`,
-                "warn"
-              );
-              return;
-            }
-            const factor = (0, import_objectManager.parseCustomFactor)(obj.native.factor);
-            valueToWrite = Math.round(state.val / factor);
+        const validatedCustom = (0, import_objectManager.getValidatedCustomStates)(config.custom_states).find(
+          (entry) => `${this.namespace}.${entry.stateId}` === id
+        );
+        if (!validatedCustom || validatedCustom.config.source !== "parameter") {
+          return;
+        }
+        let valueToWrite = state.val;
+        if (validatedCustom.config.type === "boolean") {
+          valueToWrite = state.val ? 1 : 0;
+        } else if (validatedCustom.config.type === "datetime") {
+          valueToWrite = (0, import_convert.dateStringToUnixSeconds)(state.val);
+          if (!Number.isFinite(valueToWrite)) {
+            (0, import_logger.writeLog)(`Invalid datetime value for custom parameter '${id}': ${String(state.val)}`, "warn");
+            return;
           }
-          const targetWriteId = parseInt(obj.native.luxId, 10);
-          if (!isNaN(targetWriteId)) {
-            if (this.isDebugLogActive) {
-              (0, import_logger.writeLog)(
-                `Transmitting modified custom configuration parameter ${targetWriteId} to hardware layer with payload value ${valueToWrite}`,
-                "info"
-              );
-            }
-            await (0, import_rawFunctions.queueWrite)(this, targetWriteId, valueToWrite);
-            await this.setState(relativeId, { val: state.val, ack: true });
+        } else if (validatedCustom.config.type === "number" && typeof state.val === "number") {
+          if (!Number.isFinite(state.val)) {
+            (0, import_logger.writeLog)(`Invalid numeric value for custom parameter '${id}': ${String(state.val)}`, "warn");
+            return;
           }
+          const factor = (_a = validatedCustom.parsedFactor) != null ? _a : 1;
+          valueToWrite = Math.round(state.val / factor);
+        }
+        if (Number.isFinite(validatedCustom.luxId)) {
+          if (this.isDebugLogActive) {
+            (0, import_logger.writeLog)(
+              `Transmitting modified custom configuration parameter ${validatedCustom.luxId} to hardware layer with payload value ${valueToWrite}`,
+              "info"
+            );
+          }
+          await (0, import_rawFunctions.queueWrite)(this, validatedCustom.luxId, valueToWrite);
+          await this.setState(relativeId, { val: state.val, ack: true });
         }
       } catch (err) {
         (0, import_logger.writeLog)(`Failed to compile custom value parameter adjustment payload write: ${err.message}`, "error");

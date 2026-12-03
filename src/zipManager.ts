@@ -16,6 +16,8 @@ const CONSTANTS = {
 	WRITE_DELAY: 100,
 	COUNTDOWN_TICK_MS: 5000, // Update-Intervall für Restlaufzeit (5s schont DB)
 	PERSISTED_CONFIG_ID: 'hidden.zip_original_config',
+	MAX_STOP_RETRIES: 3,
+	STOP_RETRY_BASE_DELAY_MS: 5000, // 5s, 10s, 15s Backoff für unbestätigte Stopps
 };
 
 // =========================================================
@@ -31,12 +33,14 @@ const LEGACY_DAYS = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 
 export type ZipConfig = Partial<Record<keyof typeof STATE_MAPPING, ioBroker.StateValue | null>>;
 
 // =========================================================
-// PER-ADAPTER QUEUE & SHUTDOWN STATE
+// PER-ADAPTER QUEUE, RETRY & SHUTDOWN STATE
 // =========================================================
 
 /** Serielle Operationswarteschlange je Adapter-Instanz (verhindert Race Conditions bei parallelen Starts/Stopps) */
 const zipOperationQueues = new WeakMap<LuxtronikAdapter, Promise<void>>();
-/** Merker für Adapter-Instanzen im Shutdown (sperrt ausstehende Aktivierungen) */
+/** Begrenzter Wiederholungs-Timer bei fehlgeschlagenem Stopp (verhindert Rückkopplungsschleifen) */
+const zipStopRetryTimers = new WeakMap<LuxtronikAdapter, ioBroker.Timeout>();
+/** Merker für Adapter-Instanzen im Shutdown (sperrt ausstehende Aktivierungen & Stopp-Retries) */
 const shuttingDownAdapters = new WeakSet<LuxtronikAdapter>();
 /** Merker für bereits angelegte Persistenz-Objekte je Adapter-Instanz */
 const ensuredZipStorage = new WeakSet<LuxtronikAdapter>();
@@ -62,12 +66,26 @@ function enqueueZipOp<T>(adapter: LuxtronikAdapter, task: () => Promise<T>): Pro
 }
 
 /**
- * Sperrt neue ZIP-Aktivierungen während der Shutdown-Phase des Adapters.
+ * Löscht einen eventuell anstehenden Wiederholungs-Timer nach einem fehlgeschlagenen ZIP-Stopp.
+ *
+ * @param adapter Die aktuelle Adapter-Instanz.
+ */
+function clearZipStopRetryTimer(adapter: LuxtronikAdapter): void {
+	const existing = zipStopRetryTimers.get(adapter);
+	if (existing) {
+		adapter.clearTimeout(existing);
+		zipStopRetryTimers.delete(adapter);
+	}
+}
+
+/**
+ * Sperrt neue ZIP-Aktivierungen und Wiederholungs-Timer während der Shutdown-Phase des Adapters.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  */
 export function prepareZipShutdown(adapter: LuxtronikAdapter): void {
 	shuttingDownAdapters.add(adapter);
+	clearZipStopRetryTimer(adapter);
 }
 
 /**
@@ -77,6 +95,7 @@ export function prepareZipShutdown(adapter: LuxtronikAdapter): void {
  */
 export function resetZipShutdownState(adapter: LuxtronikAdapter): void {
 	shuttingDownAdapters.delete(adapter);
+	clearZipStopRetryTimer(adapter);
 }
 
 // =========================================================
@@ -122,6 +141,35 @@ async function readCurrentRawFlag(
 		}
 	}
 	return 0;
+}
+
+/**
+ * Best-Effort-Aktualisierung eines reinen Anzeige-/Steuer-States ohne Abbruch der Hardware-Logik.
+ *
+ * @param adapter Die aktuelle Adapter-Instanz.
+ * @param stateId Die relative State-ID.
+ * @param val Der neue Wert.
+ * @param useChangedOnly Nutzt `setStateChangedAsync`, falls true.
+ */
+async function safeUpdateDisplayState(
+	adapter: LuxtronikAdapter,
+	stateId: string | undefined,
+	val: ioBroker.StateValue,
+	useChangedOnly = true,
+): Promise<void> {
+	if (!stateId) {
+		return;
+	}
+	try {
+		if (useChangedOnly) {
+			await adapter.setStateChangedAsync(stateId, { val, ack: true });
+		} else {
+			await adapter.setState(stateId, { val, ack: true });
+		}
+	} catch (err: unknown) {
+		const msg = err instanceof Error ? err.message : String(err);
+		writeLog(`[ZIP] Non-critical display state update failed for '${stateId}': ${msg}`, 'warn');
+	}
 }
 
 /**
@@ -268,7 +316,9 @@ function clearZipTimer(adapter: LuxtronikAdapter): void {
 }
 
 /**
- * Startet bzw. verlängert den Haupt-Timer und den sichtbaren Restlaufzeit-Countdown.
+ * Startet bzw. verlängert den Haupt-Abschalttimer und den sichtbaren Restlaufzeit-Countdown.
+ * Garantiert die automatische Abschaltung unabhängig von Datenbank-/Anzeige-Fehlern und
+ * entfernt bestehende Timer erst nach erfolgreicher Planung des Ersatz-Timers.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param durationSeconds Die Dauer in Sekunden.
@@ -279,34 +329,53 @@ async function startZipTimerAndCountdown(
 	durationSeconds: number,
 	onTimeoutCallback: () => Promise<void>,
 ): Promise<void> {
-	clearZipTimer(adapter);
-
-	adapter.zipEndTime = Date.now() + durationSeconds * 1000;
-
 	const remainingDp = getDpPath('Virtual_ZIP_Remaining_Time');
-	if (remainingDp) {
-		await adapter.setStateChangedAsync(remainingDp, { val: durationSeconds, ack: true });
+	const nextEndTime = Date.now() + durationSeconds * 1000;
+
+	// 1. Ersatz-Abschalttimer zuerst synchron anlegen, BEVOR alte Timer gelöscht oder States geschrieben werden
+	const newZipTimer = adapter.setTimeout(() => {
+		if (adapter.zipTimer === newZipTimer) {
+			clearZipTimer(adapter);
+		}
+		void safeUpdateDisplayState(adapter, remainingDp, 0, true);
+		void onTimeoutCallback().catch((err: unknown) => {
+			const msg = err instanceof Error ? err.message : String(err);
+			writeLog(`[ZIP] Error in scheduled ZIP shutoff callback: ${msg}`, 'error');
+		});
+	}, durationSeconds * 1000);
+
+	// 2. Countdown-Intervall anlegen (Fehler hier darf den Abschalttimer nicht verhindern)
+	let newCountdownInterval: ioBroker.Interval | undefined;
+	try {
+		newCountdownInterval = adapter.setInterval(() => {
+			if (!adapter.zipEndTime) {
+				return;
+			}
+			const remaining = Math.max(0, Math.round((adapter.zipEndTime - Date.now()) / 1000));
+			void safeUpdateDisplayState(adapter, remainingDp, remaining, true);
+		}, CONSTANTS.COUNTDOWN_TICK_MS);
+	} catch (err: unknown) {
+		const msg = err instanceof Error ? err.message : String(err);
+		writeLog(`[ZIP] Countdown interval could not be created (shutoff timer remains active): ${msg}`, 'warn');
 	}
 
-	// Zyklisches Update der Restlaufzeit
-	adapter.zipCountdownInterval = adapter.setInterval(async () => {
-		if (!adapter.zipEndTime) {
-			return;
-		}
-		const remaining = Math.max(0, Math.round((adapter.zipEndTime - Date.now()) / 1000));
-		if (remainingDp) {
-			await adapter.setStateChangedAsync(remainingDp, { val: remaining, ack: true });
-		}
-	}, CONSTANTS.COUNTDOWN_TICK_MS);
+	// 3. Erst nach erfolgreicher Ersatzplanung die bisherigen Timer ablösen
+	const prevZipTimer = adapter.zipTimer;
+	const prevCountdownInterval = adapter.zipCountdownInterval;
 
-	// Haupt-Timer zum Ausschalten nach Ablauf
-	adapter.zipTimer = adapter.setTimeout(async () => {
-		clearZipTimer(adapter);
-		if (remainingDp) {
-			await adapter.setStateChangedAsync(remainingDp, { val: 0, ack: true });
-		}
-		await onTimeoutCallback();
-	}, durationSeconds * 1000);
+	adapter.zipTimer = newZipTimer;
+	adapter.zipCountdownInterval = newCountdownInterval;
+	adapter.zipEndTime = nextEndTime;
+
+	if (prevZipTimer && prevZipTimer !== newZipTimer) {
+		adapter.clearTimeout(prevZipTimer);
+	}
+	if (prevCountdownInterval && prevCountdownInterval !== newCountdownInterval) {
+		adapter.clearInterval(prevCountdownInterval);
+	}
+
+	// 4. Anzeige der Restlaufzeit best-effort aktualisieren — darf den Abschalttimer niemals gefährden
+	await safeUpdateDisplayState(adapter, remainingDp, durationSeconds, true);
 }
 
 /**
@@ -495,10 +564,7 @@ async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, isShu
 		if (!isNaN(luxId)) {
 			try {
 				await queueWrite(adapter, luxId, rawVal);
-				const targetPath = getDpPath(key);
-				if (targetPath) {
-					await adapter.setState(targetPath, { val: val, ack: true });
-				}
+				await safeUpdateDisplayState(adapter, getDpPath(key), val, false);
 				if (!isShutdown) {
 					await new Promise<void>(resolve => {
 						adapter.setTimeout(() => resolve(), CONSTANTS.WRITE_DELAY);
@@ -521,18 +587,25 @@ async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, isShu
 
 /**
  * Interne Implementierung zum Stoppen von ZIP und Entlüftung (muss innerhalb von enqueueZipOp laufen).
- * Führt jeden Abschaltbefehl isoliert aus (ein defektes Relais blockiert keine weiteren Relais)
- * und belässt Virtual_ZIP_Status bei unbestätigtem Stopp sichtbar auf true.
+ * Führt jeden Abschaltbefehl isoliert aus (ein defektes Relais blockiert keine weiteren Relais),
+ * vermeidet Rückkopplungsschleifen auf Activate_Zip (immer ack: true) und plant bei unbestätigtem
+ * Stopp maximal MAX_STOP_RETRIES begrenzte Wiederholungen mit Backoff.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param isShutdown Gibt an, ob der Stopp während onUnload erfolgt.
+ * @param retryAttempt Aktuelle Wiederholungsnummer (0 = Erstversuch).
  */
-async function stopZipAndDeaerationInternal(adapter: LuxtronikAdapter, isShutdown = false): Promise<void> {
+async function stopZipAndDeaerationInternal(
+	adapter: LuxtronikAdapter,
+	isShutdown = false,
+	retryAttempt = 0,
+): Promise<void> {
 	const mode = adapter.config.zip_control_mode || 'controller';
 	const actors = adapter.config.actors || [];
 	const validActors = actors.filter((a: any) => a.zip_external_relay_id && a.zip_external_relay_id.trim() !== '');
 
 	clearZipTimer(adapter);
+	clearZipStopRetryTimer(adapter);
 
 	let stopFullyConfirmed = true;
 	const failedTargets: string[] = [];
@@ -643,32 +716,49 @@ async function stopZipAndDeaerationInternal(adapter: LuxtronikAdapter, isShutdow
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`Error stopping ZIP/Deaeration: ${msg}`, 'error');
 	} finally {
-		// Restlaufzeit-Timer ist abgelaufen/gestoppt -> immer auf 0 setzen
 		const remainingDp = getDpPath('Virtual_ZIP_Remaining_Time');
-		if (remainingDp) {
-			await adapter.setStateChangedAsync(remainingDp, { val: 0, ack: true });
-		}
-
 		const dpZip = getDpPath('Activate_Zip');
 		const virtualDp = getDpPath('Virtual_ZIP_Status');
 
+		// Restlaufzeit-Timer ist abgelaufen/gestoppt -> immer auf 0 setzen
+		await safeUpdateDisplayState(adapter, remainingDp, 0, true);
+		// Steuerbefehl IMMER mit ack: true quittieren (niemals ack: false, sonst entsteht eine Rückkopplungsschleife!)
+		await safeUpdateDisplayState(adapter, dpZip, false, true);
+
 		if (stopFullyConfirmed) {
-			if (dpZip) {
-				await adapter.setOwnStateIfDifferent(dpZip, false, true);
-			}
-			if (virtualDp) {
-				await adapter.setStateChangedAsync(virtualDp, { val: false, ack: true });
-			}
+			await safeUpdateDisplayState(adapter, virtualDp, false, true);
 		} else {
-			writeLog(
-				`[ZIP] Stop NOT fully confirmed (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true to signal unconfirmed pump state!`,
-				'error',
-			);
-			if (virtualDp) {
-				await adapter.setStateChangedAsync(virtualDp, { val: true, ack: true });
-			}
-			if (dpZip) {
-				await adapter.setState(dpZip, { val: false, ack: false });
+			// Unbestätigter Stopp bleibt getrennt vom Steuerbefehl über Virtual_ZIP_Status = true sichtbar
+			await safeUpdateDisplayState(adapter, virtualDp, true, true);
+
+			if (!isShutdown && !shuttingDownAdapters.has(adapter)) {
+				const nextAttempt = retryAttempt + 1;
+				if (nextAttempt <= CONSTANTS.MAX_STOP_RETRIES) {
+					const retryDelayMs = CONSTANTS.STOP_RETRY_BASE_DELAY_MS * nextAttempt;
+					writeLog(
+						`[ZIP] Stop NOT fully confirmed (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true and scheduling bounded retry ${nextAttempt}/${CONSTANTS.MAX_STOP_RETRIES} in ${Math.round(retryDelayMs / 1000)}s.`,
+						'warn',
+					);
+					const retryHandle = adapter.setTimeout(() => {
+						zipStopRetryTimers.delete(adapter);
+						if (!shuttingDownAdapters.has(adapter)) {
+							void enqueueZipOp(adapter, () => stopZipAndDeaerationInternal(adapter, false, nextAttempt));
+						}
+					}, retryDelayMs);
+					if (retryHandle) {
+						zipStopRetryTimers.set(adapter, retryHandle);
+					}
+				} else {
+					writeLog(
+						`[ZIP] Stop NOT confirmed after ${CONSTANTS.MAX_STOP_RETRIES} retries (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Giving up automatic retries; Virtual_ZIP_Status remains true!`,
+						'error',
+					);
+				}
+			} else {
+				writeLog(
+					`[ZIP] Stop NOT fully confirmed during shutdown (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true for recovery on next start.`,
+					'error',
+				);
 			}
 		}
 	}
@@ -694,7 +784,7 @@ export async function restoreOriginalZipConfig(adapter: LuxtronikAdapter): Promi
  * @param isShutdown Gibt an, ob der Stopp im Rahmen von onUnload erfolgt.
  */
 export async function stopZipAndDeaeration(adapter: LuxtronikAdapter, isShutdown = false): Promise<void> {
-	return enqueueZipOp(adapter, () => stopZipAndDeaerationInternal(adapter, isShutdown));
+	return enqueueZipOp(adapter, () => stopZipAndDeaerationInternal(adapter, isShutdown, 0));
 }
 
 /**
@@ -719,14 +809,14 @@ export async function recoverZipAfterCrash(adapter: LuxtronikAdapter): Promise<v
 		if (persisted && !adapter.originalZipConfig) {
 			adapter.originalZipConfig = persisted;
 		}
-		await stopZipAndDeaerationInternal(adapter, false);
+		await stopZipAndDeaerationInternal(adapter, false, 0);
 	});
 }
 
 /**
  * Activates the circulation pump (ZIP) via the selected control mode for a specified duration.
- * Serialized per adapter instance; refuses hardware timer modifications if persisting original config fails
- * and rolls back partial deaeration writes cleanly on error.
+ * Serialized per adapter instance; guarantees shutoff timer scheduling independently of display state writes,
+ * refuses hardware timer modifications if persisting original config fails, and rolls back partial deaeration writes.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param id Die ID des Datenpunkts.
@@ -737,7 +827,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		const localId = id.replace(`${adapter.namespace}.`, '');
 
 		if (shuttingDownAdapters.has(adapter)) {
-			await adapter.setState(localId, { val: false, ack: true });
+			await safeUpdateDisplayState(adapter, localId, false, false);
 			return;
 		}
 
@@ -746,10 +836,13 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		const validActors = actors.filter((a: any) => a.zip_external_relay_id && a.zip_external_relay_id.trim() !== '');
 
 		if (Number.isFinite(durationSeconds) && durationSeconds <= 0) {
-			await adapter.setState(localId, { val: false, ack: true });
-			await stopZipAndDeaerationInternal(adapter, false);
+			await safeUpdateDisplayState(adapter, localId, false, false);
+			await stopZipAndDeaerationInternal(adapter, false, 0);
 			return;
 		}
+
+		// Neue Anforderung bricht einen eventuell noch wartenden Stopp-Retry ab
+		clearZipStopRetryTimer(adapter);
 
 		const safeDurationSeconds = Math.max(1, Number.isFinite(durationSeconds) ? Math.round(durationSeconds) : 60);
 
@@ -759,16 +852,17 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			Boolean(adapter.zipTimer) || virtualStatusState?.val === true || adapter.originalZipConfig !== null;
 
 		if (isZipAlreadyRunning) {
-			await adapter.setState(localId, { val: true, ack: true });
 			if (adapter.isDebugLogActive) {
 				writeLog(
 					`[ZIP] Pump is already running (Mode: ${mode}). Extending timer to ${safeDurationSeconds}s.`,
 					'debug',
 				);
 			}
+			// Zuerst neuen Abschalttimer sicher planen, erst danach Anzeige-State quittieren
 			await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
 				await stopZipAndDeaeration(adapter);
 			});
+			await safeUpdateDisplayState(adapter, localId, true, false);
 			return;
 		}
 
@@ -778,7 +872,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		if (mode === 'actor') {
 			if (validActors.length === 0) {
 				writeLog('[ZIP] Mode is set to external actor, but no valid actor OIDs are configured!', 'warn');
-				await adapter.setState(localId, { val: false, ack: true });
+				await safeUpdateDisplayState(adapter, localId, false, false);
 				return;
 			}
 
@@ -801,19 +895,16 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			}
 
 			if (switchedCount === 0) {
-				await adapter.setState(localId, { val: false, ack: true });
+				await safeUpdateDisplayState(adapter, localId, false, false);
 				return;
 			}
 
-			await adapter.setState(localId, { val: true, ack: true });
-			const virtualDp = getDpPath('Virtual_ZIP_Status');
-			if (virtualDp) {
-				await adapter.setStateChangedAsync(virtualDp, { val: true, ack: true });
-			}
-
+			// Abschalttimer unmittelbar nach Einschalten der Relais garantieren (unabhängig von DB-Anzeige-Fehlern)
 			await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
 				await stopZipAndDeaeration(adapter);
 			});
+			await safeUpdateDisplayState(adapter, localId, true, false);
+			await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), true, true);
 			return;
 		}
 
@@ -823,7 +914,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		if (mode === 'modbus') {
 			if (!adapter.modbusManager || !adapter.modbusManager.isAvailable) {
 				writeLog('[ZIP] Mode is set to Modbus TCP, but Modbus is disabled or unreachable!', 'warn');
-				await adapter.setState(localId, { val: false, ack: true });
+				await safeUpdateDisplayState(adapter, localId, false, false);
 				return;
 			}
 
@@ -839,19 +930,15 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			} catch (err: unknown) {
 				const msg = err instanceof Error ? err.message : String(err);
 				writeLog(`[ZIP] Failed to switch on Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP}: ${msg}`, 'error');
-				await adapter.setState(localId, { val: false, ack: true });
+				await safeUpdateDisplayState(adapter, localId, false, false);
 				return;
-			}
-
-			await adapter.setState(localId, { val: true, ack: true });
-			const virtualDp = getDpPath('Virtual_ZIP_Status');
-			if (virtualDp) {
-				await adapter.setStateChangedAsync(virtualDp, { val: true, ack: true });
 			}
 
 			await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
 				await stopZipAndDeaeration(adapter);
 			});
+			await safeUpdateDisplayState(adapter, localId, true, false);
+			await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), true, true);
 			return;
 		}
 
@@ -931,9 +1018,14 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 					}
 				}
 
-				await adapter.setState(localId, { val: false, ack: true });
+				await safeUpdateDisplayState(adapter, localId, false, false);
 				return;
 			}
+
+			// Abschalttimer zuerst garantieren, dann Anzeige-States aktualisieren
+			await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
+				await stopZipAndDeaeration(adapter);
+			});
 
 			const dpDeaerate = getDpPath('runDeaerate');
 			const dpCircDeaerate = getDpPath('hotWaterCircPumpDeaerate');
@@ -943,89 +1035,86 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			if (dpCircDeaerate) {
 				await adapter.setOwnStateIfDifferent(dpCircDeaerate, true, true);
 			}
-		} else {
-			const onTimeMinutes = Math.ceil(safeDurationSeconds / 60);
-			if (!adapter.originalZipConfig) {
-				const keysToSave = [
-					'hotWaterCircPumpTimerTableSelected',
-					'Zirkulation_MoSo_Start1',
-					'Zirkulation_MoSo_End1',
-					'Zirkulation_MoSo_Start2',
-					'Zirkulation_MoSo_End2',
-					'Zirkulation_MoSo_Start3',
-					'Zirkulation_MoSo_End3',
-					'Zirkulation_MoSo_Start4',
-					'Zirkulation_MoSo_End4',
-					'Zirkulation_MoSo_Start5',
-					'Zirkulation_MoSo_End5',
-					'hotWaterCircPumpOnTime',
-					'hotWaterCircPumpOffTime',
-				] as const;
+			await safeUpdateDisplayState(adapter, localId, true, false);
+			await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), true, true);
+			return;
+		}
 
-				const states = await Promise.all(keysToSave.map(key => adapter.getStateAsync(getDpPath(key as any))));
-
-				const savedConfig: ZipConfig = {};
-				keysToSave.forEach((key, index) => {
-					const stateVal = states[index]?.val;
-					if (stateVal !== undefined && stateVal !== null) {
-						savedConfig[key] = stateVal;
-					} else {
-						// Fallback direkt auf den RAM-Cache der Rohparameter, falls Datenpunkt im Admin deaktiviert ist
-						const luxId = Number(STATE_MAPPING[key]?.luxWriteId);
-						const rawFallback = !isNaN(luxId) ? adapter.currentRawParams?.[luxId] : undefined;
-						savedConfig[key] = rawFallback !== undefined ? rawFallback : null;
-					}
-				});
-
-				// GARANTIERTE PERSISTIERUNG VOR DEM ERSTEN HARDWARE-EINGRIFF:
-				// Scheitert die Sicherung, wird kein Parameter auf der Wärmepumpe verändert.
-				try {
-					await persistOriginalZipConfig(adapter, savedConfig);
-				} catch {
-					await adapter.setState(localId, { val: false, ack: true });
-					return;
-				}
-				adapter.originalZipConfig = savedConfig;
-			}
-
-			const updates = [
-				{ key: 'hotWaterCircPumpTimerTableSelected', raw: 0 },
-				{ key: 'Zirkulation_MoSo_Start1', raw: 0 },
-				{ key: 'Zirkulation_MoSo_End1', raw: CONSTANTS.END_OF_DAY },
-				{ key: 'Zirkulation_MoSo_Start2', raw: 0 },
-				{ key: 'Zirkulation_MoSo_End2', raw: 0 },
-				{ key: 'hotWaterCircPumpOnTime', raw: onTimeMinutes },
-				{ key: 'hotWaterCircPumpOffTime', raw: 60 },
+		const onTimeMinutes = Math.ceil(safeDurationSeconds / 60);
+		if (!adapter.originalZipConfig) {
+			const keysToSave = [
+				'hotWaterCircPumpTimerTableSelected',
+				'Zirkulation_MoSo_Start1',
+				'Zirkulation_MoSo_End1',
+				'Zirkulation_MoSo_Start2',
+				'Zirkulation_MoSo_End2',
+				'Zirkulation_MoSo_Start3',
+				'Zirkulation_MoSo_End3',
+				'Zirkulation_MoSo_Start4',
+				'Zirkulation_MoSo_End4',
+				'Zirkulation_MoSo_Start5',
+				'Zirkulation_MoSo_End5',
+				'hotWaterCircPumpOnTime',
+				'hotWaterCircPumpOffTime',
 			] as const;
 
-			try {
-				for (const u of updates) {
-					const def = STATE_MAPPING[u.key];
-					if (def && def.luxWriteId) {
-						await safeRawWrite(adapter, u.key, parseInt(def.luxWriteId, 10), u.raw);
-					}
+			const states = await Promise.all(keysToSave.map(key => adapter.getStateAsync(getDpPath(key as any))));
+
+			const savedConfig: ZipConfig = {};
+			keysToSave.forEach((key, index) => {
+				const stateVal = states[index]?.val;
+				if (stateVal !== undefined && stateVal !== null) {
+					savedConfig[key] = stateVal;
+				} else {
+					// Fallback direkt auf den RAM-Cache der Rohparameter, falls Datenpunkt im Admin deaktiviert ist
+					const luxId = Number(STATE_MAPPING[key]?.luxWriteId);
+					const rawFallback = !isNaN(luxId) ? adapter.currentRawParams?.[luxId] : undefined;
+					savedConfig[key] = rawFallback !== undefined ? rawFallback : null;
 				}
-			} catch (err: unknown) {
-				const msg = err instanceof Error ? err.message : String(err);
-				writeLog(
-					`[ZIP] Hardware write failed during controller ZIP activation (${msg}). Rolling back.`,
-					'error',
-				);
-				await restoreOriginalZipConfigInternal(adapter, false);
-				await adapter.setState(localId, { val: false, ack: true });
+			});
+
+			// GARANTIERTE PERSISTIERUNG VOR DEM ERSTEN HARDWARE-EINGRIFF:
+			// Scheitert die Sicherung, wird kein Parameter auf der Wärmepumpe verändert.
+			try {
+				await persistOriginalZipConfig(adapter, savedConfig);
+			} catch {
+				await safeUpdateDisplayState(adapter, localId, false, false);
 				return;
 			}
+			adapter.originalZipConfig = savedConfig;
 		}
 
-		await adapter.setState(localId, { val: true, ack: true });
-		const virtualDp = getDpPath('Virtual_ZIP_Status');
-		if (virtualDp) {
-			await adapter.setStateChangedAsync(virtualDp, { val: true, ack: true });
+		const updates = [
+			{ key: 'hotWaterCircPumpTimerTableSelected', raw: 0 },
+			{ key: 'Zirkulation_MoSo_Start1', raw: 0 },
+			{ key: 'Zirkulation_MoSo_End1', raw: CONSTANTS.END_OF_DAY },
+			{ key: 'Zirkulation_MoSo_Start2', raw: 0 },
+			{ key: 'Zirkulation_MoSo_End2', raw: 0 },
+			{ key: 'hotWaterCircPumpOnTime', raw: onTimeMinutes },
+			{ key: 'hotWaterCircPumpOffTime', raw: 60 },
+		] as const;
+
+		try {
+			for (const u of updates) {
+				const def = STATE_MAPPING[u.key];
+				if (def && def.luxWriteId) {
+					await safeRawWrite(adapter, u.key, parseInt(def.luxWriteId, 10), u.raw);
+				}
+			}
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			writeLog(`[ZIP] Hardware write failed during controller ZIP activation (${msg}). Rolling back.`, 'error');
+			await restoreOriginalZipConfigInternal(adapter, false);
+			await safeUpdateDisplayState(adapter, localId, false, false);
+			return;
 		}
 
+		// Abschalttimer unmittelbar nach Hardware-Änderung garantieren
 		await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
 			await stopZipAndDeaeration(adapter);
 		});
+		await safeUpdateDisplayState(adapter, localId, true, false);
+		await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), true, true);
 	});
 }
 

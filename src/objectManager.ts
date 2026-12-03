@@ -1,3 +1,4 @@
+import type { AdapterInstance } from '@iobroker/adapter-core';
 import { writeLog } from './logger';
 import { STATE_MAPPING, type StateDefinition } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
@@ -40,6 +41,23 @@ export interface CustomStateConfig {
 }
 
 /**
+ * Validierter, kollisionsfreier Eintrag für Custom-Datenpunkte.
+ * Wird einheitlich für Objekt-Erzeugung, Cleanup, Polling und Schreibzugriffe verwendet.
+ */
+export interface ValidatedCustomState {
+	/** Ursprüngliche Konfiguration aus den Adapter-Einstellungen */
+	config: CustomStateConfig;
+	/** Bereinigter ioBroker-ID-Name ohne Präfix */
+	sanitized: string;
+	/** Relative State-ID (`Custom.<sanitized>`) */
+	stateId: string;
+	/** Numerischer Luxtronik-Index */
+	luxId: number;
+	/** Geparster numerischer Faktor (oder null, falls nicht gesetzt) */
+	parsedFactor: number | null;
+}
+
+/**
  * Parst den Multiplikator eines Custom-Datenpunktes (unterstützt Zahlen, Punkt-/Komma-Strings und Brüche wie "1/3600").
  *
  * @param rawFactor Der konfigurierte Faktor.
@@ -67,6 +85,112 @@ export function parseCustomFactor(rawFactor: unknown): number {
 	}
 	const parsed = parseFloat(cleaned);
 	return isFinite(parsed) && parsed !== 0 ? parsed : 1;
+}
+
+/**
+ * Zeichen-Mapping zum Ersetzen von Umlauten und Sonderzeichen in IDs.
+ */
+const CHAR_MAP: Record<string, string> = {
+	ä: 'ae',
+	ö: 'oe',
+	ü: 'ue',
+	Ä: 'Ae',
+	Ö: 'Oe',
+	Ü: 'Ue',
+	ß: 'ss',
+};
+
+/**
+ * Bereinigt Klartext-Namen so, dass sie als gültige ioBroker-IDs verwendet werden können.
+ *
+ * @param name Der zu bereinigende Ursprungsname.
+ * @returns Der bereinigte, ID-sichere Name.
+ */
+export function sanitizeName(name: string): string {
+	return name
+		.replace(/[äöüÄÖÜß]/g, match => CHAR_MAP[match])
+		.replace(/[^a-zA-Z0-9_]/g, '_')
+		.replace(/_+/g, '_')
+		.replace(/^_|_$/g, '');
+}
+
+/**
+ * Validiert und dedupliziert die konfigurierten benutzerdefinierten Datenpunkte anhand ihrer bereinigten ID.
+ * Der erste gültige Eintrag pro bereinigter ID gewinnt; spätere Namenskollisionen werden konsequent ignoriert.
+ *
+ * @param rawCustomStates Rohliste `config.custom_states` aus der Adapter-Konfiguration.
+ * @param options Optionale Steuerung für Kollisions-Warnungen und Ziel-Adapter.
+ * @param options.logWarnings Aktiviert Warnmeldungen im Log bei Namenskollisionen oder leeren IDs.
+ * @param options.adapter Optionale Ziel-Adapter-Instanz für das Logging.
+ * @returns Validierte, eindeutige Liste aktiver Custom-Datenpunkte.
+ */
+export function getValidatedCustomStates(
+	rawCustomStates: unknown,
+	options: { logWarnings?: boolean; adapter?: AdapterInstance } = {},
+): ValidatedCustomState[] {
+	if (!Array.isArray(rawCustomStates)) {
+		return [];
+	}
+
+	const result: ValidatedCustomState[] = [];
+	const seenCustomIds = new Map<string, string>();
+
+	for (const entry of rawCustomStates) {
+		const custom = entry as CustomStateConfig | null | undefined;
+		if (
+			!custom ||
+			!custom.active ||
+			custom.luxId === undefined ||
+			custom.luxId === '' ||
+			isNaN(Number(custom.luxId)) ||
+			typeof custom.name !== 'string' ||
+			!custom.name.trim()
+		) {
+			continue;
+		}
+
+		const sanitized = sanitizeName(custom.name);
+		if (!sanitized) {
+			if (options.logWarnings) {
+				writeLog(
+					`[Custom] Skipping custom datapoint '${custom.name}' because sanitized ID is empty.`,
+					'warn',
+					options.adapter,
+				);
+			}
+			continue;
+		}
+
+		const stateId = `Custom.${sanitized}`;
+		const prevName = seenCustomIds.get(stateId);
+		if (prevName !== undefined) {
+			if (options.logWarnings) {
+				writeLog(
+					`[Custom] Naming collision detected: '${custom.name}' and '${prevName}' both resolve to '${stateId}'. Skipping duplicate entry!`,
+					'warn',
+					options.adapter,
+				);
+			}
+			continue;
+		}
+
+		seenCustomIds.set(stateId, custom.name);
+
+		const parsedFactor =
+			custom.factor !== undefined && custom.factor !== null && custom.factor !== ''
+				? parseCustomFactor(custom.factor)
+				: null;
+
+		result.push({
+			config: custom,
+			sanitized,
+			stateId,
+			luxId: Number(custom.luxId),
+			parsedFactor,
+		});
+	}
+
+	return result;
 }
 
 /**
@@ -181,33 +305,6 @@ export function isStateEnabled(
 }
 
 /**
- * Zeichen-Mapping zum Ersetzen von Umlauten und Sonderzeichen in IDs.
- */
-const CHAR_MAP: Record<string, string> = {
-	ä: 'ae',
-	ö: 'oe',
-	ü: 'ue',
-	Ä: 'Ae',
-	Ö: 'Oe',
-	Ü: 'Ue',
-	ß: 'ss',
-};
-
-/**
- * Bereinigt Klartext-Namen so, dass sie als gültige ioBroker-IDs verwendet werden können.
- *
- * @param name Der zu bereinigende Ursprungsname.
- * @returns Der bereinigte, ID-sichere Name.
- */
-export function sanitizeName(name: string): string {
-	return name
-		.replace(/[äöüÄÖÜß]/g, match => CHAR_MAP[match])
-		.replace(/[^a-zA-Z0-9_]/g, '_')
-		.replace(/_+/g, '_')
-		.replace(/^_|_$/g, '');
-}
-
-/**
  * Sucht und löscht Datenpunkte aus dem ioBroker-Baum, die in den Adapter-Einstellungen deaktiviert wurden.
  * Dynamisch verwaltete Bereiche (Custom, hidden, Information.18_HeatingCircuits) bleiben erhalten.
  *
@@ -236,12 +333,10 @@ export async function cleanupStates(
 			const obj = objects[fullId];
 			if (obj && obj.type === 'state') {
 				const localId = fullId.replace(`${adapter.namespace}.`, '');
-				// Dynamisch verwaltete Bereiche schützen (Custom, hidden/COP/ZIP-Recovery, HeatingCircuits)
 				if (isProtectedDynamicId(localId)) {
 					continue;
 				}
 				if (!activeStateIds.has(localId)) {
-					// SEQUENZIELLES LÖSCHEN (Schützt die ioBroker Datenbank vor Overload)
 					try {
 						await adapter.delStateAsync(localId);
 					} catch {
@@ -255,18 +350,18 @@ export async function cleanupStates(
 
 					delete objects[fullId];
 					adapter.createdStates.delete(localId);
-					writeLog(`Datapoint '${localId}' rigorously removed.`, 'debug');
+					writeLog(`Datapoint '${localId}' rigorously removed.`, 'debug', adapter);
 					deletedCount++;
 				}
 			}
 		}
 
 		if (deletedCount > 0) {
-			writeLog(`${deletedCount} old datapoints cleaned up.`, 'info');
+			writeLog(`${deletedCount} old datapoints cleaned up.`, 'info', adapter);
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error cleaning up old datapoints: ${msg}`, 'error');
+		writeLog(`Error cleaning up old datapoints: ${msg}`, 'error', adapter);
 	}
 }
 
@@ -309,7 +404,6 @@ export async function cleanupEmptyFolders(
 			}
 
 			const localId = fullId.replace(`${adapter.namespace}.`, '');
-			// Dynamisch verwaltete Ordner nicht vor ihrer Manager-Initialisierung entfernen
 			if (isProtectedDynamicId(localId)) {
 				continue;
 			}
@@ -321,22 +415,23 @@ export async function cleanupEmptyFolders(
 					// ignore
 				}
 				delete objects[fullId];
-				writeLog(`Empty folder '${localId}' cleaned up.`, 'debug');
+				writeLog(`Empty folder '${localId}' cleaned up.`, 'debug', adapter);
 				deletedCount++;
 			}
 		}
 
 		if (deletedCount > 0) {
-			writeLog(`${deletedCount} empty folders removed from object tree.`, 'info');
+			writeLog(`${deletedCount} empty folders removed from object tree.`, 'info', adapter);
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error cleaning up empty folders: ${msg}`, 'error');
+		writeLog(`Error cleaning up empty folders: ${msg}`, 'error', adapter);
 	}
 }
 
 /**
  * Bereinigt benutzerdefinierte Datenpunkte aus dem Custom-Ordner, die in den Einstellungen entfernt wurden.
+ * Nutzt dieselbe validierte Custom-Liste wie Erzeugung und Polling.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param cachedObjects Optionaler, bereits geladener Objektbaum zur Vermeidung mehrfacher DB-Reads.
@@ -346,19 +441,8 @@ export async function cleanupCustomStates(
 	adapter: LuxtronikAdapter,
 	cachedObjects?: Record<string, ioBroker.Object>,
 ): Promise<void> {
-	const config = adapter.config;
-	const customStates = (config.custom_states as CustomStateConfig[]) || [];
-
-	const activeIds = new Set<string>();
-	for (const c of customStates) {
-		if (!c.active || c.luxId === undefined || c.luxId === '' || isNaN(Number(c.luxId)) || !c.name) {
-			continue;
-		}
-		const clean = sanitizeName(c.name);
-		if (clean) {
-			activeIds.add(`Custom.${clean}`);
-		}
-	}
+	const validated = getValidatedCustomStates(adapter.config.custom_states);
+	const activeIds = new Set<string>(validated.map(v => v.stateId));
 
 	try {
 		const objects = cachedObjects ?? (await adapter.getAdapterObjectsAsync());
@@ -384,18 +468,18 @@ export async function cleanupCustomStates(
 					}
 					delete objects[id];
 					adapter.createdStates.delete(shortId);
-					writeLog(`Custom datapoint '${shortId}' removed.`, 'debug');
+					writeLog(`Custom datapoint '${shortId}' removed.`, 'debug', adapter);
 					deletedCount++;
 				}
 			}
 		}
 
 		if (deletedCount > 0) {
-			writeLog(`${deletedCount} custom values cleaned up.`, 'info');
+			writeLog(`${deletedCount} custom values cleaned up.`, 'info', adapter);
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error cleaning up custom values: ${msg}`, 'error');
+		writeLog(`Error cleaning up custom values: ${msg}`, 'error', adapter);
 	}
 }
 
@@ -412,8 +496,6 @@ export async function ensureAllObjectsExist(
 	cachedObjects?: Record<string, ioBroker.Object>,
 ): Promise<void> {
 	const config = adapter.config;
-
-	// Sprachauswahl aus den Settings (Fallback auf 'en')
 	const lang = config.language === 'de' ? 'de' : 'en';
 
 	try {
@@ -440,7 +522,6 @@ export async function ensureAllObjectsExist(
 				targetType = 'string';
 			}
 
-			// SPRACHWEICHE FÜR DIE VALUES / DROPDOWNS
 			let resolvedStates: Record<string, string> | undefined = undefined;
 			if (definition.states) {
 				if ('en' in definition.states || 'de' in definition.states) {
@@ -450,15 +531,11 @@ export async function ensureAllObjectsExist(
 				}
 			}
 
-			// =========================================================
-			// MODBUS NAMENS-ZUSATZ & SCHREIBFREIGABE
-			// =========================================================
 			let finalName = definition.name;
 			const isModbusEnabled = Boolean(
 				config.modbus_active && definition.modbus && config[definition.modbus.configKey] === true,
 			);
 
-			// Ist Modbus aktiv, der Datenpunkt Modbus-fähig und in der GUI angekreuzt?
 			if (isModbusEnabled) {
 				if (typeof finalName === 'string') {
 					finalName = `${finalName} (Modbus)`;
@@ -529,7 +606,7 @@ export async function ensureAllObjectsExist(
 				if (needsUpdate) {
 					await adapter.extendObject(stateId, { type: 'state', common: commonDef });
 					existingObj.common = { ...existingObj.common, ...commonDef };
-					writeLog(`Properties of '${stateId}' synchronized (Repair).`, 'debug');
+					writeLog(`Properties of '${stateId}' synchronized (Repair).`, 'debug', adapter);
 				}
 			}
 
@@ -539,18 +616,15 @@ export async function ensureAllObjectsExist(
 
 			adapter.createdStates.add(stateId);
 
-			// Standardwerte (def) beim ersten Anlegen initialisieren
 			if (definition.def !== undefined || definition.folder === 'Actions') {
 				const currentState = await adapter.getStateAsync(stateId);
 
 				if (!currentState || currentState.val === null) {
-					// Zustand existiert noch gar nicht oder ist (null) -> Standardwert setzen
 					await adapter.setState(stateId, {
 						val: definition.def !== undefined ? definition.def : false,
 						ack: true,
 					});
 				} else if (definition.folder === 'Actions' && currentState.ack === false) {
-					// Spezielle Logik nur für Buttons im Actions-Ordner
 					const valToSet = definition.role === 'button' ? false : currentState.val;
 					await adapter.setState(stateId, { val: valToSet, ack: true });
 				}
@@ -558,13 +632,14 @@ export async function ensureAllObjectsExist(
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error during object validation: ${msg}`, 'error');
+		writeLog(`Error during object validation: ${msg}`, 'error', adapter);
 	}
 }
 
 /**
  * Erzeugt die vom Benutzer in der Konfiguration definierten Custom-Datenpunkte.
- * Erkennt Namenskollisionen nach ID-Bereinigung und aktualisiert Objekte nur bei echten Änderungen.
+ * Nutzt `getValidatedCustomStates()`, erkennt Namenskollisionen nach ID-Bereinigung
+ * und aktualisiert Objekte nur bei echten Änderungen.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param cachedObjects Optionaler, bereits geladener Objektbaum zur Vermeidung mehrfacher DB-Reads.
@@ -574,12 +649,14 @@ export async function ensureCustomObjectsExist(
 	adapter: LuxtronikAdapter,
 	cachedObjects?: Record<string, ioBroker.Object>,
 ): Promise<void> {
-	const config = adapter.config;
-	const customStates = (config.custom_states as CustomStateConfig[]) || [];
+	const validatedStates = getValidatedCustomStates(adapter.config.custom_states, {
+		logWarnings: true,
+		adapter,
+	});
 
 	const existingObjects = cachedObjects ?? (await adapter.getAdapterObjectsAsync());
 
-	if (customStates.some(c => c.active)) {
+	if (validatedStates.length > 0) {
 		const customRootFullId = `${adapter.namespace}.Custom`;
 		if (!existingObjects[customRootFullId]) {
 			const rootObj: ioBroker.SettableObject = {
@@ -592,36 +669,8 @@ export async function ensureCustomObjectsExist(
 		}
 	}
 
-	const seenCustomIds = new Map<string, string>();
-
-	for (const custom of customStates) {
-		if (
-			!custom.active ||
-			custom.luxId === undefined ||
-			custom.luxId === '' ||
-			isNaN(Number(custom.luxId)) ||
-			!custom.name
-		) {
-			continue;
-		}
-
-		const sanitized = sanitizeName(custom.name);
-		if (!sanitized) {
-			writeLog(`[Custom] Skipping custom datapoint '${custom.name}' because sanitized ID is empty.`, 'warn');
-			continue;
-		}
-
-		const stateId = `Custom.${sanitized}`;
-		const prevName = seenCustomIds.get(stateId);
-		if (prevName !== undefined) {
-			writeLog(
-				`[Custom] Naming collision detected: '${custom.name}' and '${prevName}' both resolve to '${stateId}'. Skipping duplicate entry!`,
-				'warn',
-			);
-			continue;
-		}
-		seenCustomIds.set(stateId, custom.name);
-
+	for (const entry of validatedStates) {
+		const { config: custom, stateId, luxId, parsedFactor } = entry;
 		const fullId = `${adapter.namespace}.${stateId}`;
 		let role = 'state';
 		const targetType: ioBroker.CommonType = custom.type === 'datetime' ? 'string' : custom.type;
@@ -637,11 +686,6 @@ export async function ensureCustomObjectsExist(
 			role = 'value.time';
 		}
 
-		const parsedFactor =
-			custom.factor !== undefined && custom.factor !== null && custom.factor !== ''
-				? parseCustomFactor(custom.factor)
-				: null;
-
 		const objDef = {
 			type: 'state' as const,
 			common: {
@@ -653,7 +697,7 @@ export async function ensureCustomObjectsExist(
 				write: isWritable,
 			},
 			native: {
-				luxId: Number(custom.luxId),
+				luxId,
 				source: custom.source,
 				factor: parsedFactor,
 				customType: custom.type,
@@ -684,7 +728,7 @@ export async function ensureCustomObjectsExist(
 				await adapter.extendObject(stateId, { common: objDef.common, native: objDef.native });
 				existingObj.common = { ...existingObj.common, ...objDef.common };
 				existingObj.native = { ...existingObj.native, ...objDef.native };
-				writeLog(`[Custom] Properties of '${stateId}' updated.`, 'debug');
+				writeLog(`[Custom] Properties of '${stateId}' updated.`, 'debug', adapter);
 			}
 		}
 

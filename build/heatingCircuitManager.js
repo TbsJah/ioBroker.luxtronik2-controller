@@ -22,6 +22,8 @@ __export(heatingCircuitManager_exports, {
 });
 module.exports = __toCommonJS(heatingCircuitManager_exports);
 const BASE_FOLDER = "Information.18_HeatingCircuits";
+const SENSOR_DEBOUNCE_MS = 300;
+const SENSOR_MAX_DEBOUNCE_WAIT_MS = 1e3;
 function toSlug(name, fallbackPrefix, index) {
   const cleaned = (name || `${fallbackPrefix}_${index + 1}`).trim().replace(/ä/gi, "ae").replace(/ö/gi, "oe").replace(/ü/gi, "ue").replace(/ß/g, "ss").replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
   return cleaned || `${fallbackPrefix}_${index + 1}`;
@@ -67,10 +69,13 @@ class HeatingCircuitManager {
   lastWpReturnTemp = null;
   /** Cache zuletzt geschriebener State-Werte zur Reduzierung unnötiger DB-Writes */
   lastPublishedValues = /* @__PURE__ */ new Map();
-  /** Serialisierungs- und Bündelungs-Zustand für parallele/schnelle Sensor-Updates */
+  /** Serialisierungs- und zeitlicher Debounce-Zustand für schnelle Sensor-Bursts */
   isRecalculating = false;
   recalcPending = false;
-  pendingBatchPromise = null;
+  debounceTimer;
+  debounceFirstRequestTs = null;
+  debouncePromise = null;
+  debounceResolvers = [];
   followUpPromise = null;
   followUpResolvers = [];
   /**
@@ -80,6 +85,22 @@ class HeatingCircuitManager {
    */
   constructor(adapter) {
     this.adapter = adapter;
+  }
+  /**
+   * Räumt offene Debounce-Timer beim Adapter-Shutdown sauber auf.
+   */
+  dispose() {
+    if (this.debounceTimer) {
+      this.adapter.clearTimeout(this.debounceTimer);
+      this.debounceTimer = void 0;
+    }
+    this.debounceFirstRequestTs = null;
+    const resolvers = this.debounceResolvers;
+    this.debounceResolvers = [];
+    this.debouncePromise = null;
+    for (const resolve of resolvers) {
+      resolve();
+    }
   }
   /**
    * Initialisiert Datenpunkte und Fremd-State-Abonnements bei aktivierter Option.
@@ -219,11 +240,11 @@ class HeatingCircuitManager {
     this.adapter.log.info(
       `[HeatingCircuits] Initialized ${this.circuits.length} active heating circuits across ${this.manifolds.length} configured manifolds.`
     );
-    await this.scheduleRecalculate();
+    await this.scheduleRecalculate(true);
   }
   /**
    * Verarbeitet eingehende Änderungen abonnierter Fremd-States aus onStateChange().
-   * Behält den zuletzt bekannten Heizbetrieb bei und bündelt/serialisiert parallele Updates.
+   * Behält den zuletzt bekannten Heizbetrieb bei und bündelt schnelle Updates zeitlich (300 ms Debounce).
    *
    * @param id - Vollständige ioBroker-State-ID
    * @param state - Neuer State
@@ -234,7 +255,7 @@ class HeatingCircuitManager {
     }
     const matched = this.applyForeignValue(id, state);
     if (matched) {
-      await this.scheduleRecalculate();
+      await this.scheduleRecalculate(false);
     }
     return matched;
   }
@@ -264,22 +285,70 @@ class HeatingCircuitManager {
       this.heatingStartTs = null;
       this.isStableHeating = false;
     }
-    await this.scheduleRecalculate();
+    await this.scheduleRecalculate(true);
   }
   /**
-   * Bündelt gleichzeitig eintreffende Neuberechnungen in einem Microtask und serialisiert
-   * aufeinanderfolgende Läufe (Single-Flight mit maximal einem nachgelagerten Durchlauf).
+   * Bündelt Fremd-Sensor-Updates über ein zeitliches Debounce-Fenster (300 ms, max. 1000 ms),
+   * während Poll-Zyklen und Initialisierung sofort flushen und wartende Sensor-Aufrufe mitauflösen.
+   *
+   * @param immediate - Bei true wird ohne Debounce-Wartezeit sofort neu berechnet
    */
-  scheduleRecalculate() {
-    if (!this.pendingBatchPromise) {
-      this.pendingBatchPromise = new Promise((resolve) => {
-        queueMicrotask(() => {
-          this.pendingBatchPromise = null;
-          void this.runSerializedRecalculate().finally(resolve);
-        });
+  scheduleRecalculate(immediate = false) {
+    if (immediate) {
+      if (this.debounceTimer) {
+        this.adapter.clearTimeout(this.debounceTimer);
+        this.debounceTimer = void 0;
+      }
+      this.debounceFirstRequestTs = null;
+      const pendingResolvers = this.debounceResolvers;
+      this.debounceResolvers = [];
+      this.debouncePromise = null;
+      return this.runSerializedRecalculate().finally(() => {
+        for (const resolve of pendingResolvers) {
+          resolve();
+        }
       });
     }
-    return this.pendingBatchPromise;
+    if (!this.debouncePromise) {
+      this.debouncePromise = new Promise((resolve) => {
+        this.debounceResolvers.push(resolve);
+      });
+    }
+    const now = Date.now();
+    if (this.debounceFirstRequestTs === null) {
+      this.debounceFirstRequestTs = now;
+    }
+    const elapsed = now - this.debounceFirstRequestTs;
+    const delayMs = Math.max(0, Math.min(SENSOR_DEBOUNCE_MS, SENSOR_MAX_DEBOUNCE_WAIT_MS - elapsed));
+    if (this.debounceTimer) {
+      this.adapter.clearTimeout(this.debounceTimer);
+      this.debounceTimer = void 0;
+    }
+    const timerHandle = this.adapter.setTimeout(() => {
+      this.debounceTimer = void 0;
+      this.debounceFirstRequestTs = null;
+      const resolvers = this.debounceResolvers;
+      this.debounceResolvers = [];
+      this.debouncePromise = null;
+      void this.runSerializedRecalculate().finally(() => {
+        for (const resolve of resolvers) {
+          resolve();
+        }
+      });
+    }, delayMs);
+    if (timerHandle) {
+      this.debounceTimer = timerHandle;
+    } else {
+      this.debounceFirstRequestTs = null;
+      const resolvers = this.debounceResolvers;
+      this.debounceResolvers = [];
+      this.debouncePromise = null;
+      for (const resolve of resolvers) {
+        resolve();
+      }
+      return Promise.resolve();
+    }
+    return this.debouncePromise;
   }
   /**
    * Führt `recalculateAndPublish` exklusiv aus und stößt bei Bedarf exakt einen Sammel-Folgelauf an.

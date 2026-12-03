@@ -1,0 +1,1338 @@
+import * as assert from 'node:assert/strict';
+import * as net from 'node:net';
+import { handleZwangsheizen, handleZwangswarmwasser } from './actionHandlers';
+import { executeDtaBackup } from './backupManager';
+import { dateStringToUnixSeconds, timeStringToSeconds } from './convert';
+import { processCopData } from './copManager';
+import { HeatingCircuitManager } from './heatingCircuitManager';
+import { initLogger, runWithLoggerContext, setCustomDebug, unregisterLogger, writeLog } from './logger';
+import { ModbusManager } from './modbusManager';
+import { cleanupEmptyFolders, cleanupStates, ensureCustomObjectsExist } from './objectManager';
+import {
+	evaluatePvBoost,
+	forceResetPvBoost,
+	handlePvFeedInChange,
+	initPvManagement,
+	isPvBoostActive,
+} from './pvManager';
+import { queueWrite, writePumpSafe, writeRawParameter } from './rawFunctions';
+import { getDpPath } from './stateMapping';
+import type { LuxtronikAdapter } from './types';
+import { calculateTotalEnergy, updateCustomStates } from './virtualStates';
+import {
+	checkAndHandleMotionSensor,
+	handleActivateZip,
+	prepareZipShutdown,
+	resetZipShutdownState,
+	stopZipAndDeaeration,
+} from './zipManager';
+
+interface MockAdapterControls {
+	adapter: LuxtronikAdapter;
+	states: Map<string, ioBroker.State>;
+	foreignStates: Map<string, ioBroker.State>;
+	objects: Record<string, ioBroker.Object>;
+	currentRawParams: number[];
+	logs: Array<{ level: string; message: string }>;
+	syncCalls: Array<{ key: string; val: unknown }>;
+	forcedHeatingCalls: Array<{ reason?: string; deltaK?: number }>;
+	extendObjectCalls: string[];
+	writtenFiles: Array<{ target: string; fileName: string; size: number }>;
+	deletedFiles: Array<{ target: string; fileName: string }>;
+	dirEntries: Array<{ file: string; isDir: boolean }>;
+	activeTimers: Set<ReturnType<typeof global.setTimeout>>;
+	activeIntervals: Set<ReturnType<typeof global.setInterval>>;
+	setStateHook?: (id: string, state: ioBroker.State) => void;
+	setForeignStateHook?: (id: string, state: ioBroker.State) => void;
+	syncConfigValueHook?: (key: string, val: unknown) => Promise<void> | void;
+	cleanup: () => void;
+}
+
+/**
+ * Führt eine synchrone Mock-Implementierung als Promise aus (vermeidet async ohne await).
+ *
+ * @param fn Auszuführende Funktion
+ * @returns Aufgelöstes oder abgelehntes Promise
+ */
+function runAsPromise<T>(fn: () => T): Promise<T> {
+	try {
+		return Promise.resolve(fn());
+	} catch (err: unknown) {
+		return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+	}
+}
+
+/**
+ * Erzeugt eine leichtgewichtige, deterministische Mock-Instanz des Luxtronik-Adapters
+ * inkl. automatischem Timer-Cleanup nach jedem Test.
+ *
+ * @param configOverrides Optionale Konfigurations-Overrides
+ * @param namespace Optionaler Adapter-Namespace (z. B. für Zwei-Instanzen-Tests im Compact-Modus)
+ * @returns Mock-Adapter und direkte Inspektions-/Steuerungshilfen
+ */
+function createMockAdapter(
+	configOverrides: Record<string, unknown> = {},
+	namespace = 'luxtronik2-controller.0',
+): MockAdapterControls {
+	const states = new Map<string, ioBroker.State>();
+	const foreignStates = new Map<string, ioBroker.State>();
+	const objects: Record<string, ioBroker.Object> = {};
+	const currentRawParams: number[] = [];
+	const logs: Array<{ level: string; message: string }> = [];
+	const syncCalls: Array<{ key: string; val: unknown }> = [];
+	const forcedHeatingCalls: Array<{ reason?: string; deltaK?: number }> = [];
+	const extendObjectCalls: string[] = [];
+	const writtenFiles: Array<{ target: string; fileName: string; size: number }> = [];
+	const deletedFiles: Array<{ target: string; fileName: string }> = [];
+	const dirEntries: Array<{ file: string; isDir: boolean }> = [];
+	const activeTimers = new Set<ReturnType<typeof global.setTimeout>>();
+	const activeIntervals = new Set<ReturnType<typeof global.setInterval>>();
+
+	const normalizeLocalId = (id: string): string =>
+		id.startsWith(`${namespace}.`) ? id.slice(namespace.length + 1) : id;
+
+	const makeState = (val: ioBroker.StateValue | ioBroker.SettableState, ackDefault = true): ioBroker.State => {
+		const now = Date.now();
+		if (val !== null && typeof val === 'object' && 'val' in val) {
+			return {
+				val: val.val as ioBroker.StateValue,
+				ack: val.ack ?? ackDefault,
+				ts: val.ts ?? now,
+				lc: val.lc ?? now,
+				from: 'test',
+			};
+		}
+		return {
+			val: val as ioBroker.StateValue,
+			ack: ackDefault,
+			ts: now,
+			lc: now,
+			from: 'test',
+		};
+	};
+
+	const controls: MockAdapterControls = {
+		adapter: undefined as unknown as LuxtronikAdapter,
+		states,
+		foreignStates,
+		objects,
+		currentRawParams,
+		logs,
+		syncCalls,
+		forcedHeatingCalls,
+		extendObjectCalls,
+		writtenFiles,
+		deletedFiles,
+		dirEntries,
+		activeTimers,
+		activeIntervals,
+		cleanup: () => {
+			for (const t of activeTimers) {
+				global.clearTimeout(t);
+			}
+			activeTimers.clear();
+			for (const iv of activeIntervals) {
+				global.clearInterval(iv);
+			}
+			activeIntervals.clear();
+		},
+	};
+
+	const setStateImpl = (
+		id: string,
+		stateVal: ioBroker.StateValue | ioBroker.SettableState,
+		ack = true,
+	): Promise<void> =>
+		runAsPromise(() => {
+			const localId = normalizeLocalId(id);
+			const nextState = makeState(stateVal, ack);
+			if (controls.setStateHook) {
+				controls.setStateHook(localId, nextState);
+			}
+			states.set(localId, nextState);
+		});
+
+	const mockObj: Record<string, unknown> = {
+		namespace,
+		config: {
+			host: '127.0.0.1',
+			port: 8889,
+			operation_mode: 'native',
+			filter_visibility: false,
+			...configOverrides,
+		},
+		log: {
+			debug: (message: string) => logs.push({ level: 'debug', message }),
+			info: (message: string) => logs.push({ level: 'info', message }),
+			warn: (message: string) => logs.push({ level: 'warn', message }),
+			error: (message: string) => logs.push({ level: 'error', message }),
+			silly: (message: string) => logs.push({ level: 'silly', message }),
+		},
+		createdStates: new Set<string>(),
+		currentRawParams,
+		currentVisibilities: [] as number[],
+		writeQueue: [] as (() => Promise<void>)[],
+		isWriting: false,
+		isDebugLogActive: false,
+		updateRunning: false,
+		isReadingRaw: false,
+		writeCyclesToday: 0,
+		writeCyclesTotal: 0,
+		originalZipConfig: null as Record<string, unknown> | null,
+		zipTimer: undefined,
+		zipCountdownInterval: undefined,
+		zipEndTime: undefined,
+		systemFirmware: 'V2.88.1',
+		forcedHeatingBoostActive: false,
+		forcedWwOriginalTarget: null as number | null,
+		backupJob: null,
+
+		setTimeout: (cb: () => void, ms: number) => {
+			const handle = global.setTimeout(() => {
+				activeTimers.delete(handle);
+				cb();
+			}, ms);
+			activeTimers.add(handle);
+			return handle;
+		},
+		clearTimeout: (handle: ReturnType<typeof global.setTimeout> | undefined) => {
+			if (handle) {
+				global.clearTimeout(handle);
+				activeTimers.delete(handle);
+			}
+		},
+		setInterval: (cb: () => void, ms: number) => {
+			const handle = global.setInterval(cb, ms);
+			activeIntervals.add(handle);
+			return handle;
+		},
+		clearInterval: (handle: ReturnType<typeof global.setInterval> | undefined) => {
+			if (handle) {
+				global.clearInterval(handle);
+				activeIntervals.delete(handle);
+			}
+		},
+
+		getStateAsync: (id: string) => Promise.resolve(states.get(normalizeLocalId(id)) ?? null),
+		setState: setStateImpl,
+		setStateAsync: setStateImpl,
+		setStateChangedAsync: (id: string, stateVal: ioBroker.StateValue | ioBroker.SettableState, ack = true) =>
+			runAsPromise(() => {
+				const localId = normalizeLocalId(id);
+				const nextState = makeState(stateVal, ack);
+				const prev = states.get(localId);
+				if (!prev || prev.val !== nextState.val || prev.ack !== nextState.ack) {
+					if (controls.setStateHook) {
+						controls.setStateHook(localId, nextState);
+					}
+					states.set(localId, nextState);
+					return { id: `${namespace}.${localId}`, notChanged: false };
+				}
+				return { id: `${namespace}.${localId}`, notChanged: true };
+			}),
+		delStateAsync: (id: string) =>
+			runAsPromise(() => {
+				states.delete(normalizeLocalId(id));
+			}),
+
+		getForeignStateAsync: (id: string) => Promise.resolve(foreignStates.get(id) ?? null),
+		setForeignStateAsync: (id: string, stateVal: ioBroker.StateValue | ioBroker.SettableState, ack = false) =>
+			runAsPromise(() => {
+				const nextState = makeState(stateVal, ack);
+				if (controls.setForeignStateHook) {
+					controls.setForeignStateHook(id, nextState);
+				}
+				foreignStates.set(id, nextState);
+			}),
+		setForeignStateChangedAsync: (id: string, stateVal: ioBroker.StateValue | ioBroker.SettableState, ack = true) =>
+			runAsPromise(() => {
+				const nextState = makeState(stateVal, ack);
+				const prev = foreignStates.get(id);
+				if (!prev || prev.val !== nextState.val) {
+					foreignStates.set(id, nextState);
+				}
+			}),
+		getForeignObjectAsync: () => Promise.resolve(null),
+		subscribeForeignStates: () => undefined,
+		subscribeForeignStatesAsync: () => Promise.resolve(),
+		subscribeStates: () => undefined,
+		subscribeStatesAsync: () => Promise.resolve(),
+
+		getAdapterObjectsAsync: () => Promise.resolve(objects),
+		setObjectNotExistsAsync: (id: string, obj: ioBroker.SettableObject) =>
+			runAsPromise(() => {
+				const localId = normalizeLocalId(id);
+				const fullId = `${namespace}.${localId}`;
+				if (!objects[fullId]) {
+					objects[fullId] = { ...obj, _id: fullId } as ioBroker.Object;
+				}
+			}),
+		extendObject: (id: string, obj: Partial<ioBroker.SettableObject>) =>
+			runAsPromise(() => {
+				const localId = normalizeLocalId(id);
+				const fullId = `${namespace}.${localId}`;
+				extendObjectCalls.push(localId);
+				const existing =
+					objects[fullId] ||
+					({
+						_id: fullId,
+						type: 'state',
+						common: {},
+						native: {},
+					} as ioBroker.Object);
+				objects[fullId] = {
+					...existing,
+					...obj,
+					common: { ...(existing.common || {}), ...(obj.common || {}) },
+					native: { ...(existing.native || {}), ...(obj.native || {}) },
+				} as ioBroker.Object;
+			}),
+		delObjectAsync: (id: string) =>
+			runAsPromise(() => {
+				const localId = normalizeLocalId(id);
+				delete objects[`${namespace}.${localId}`];
+			}),
+
+		setOwnStateIfDifferent: (id: string, val: ioBroker.StateValue, ack = false) => {
+			const localId = normalizeLocalId(id);
+			const prev = states.get(localId);
+			if (!prev || prev.val !== val) {
+				return setStateImpl(localId, { val, ack }, ack);
+			}
+			return Promise.resolve();
+		},
+		syncConfigValue: (key: string, val: unknown) => {
+			syncCalls.push({ key, val });
+			if (controls.syncConfigValueHook) {
+				try {
+					return Promise.resolve(controls.syncConfigValueHook(key, val));
+				} catch (err: unknown) {
+					return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+				}
+			}
+			return Promise.resolve();
+		},
+		activateForcedHeatingBoost: (reason?: string, deltaK?: number) =>
+			runAsPromise(() => {
+				forcedHeatingCalls.push({ reason, deltaK });
+			}),
+		resetForcedHeatingBoost: () => Promise.resolve(),
+
+		writeFileAsync: (target: string, fileName: string, data: Buffer) =>
+			runAsPromise(() => {
+				writtenFiles.push({ target, fileName, size: data.byteLength });
+			}),
+		readDirAsync: () => Promise.resolve([...dirEntries]),
+		delFileAsync: (target: string, fileName: string) =>
+			runAsPromise(() => {
+				deletedFiles.push({ target, fileName });
+			}),
+	};
+
+	const adapter = mockObj as unknown as LuxtronikAdapter;
+	controls.adapter = adapter;
+	initLogger(adapter);
+	return controls;
+}
+
+/**
+ * Startet einen lokalen Ephemeral-TCP-Server zur Simulation von Luxtronik-CMD-3002-Schreibantworten.
+ *
+ * @param options Optionale Steuerung für Fragmentierung und simulierte Schreibfehler
+ * @param options.fragmentResponse Sendet die 4-Byte-Antwort fragmentiert in 2+2 Bytes
+ * @param options.shouldFailWrite Callback zur Simulation eines Socket-Abbruchs bei bestimmten Schreibbefehlen
+ * @returns Server, zugewiesener Port und Liste empfangener Schreibbefehle
+ */
+async function startMockLuxtronikTcpServer(
+	options: {
+		fragmentResponse?: boolean;
+		shouldFailWrite?: (paramId: number, value: number) => boolean;
+	} = {},
+): Promise<{
+	server: net.Server;
+	port: number;
+	receivedWrites: Array<{ cmd: number; paramId: number; value: number }>;
+}> {
+	const receivedWrites: Array<{ cmd: number; paramId: number; value: number }> = [];
+	const server = net.createServer(socket => {
+		const chunks: Buffer[] = [];
+		let totalLen = 0;
+
+		socket.on('data', chunk => {
+			chunks.push(chunk);
+			totalLen += chunk.length;
+			if (totalLen >= 12) {
+				const buf = Buffer.concat(chunks, totalLen);
+				const cmd = buf.readInt32BE(0);
+				const paramId = buf.readInt32BE(4);
+				const value = buf.readInt32BE(8);
+				receivedWrites.push({ cmd, paramId, value });
+
+				if (options.shouldFailWrite && options.shouldFailWrite(paramId, value)) {
+					socket.destroy();
+					return;
+				}
+
+				const ack = Buffer.alloc(4);
+				ack.writeInt32BE(3002, 0);
+
+				if (options.fragmentResponse) {
+					socket.write(ack.subarray(0, 2));
+					global.setTimeout(() => {
+						if (!socket.destroyed) {
+							socket.write(ack.subarray(2, 4));
+						}
+					}, 20);
+				} else {
+					socket.write(ack);
+				}
+			}
+		});
+	});
+
+	await new Promise<void>(resolve => {
+		server.listen(0, '127.0.0.1', () => resolve());
+	});
+
+	const addr = server.address() as net.AddressInfo;
+	return { server, port: addr.port, receivedWrites };
+}
+
+describe('ioBroker.luxtronik2-controller regression suite', () => {
+	const activeControls: MockAdapterControls[] = [];
+
+	const registerMock = (
+		configOverrides: Record<string, unknown> = {},
+		namespace = 'luxtronik2-controller.0',
+	): MockAdapterControls => {
+		const ctx = createMockAdapter(configOverrides, namespace);
+		activeControls.push(ctx);
+		return ctx;
+	};
+
+	afterEach(async () => {
+		while (activeControls.length > 0) {
+			const ctx = activeControls.pop();
+			if (ctx) {
+				ctx.syncConfigValueHook = undefined;
+				ctx.setStateHook = undefined;
+				ctx.setForeignStateHook = undefined;
+				await forceResetPvBoost(ctx.adapter);
+				resetZipShutdownState(ctx.adapter);
+				unregisterLogger(ctx.adapter);
+				ctx.cleanup();
+			}
+		}
+	});
+
+	describe('convert.ts — strict time & date parsing', () => {
+		it('rejects invalid timer strings and trailing text while supporting durations when enabled', () => {
+			assert.equal(Number.isNaN(timeStringToSeconds('99:99')), true);
+			assert.equal(Number.isNaN(timeStringToSeconds('12:30 extra')), true);
+			assert.equal(Number.isNaN(timeStringToSeconds('24:01')), true);
+			assert.equal(Number.isNaN(timeStringToSeconds('100:05:10', false)), true);
+			assert.equal(Number.isNaN(timeStringToSeconds(null)), true);
+
+			assert.equal(timeStringToSeconds('06:30'), 6 * 3600 + 30 * 60);
+			assert.equal(timeStringToSeconds('24:00'), 86400);
+			assert.equal(timeStringToSeconds('100:05:10', true), 100 * 3600 + 5 * 60 + 10);
+		});
+
+		it('converts valid vacation/date strings to Unix timestamps and rejects impossible calendar dates', () => {
+			assert.equal(dateStringToUnixSeconds('2026-07-15'), Date.UTC(2026, 6, 15, 0, 0, 0) / 1000);
+			assert.equal(dateStringToUnixSeconds('15.07.2026 12:30:00'), Date.UTC(2026, 6, 15, 12, 30, 0) / 1000);
+			assert.equal(dateStringToUnixSeconds('0'), 0);
+			assert.equal(dateStringToUnixSeconds(0), 0);
+
+			assert.equal(Number.isNaN(dateStringToUnixSeconds('2026-02-31')), true);
+			assert.equal(Number.isNaN(dateStringToUnixSeconds('not-a-date')), true);
+			assert.equal(Number.isNaN(dateStringToUnixSeconds(-10)), true);
+		});
+	});
+
+	describe('rawFunctions.ts — hardware write safety & fragmented TCP responses', () => {
+		it('rejects NaN, Infinity, and invalid parameter IDs instead of serializing 0 to hardware', async () => {
+			const { adapter } = registerMock();
+
+			await assert.rejects(() => writePumpSafe(adapter, 105, NaN), /non-finite/i);
+			await assert.rejects(() => writePumpSafe(adapter, 105, Infinity), /non-finite/i);
+			await assert.rejects(() => writePumpSafe(adapter, 'invalid', 500), /invalid.*parameter id/i);
+			await assert.rejects(() => writePumpSafe(adapter, -1, 500), /out of valid range/i);
+			await assert.rejects(() => writePumpSafe(adapter, 105, 3_000_000_000), /Int32/i);
+		});
+
+		it('rejects blocked writes on firmware V2.90/V1.90 with an explicit error', async () => {
+			const { adapter } = registerMock();
+			adapter.systemFirmware = 'V2.90.0';
+
+			await assert.rejects(() => queueWrite(adapter, 105, 520), /PROTECTION/);
+		});
+
+		it('reassembles fragmented 2+2 byte TCP write acknowledgments cleanly', async () => {
+			const { server, port, receivedWrites } = await startMockLuxtronikTcpServer({
+				fragmentResponse: true,
+			});
+			try {
+				const { adapter } = registerMock({ host: '127.0.0.1', port });
+				await writeRawParameter(adapter, 105, 520);
+
+				assert.equal(receivedWrites.length, 1);
+				assert.deepEqual(receivedWrites[0], { cmd: 3002, paramId: 105, value: 520 });
+			} finally {
+				await new Promise<void>(resolve => server.close(() => resolve()));
+			}
+		});
+	});
+
+	describe('actionHandlers.ts — missing sensor guards', () => {
+		it('aborts forced hot water when actual temperature is missing instead of writing 3.5 °C', async () => {
+			const { adapter, states, syncCalls } = registerMock();
+			states.set(getDpPath('Wamwassertemperatur_Soll'), { val: 50, ack: true, ts: 1, lc: 1, from: 'test' });
+			states.set(getDpPath('hotWaterTemperatureHysteresis'), {
+				val: 2,
+				ack: true,
+				ts: 1,
+				lc: 1,
+				from: 'test',
+			});
+
+			await handleZwangswarmwasser(adapter, `${adapter.namespace}.Actions.Zwangswarmwasser`);
+			assert.equal(syncCalls.length, 0);
+
+			states.set(getDpPath('Wamwassertemperatur_Ist'), { val: 42, ack: true, ts: 1, lc: 1, from: 'test' });
+			await handleZwangswarmwasser(adapter, `${adapter.namespace}.Actions.Zwangswarmwasser`);
+			assert.equal(syncCalls.length, 1);
+			assert.deepEqual(syncCalls[0], { key: 'temperature_hot_water_target', val: 45.5 });
+		});
+
+		it('aborts forced heating when return sensor is missing', async () => {
+			const { adapter, states, forcedHeatingCalls } = registerMock();
+			states.set(getDpPath('WP_BZ_akt'), { val: 5, ack: true, ts: 1, lc: 1, from: 'test' });
+			states.set(getDpPath('temperature_target_return'), { val: 30, ack: true, ts: 1, lc: 1, from: 'test' });
+
+			await handleZwangsheizen(adapter, `${adapter.namespace}.Actions.Zwangsheizen`);
+			assert.equal(forcedHeatingCalls.length, 0);
+		});
+	});
+
+	describe('zipManager.ts — serialization, persistence guard, relay isolation, shutoff safety & rollback', () => {
+		it('serializes concurrent ZIP starts without corrupting originalZipConfig', async function (this: {
+			timeout?: (ms: number) => void;
+		}) {
+			this.timeout?.(10000);
+			const { server, port, receivedWrites } = await startMockLuxtronikTcpServer();
+			try {
+				const { adapter, states, currentRawParams } = registerMock({
+					host: '127.0.0.1',
+					port,
+					zip_control_mode: 'controller',
+				});
+				states.set(getDpPath('WP_BZ_akt'), { val: 0, ack: true, ts: 1, lc: 1, from: 'test' });
+				currentRawParams[506] = 0;
+				currentRawParams[507] = 18000;
+				currentRawParams[508] = 21600;
+				currentRawParams[697] = 5;
+				currentRawParams[698] = 60;
+
+				const activateId = `${adapter.namespace}.${getDpPath('Activate_Zip')}`;
+				await Promise.all([
+					handleActivateZip(adapter, activateId, 120),
+					handleActivateZip(adapter, activateId, 180),
+				]);
+
+				assert.equal(adapter.originalZipConfig?.Zirkulation_MoSo_End1, 21600);
+				assert.ok(receivedWrites.some(w => w.paramId === 508 && w.value === 86340));
+
+				await stopZipAndDeaeration(adapter, true);
+				assert.equal(adapter.originalZipConfig, null);
+				assert.ok(receivedWrites.some(w => w.paramId === 508 && w.value === 21600));
+			} finally {
+				await new Promise<void>(resolve => server.close(() => resolve()));
+			}
+		});
+
+		it('refuses hardware modifications if persisting originalZipConfig fails', async () => {
+			const { server, port, receivedWrites } = await startMockLuxtronikTcpServer();
+			try {
+				const ctx = registerMock({ host: '127.0.0.1', port, zip_control_mode: 'controller' });
+				ctx.states.set(getDpPath('WP_BZ_akt'), { val: 0, ack: true, ts: 1, lc: 1, from: 'test' });
+				ctx.currentRawParams[508] = 21600;
+				ctx.setStateHook = (id: string) => {
+					if (id === 'hidden.zip_original_config') {
+						throw new Error('DB persistence error');
+					}
+				};
+
+				const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+				await handleActivateZip(ctx.adapter, activateId, 120);
+
+				assert.equal(receivedWrites.length, 0);
+				assert.equal(ctx.adapter.originalZipConfig, null);
+				assert.equal(ctx.states.get(getDpPath('Activate_Zip'))?.val, false);
+			} finally {
+				await new Promise<void>(resolve => server.close(() => resolve()));
+			}
+		});
+
+		it('continues stopping remaining relays if one relay fails and keeps Virtual_ZIP_Status=true', async () => {
+			const ctx = registerMock({
+				zip_control_mode: 'actor',
+				actors: [
+					{ name: 'Relay 1', zip_external_relay_id: 'shelly.0.zip1' },
+					{ name: 'Relay 2', zip_external_relay_id: 'shelly.0.zip2' },
+				],
+			});
+			const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+
+			await handleActivateZip(ctx.adapter, activateId, 120);
+			assert.equal(ctx.foreignStates.get('shelly.0.zip1')?.val, true);
+			assert.equal(ctx.foreignStates.get('shelly.0.zip2')?.val, true);
+
+			ctx.setForeignStateHook = (id: string, st: ioBroker.State) => {
+				if (id === 'shelly.0.zip1' && st.val === false) {
+					throw new Error('Relay 1 unreachable');
+				}
+			};
+
+			prepareZipShutdown(ctx.adapter);
+			await stopZipAndDeaeration(ctx.adapter, true);
+
+			assert.equal(ctx.foreignStates.get('shelly.0.zip2')?.val, false);
+			assert.equal(ctx.states.get(getDpPath('Virtual_ZIP_Status'))?.val, true);
+
+			// Ausstehende Aktivierung während Shutdown muss geblockt werden
+			ctx.setForeignStateHook = undefined;
+			await handleActivateZip(ctx.adapter, activateId, 120);
+			assert.equal(ctx.foreignStates.get('shelly.0.zip2')?.val, false);
+		});
+
+		it('prevents feedback loops on failed stop by acknowledging Activate_Zip and scheduling a bounded retry', async () => {
+			const ctx = registerMock({
+				zip_control_mode: 'actor',
+				actors: [{ name: 'Relay 1', zip_external_relay_id: 'shelly.0.zip1' }],
+			});
+			const dpActivate = getDpPath('Activate_Zip');
+			const activateId = `${ctx.adapter.namespace}.${dpActivate}`;
+
+			await handleActivateZip(ctx.adapter, activateId, 120);
+			assert.equal(ctx.foreignStates.get('shelly.0.zip1')?.val, true);
+
+			const activateWrites: Array<{ val: ioBroker.StateValue; ack: boolean }> = [];
+			ctx.setStateHook = (id: string, st: ioBroker.State) => {
+				if (id === dpActivate) {
+					activateWrites.push({ val: st.val, ack: st.ack });
+				}
+			};
+			ctx.setForeignStateHook = (id: string, st: ioBroker.State) => {
+				if (id === 'shelly.0.zip1' && st.val === false) {
+					throw new Error('Temporary relay failure');
+				}
+			};
+
+			await stopZipAndDeaeration(ctx.adapter, false);
+
+			assert.ok(activateWrites.length > 0);
+			assert.equal(
+				activateWrites.every(w => w.ack === true),
+				true,
+			);
+			assert.equal(ctx.states.get(dpActivate)?.val, false);
+			assert.equal(ctx.states.get(dpActivate)?.ack, true);
+			assert.equal(ctx.states.get(getDpPath('Virtual_ZIP_Status'))?.val, true);
+			// Genau ein begrenzter Retry-Timer (keine unmittelbare State-Rückkopplungsschleife)
+			assert.equal(ctx.activeTimers.size, 1);
+		});
+
+		it('guarantees automatic shutoff timer even when Virtual_ZIP_Remaining_Time DB writes fail', async function (this: {
+			timeout?: (ms: number) => void;
+		}) {
+			this.timeout?.(5000);
+			const ctx = registerMock({
+				zip_control_mode: 'actor',
+				actors: [{ name: 'Relay 1', zip_external_relay_id: 'shelly.0.zip1' }],
+			});
+			const dpRemaining = getDpPath('Virtual_ZIP_Remaining_Time');
+			const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+
+			ctx.setStateHook = (id: string) => {
+				if (id === dpRemaining) {
+					throw new Error('Simulated DB error on remaining time');
+				}
+			};
+
+			await handleActivateZip(ctx.adapter, activateId, 60);
+			assert.equal(ctx.foreignStates.get('shelly.0.zip1')?.val, true);
+			const firstTimer = ctx.adapter.zipTimer;
+			assert.ok(firstTimer);
+
+			// Verlängerung auf 1s trotz weiterem DB-Fehler muss den alten Timer sauber durch einen neuen ersetzen
+			await handleActivateZip(ctx.adapter, activateId, 1);
+			assert.ok(ctx.adapter.zipTimer);
+			assert.notEqual(ctx.adapter.zipTimer, firstTimer);
+
+			await new Promise<void>(resolve => global.setTimeout(resolve, 1150));
+			assert.equal(ctx.foreignStates.get('shelly.0.zip1')?.val, false);
+		});
+
+		it('rolls back runDeaerate when the second deaeration write fails', async () => {
+			const { server, port, receivedWrites } = await startMockLuxtronikTcpServer({
+				shouldFailWrite: (paramId, value) => paramId === 684 && value === 1,
+			});
+			try {
+				const { adapter, states, currentRawParams } = registerMock({
+					host: '127.0.0.1',
+					port,
+					zip_control_mode: 'controller',
+				});
+				states.set(getDpPath('WP_BZ_akt'), { val: 5, ack: true, ts: 1, lc: 1, from: 'test' });
+				states.set(getDpPath('Wamwassertemperatur_Ist'), { val: 50, ack: true, ts: 1, lc: 1, from: 'test' });
+				states.set(getDpPath('Wamwassertemperatur_Soll'), { val: 50, ack: true, ts: 1, lc: 1, from: 'test' });
+				states.set(getDpPath('hotWaterTemperatureHysteresis'), {
+					val: 2,
+					ack: true,
+					ts: 1,
+					lc: 1,
+					from: 'test',
+				});
+				states.set(getDpPath('temperature_return'), { val: 30, ack: true, ts: 1, lc: 1, from: 'test' });
+				states.set(getDpPath('temperature_target_return'), { val: 30, ack: true, ts: 1, lc: 1, from: 'test' });
+				states.set(getDpPath('returnTemperatureHysteresis'), {
+					val: 1.5,
+					ack: true,
+					ts: 1,
+					lc: 1,
+					from: 'test',
+				});
+				currentRawParams[158] = 0;
+				currentRawParams[684] = 0;
+
+				const activateId = `${adapter.namespace}.${getDpPath('Activate_Zip')}`;
+				await handleActivateZip(adapter, activateId, 120);
+
+				assert.ok(receivedWrites.some(w => w.paramId === 158 && w.value === 1));
+				assert.ok(receivedWrites.some(w => w.paramId === 684 && w.value === 1));
+				assert.ok(receivedWrites.some(w => w.paramId === 158 && w.value === 0));
+				assert.equal(currentRawParams[158], 0);
+				assert.equal(states.get(getDpPath('Activate_Zip'))?.val, false);
+			} finally {
+				await new Promise<void>(resolve => server.close(() => resolve()));
+			}
+		});
+
+		it('allows overnight ZIP schedule windows (22:00-06:00) at 23:00 and 02:00', async () => {
+			const { adapter, states } = registerMock({
+				zip_control_mode: 'controller',
+				zip_lWP_aktiv: false,
+				motion_sensors_aktiv: true,
+				motionSensors: [{ name: 'Bad', oid: 'hm.0.motion' }],
+				zip_last_run_min: 600,
+			});
+			states.set(getDpPath('hotWaterCircPumpTimerTableSelected'), {
+				val: 0,
+				ack: true,
+				ts: 1,
+				lc: 1,
+				from: 'test',
+			});
+			states.set(getDpPath('Zirkulation_MoSo_Start1'), {
+				val: '22:00',
+				ack: true,
+				ts: 1,
+				lc: 1,
+				from: 'test',
+			});
+			states.set(getDpPath('Zirkulation_MoSo_End1'), { val: '06:00', ack: true, ts: 1, lc: 1, from: 'test' });
+
+			const RealDate = globalThis.Date;
+			let fakeNowMs = new RealDate(2026, 5, 15, 23, 0, 0).getTime();
+
+			class MockDate extends RealDate {
+				public constructor(...args: unknown[]) {
+					if (args.length === 0) {
+						super(fakeNowMs);
+					} else {
+						super(...(args as [number]));
+					}
+				}
+				public static override now(): number {
+					return fakeNowMs;
+				}
+			}
+
+			globalThis.Date = MockDate as unknown as DateConstructor;
+			try {
+				await checkAndHandleMotionSensor(adapter, 'hm.0.motion', {
+					val: true,
+					ack: true,
+					ts: fakeNowMs,
+					lc: fakeNowMs,
+					from: 'test',
+				});
+				assert.equal(states.get(getDpPath('Activate_Zip'))?.val, true);
+
+				states.set(getDpPath('Activate_Zip'), { val: false, ack: true, ts: 0, lc: 0, from: 'test' });
+				fakeNowMs = new RealDate(2026, 5, 16, 2, 0, 0).getTime();
+				await checkAndHandleMotionSensor(adapter, 'hm.0.motion', {
+					val: true,
+					ack: true,
+					ts: fakeNowMs,
+					lc: fakeNowMs,
+					from: 'test',
+				});
+				assert.equal(states.get(getDpPath('Activate_Zip'))?.val, true);
+
+				states.set(getDpPath('Activate_Zip'), { val: false, ack: true, ts: 0, lc: 0, from: 'test' });
+				fakeNowMs = new RealDate(2026, 5, 16, 12, 0, 0).getTime();
+				await checkAndHandleMotionSensor(adapter, 'hm.0.motion', {
+					val: true,
+					ack: true,
+					ts: fakeNowMs,
+					lc: fakeNowMs,
+					from: 'test',
+				});
+				assert.equal(states.get(getDpPath('Activate_Zip'))?.val, false);
+			} finally {
+				globalThis.Date = RealDate;
+			}
+		});
+	});
+
+	describe('objectManager.ts & virtualStates.ts — dynamic tree protection & custom naming collisions', () => {
+		it('preserves Information.18_HeatingCircuits, hidden, and Custom during startup cleanup', async () => {
+			const { adapter, objects } = registerMock({
+				sync_temperature_hot_gas: false,
+			});
+
+			const ns = adapter.namespace;
+			objects[`${ns}.Information.18_HeatingCircuits`] = {
+				_id: `${ns}.Information.18_HeatingCircuits`,
+				type: 'channel',
+				common: { name: 'Heating Circuits' },
+				native: {},
+			};
+			objects[`${ns}.Information.18_HeatingCircuits.Wohnzimmer.return_temp`] = {
+				_id: `${ns}.Information.18_HeatingCircuits.Wohnzimmer.return_temp`,
+				type: 'state',
+				common: { name: 'RL', type: 'number', role: 'value.temperature', read: true, write: false },
+				native: {},
+			};
+			objects[`${ns}.hidden.cop_buckets.last_raw_power`] = {
+				_id: `${ns}.hidden.cop_buckets.last_raw_power`,
+				type: 'state',
+				common: { name: 'Power', type: 'number', role: 'value', read: true, write: false },
+				native: {},
+			};
+			objects[`${ns}.Information.01_Temperatures.temperature_hot_gas`] = {
+				_id: `${ns}.Information.01_Temperatures.temperature_hot_gas`,
+				type: 'state',
+				common: { name: 'Hot gas', type: 'number', role: 'value.temperature', read: true, write: false },
+				native: {},
+			};
+
+			await cleanupStates(adapter, objects);
+			await cleanupEmptyFolders(adapter, objects);
+
+			assert.ok(objects[`${ns}.Information.18_HeatingCircuits.Wohnzimmer.return_temp`]);
+			assert.ok(objects[`${ns}.hidden.cop_buckets.last_raw_power`]);
+			assert.equal(objects[`${ns}.Information.01_Temperatures.temperature_hot_gas`], undefined);
+		});
+
+		it('detects custom naming collisions on creation and prevents duplicate overwrite during polling', async () => {
+			const { adapter, objects, foreignStates, logs, extendObjectCalls } = registerMock({
+				custom_states: [
+					{
+						active: true,
+						luxId: 10,
+						source: 'value',
+						name: 'WW Vorlauf',
+						type: 'number',
+						factor: 0.1,
+						unit: '°C',
+					},
+					{
+						active: true,
+						luxId: 11,
+						source: 'value',
+						name: 'WW_Vorlauf',
+						type: 'number',
+						factor: 0.1,
+						unit: '°C',
+					},
+				],
+			});
+
+			await ensureCustomObjectsExist(adapter, objects);
+			assert.ok(logs.some(l => l.level === 'warn' && l.message.includes('Naming collision')));
+			assert.equal(
+				(objects[`${adapter.namespace}.Custom.WW_Vorlauf`]?.native as Record<string, unknown>)?.luxId,
+				10,
+			);
+			assert.equal(extendObjectCalls.length, 0);
+
+			await ensureCustomObjectsExist(adapter, objects);
+			assert.equal(extendObjectCalls.length, 0);
+
+			// Polling darf den akzeptierten Wert (Index 10 -> 25 °C) nicht durch das Duplikat (Index 11 -> 80 °C) überschreiben
+			const rawValues: number[] = [];
+			rawValues[10] = 250;
+			rawValues[11] = 800;
+			await updateCustomStates(adapter, rawValues, []);
+
+			assert.equal(foreignStates.get(`${adapter.namespace}.Custom.WW_Vorlauf`)?.val, 25);
+		});
+	});
+
+	describe('copManager.ts — outage safety, corrupted history & full atomic rollback', () => {
+		it('treats 1000 -> missing -> 1001 kWh as 1 kWh instead of 1001 kWh', async () => {
+			const { adapter, states, foreignStates } = registerMock({
+				cop_calculation_active: true,
+				cop_source_power: 'external',
+				cop_oid_power_total: 'shelly.0.energy',
+				cop_source_thermal: 'internal',
+			});
+
+			foreignStates.set('shelly.0.energy', { val: 1000, ack: true, ts: 1, lc: 1, from: 'test' });
+			states.set(getDpPath('thermalenergy_heating'), { val: 500, ack: true, ts: 1, lc: 1, from: 'test' });
+			states.set(getDpPath('thermalenergy_total'), { val: 500, ack: true, ts: 1, lc: 1, from: 'test' });
+
+			await processCopData(adapter, '0');
+
+			foreignStates.set('shelly.0.energy', { val: null, ack: true, ts: 2, lc: 2, from: 'test' });
+			await processCopData(adapter, '0');
+
+			foreignStates.set('shelly.0.energy', { val: 1001, ack: true, ts: 3, lc: 3, from: 'test' });
+			states.set(getDpPath('thermalenergy_heating'), { val: 504, ack: true, ts: 3, lc: 3, from: 'test' });
+			states.set(getDpPath('thermalenergy_total'), { val: 504, ack: true, ts: 3, lc: 3, from: 'test' });
+			await processCopData(adapter, '0');
+
+			assert.equal(states.get('hidden.cop_buckets.Heating_power_absolute')?.val, 1);
+			assert.equal(states.get('hidden.cop_buckets.Heating_thermal_absolute')?.val, 4);
+		});
+
+		it('repairs malformed JSON objects/null in history_7d and still advances last_date', async () => {
+			const { adapter, states } = registerMock({
+				cop_calculation_active: true,
+				cop_source_power: 'internal',
+				cop_source_thermal: 'internal',
+			});
+
+			states.set(getDpPath('energy_total'), { val: 100, ack: true, ts: 1, lc: 1, from: 'test' });
+			states.set(getDpPath('thermalenergy_total'), { val: 400, ack: true, ts: 1, lc: 1, from: 'test' });
+			await processCopData(adapter, '0');
+
+			states.set('hidden.cop_buckets.last_date', {
+				val: '2020-01-01',
+				ack: true,
+				ts: 1,
+				lc: 1,
+				from: 'test',
+			});
+			states.set('hidden.cop_buckets.Total_history_7d', { val: '{}', ack: true, ts: 1, lc: 1, from: 'test' });
+			states.set('hidden.cop_buckets.Heating_history_7d', {
+				val: 'null',
+				ack: true,
+				ts: 1,
+				lc: 1,
+				from: 'test',
+			});
+
+			await processCopData(adapter, '0');
+
+			const lastDate = states.get('hidden.cop_buckets.last_date')?.val;
+			assert.notEqual(lastDate, '2020-01-01');
+			const parsedTotal: unknown = JSON.parse(String(states.get('hidden.cop_buckets.Total_history_7d')?.val));
+			const parsedHeating: unknown = JSON.parse(String(states.get('hidden.cop_buckets.Heating_history_7d')?.val));
+			assert.equal(Array.isArray(parsedTotal), true);
+			assert.equal(Array.isArray(parsedHeating), true);
+		});
+
+		it('rolls back both buckets and earlier references when a later reference commit fails', async () => {
+			const ctx = registerMock({
+				cop_calculation_active: true,
+				cop_source_power: 'external',
+				cop_oid_power_total: 'shelly.0.energy',
+				cop_source_thermal: 'internal',
+			});
+
+			ctx.foreignStates.set('shelly.0.energy', { val: 1000, ack: true, ts: 1, lc: 1, from: 'test' });
+			ctx.states.set(getDpPath('thermalenergy_heating'), { val: 500, ack: true, ts: 1, lc: 1, from: 'test' });
+			ctx.states.set(getDpPath('thermalenergy_total'), { val: 500, ack: true, ts: 1, lc: 1, from: 'test' });
+			await processCopData(ctx.adapter, '0');
+
+			ctx.foreignStates.set('shelly.0.energy', { val: 1001, ack: true, ts: 2, lc: 2, from: 'test' });
+			ctx.states.set(getDpPath('thermalenergy_heating'), { val: 504, ack: true, ts: 2, lc: 2, from: 'test' });
+			ctx.states.set(getDpPath('thermalenergy_total'), { val: 504, ack: true, ts: 2, lc: 2, from: 'test' });
+
+			let failOnce = true;
+			ctx.setStateHook = (id: string) => {
+				if (failOnce && id === 'hidden.cop_buckets.last_raw_thermal') {
+					failOnce = false;
+					throw new Error('Simulated DB error on later reference');
+				}
+			};
+
+			await processCopData(ctx.adapter, '0');
+
+			assert.equal(ctx.states.get('hidden.cop_buckets.Heating_power_absolute')?.val, 0);
+			assert.equal(ctx.states.get('hidden.cop_buckets.Total_power_absolute')?.val, 0);
+			assert.equal(ctx.states.get('hidden.cop_buckets.last_raw_power')?.val, 1000);
+			assert.equal(ctx.states.get('hidden.cop_buckets.last_raw_thermal')?.val, 500);
+
+			await processCopData(ctx.adapter, '0');
+			assert.equal(ctx.states.get('hidden.cop_buckets.Heating_power_absolute')?.val, 1);
+			assert.equal(ctx.states.get('hidden.cop_buckets.Total_power_absolute')?.val, 1);
+			assert.equal(ctx.states.get('hidden.cop_buckets.Heating_thermal_absolute')?.val, 4);
+			assert.equal(ctx.states.get('hidden.cop_buckets.last_raw_power')?.val, 1001);
+			assert.equal(ctx.states.get('hidden.cop_buckets.last_raw_thermal')?.val, 504);
+		});
+	});
+
+	describe('virtualStates.ts — energy sum reset handling', () => {
+		it('updates total energy after a genuine meter reset and debounces transient 0 drops', async () => {
+			const { adapter, states } = registerMock();
+			states.set(getDpPath('energy_heating'), { val: 1, ack: true, ts: 1, lc: 1, from: 'test' });
+			states.set(getDpPath('energy_warmwater'), { val: 1, ack: true, ts: 1, lc: 1, from: 'test' });
+			states.set(getDpPath('energy_total'), { val: 1000, ack: true, ts: 1, lc: 1, from: 'test' });
+
+			await calculateTotalEnergy(adapter);
+			assert.equal(states.get(getDpPath('energy_total'))?.val, 2);
+
+			states.set(getDpPath('energy_heating'), { val: 0, ack: true, ts: 2, lc: 2, from: 'test' });
+			states.set(getDpPath('energy_warmwater'), { val: 0, ack: true, ts: 2, lc: 2, from: 'test' });
+
+			await calculateTotalEnergy(adapter);
+			assert.equal(states.get(getDpPath('energy_total'))?.val, 2);
+			await calculateTotalEnergy(adapter);
+			assert.equal(states.get(getDpPath('energy_total'))?.val, 2);
+			await calculateTotalEnergy(adapter);
+			assert.equal(states.get(getDpPath('energy_total'))?.val, 0);
+		});
+	});
+
+	describe('heatingCircuitManager.ts — stable heating state & temporal debouncing', () => {
+		it('keeps is_stable_heating true and coalesces rapid foreign sensor updates into one publish', async function (this: {
+			timeout?: (ms: number) => void;
+		}) {
+			this.timeout?.(5000);
+			const ctx = registerMock({
+				heating_circuits_enabled: true,
+				hc_stabilize_minutes: 5,
+				hc_target_spread: 5,
+				hc_pipe_inner_diameter_mm: 12,
+				heating_circuits: [
+					{
+						enabled: true,
+						name: 'Wohnzimmer',
+						returnDp: 'mqtt.0.rl_wz',
+						lengthM: 60,
+						currentFlowLpm: 2,
+					},
+				],
+			});
+
+			ctx.foreignStates.set('mqtt.0.rl_wz', { val: 28, ack: true, ts: 1, lc: 1, from: 'test' });
+			const manager = new HeatingCircuitManager(ctx.adapter);
+			try {
+				await manager.init();
+
+				await manager.onHeatpumpPoll(0, true, 34, 29);
+				(manager as unknown as { heatingStartTs: number }).heatingStartTs = Date.now() - 25 * 60_000;
+				await manager.onHeatpumpPoll(0, true, 34, 29);
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.is_stable_heating')?.val, true);
+
+				let summaryWrites = 0;
+				ctx.setStateHook = (id: string) => {
+					if (id === 'Information.18_HeatingCircuits.circuits_summary_json') {
+						summaryWrites++;
+					}
+				};
+
+				const now = Date.now();
+				await Promise.all([
+					manager.handleForeignStateChange('mqtt.0.rl_wz', {
+						val: 28.1,
+						ack: true,
+						ts: now,
+						lc: now,
+						from: 'test',
+					}),
+					manager.handleForeignStateChange('mqtt.0.rl_wz', {
+						val: 28.2,
+						ack: true,
+						ts: now,
+						lc: now,
+						from: 'test',
+					}),
+					manager.handleForeignStateChange('mqtt.0.rl_wz', {
+						val: 28.3,
+						ack: true,
+						ts: now,
+						lc: now,
+						from: 'test',
+					}),
+					manager.handleForeignStateChange('mqtt.0.rl_wz', {
+						val: 28.4,
+						ack: true,
+						ts: now,
+						lc: now,
+						from: 'test',
+					}),
+					manager.handleForeignStateChange('mqtt.0.rl_wz', {
+						val: 28.5,
+						ack: true,
+						ts: now,
+						lc: now,
+						from: 'test',
+					}),
+				]);
+
+				assert.equal(summaryWrites, 1);
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.is_stable_heating')?.val, true);
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.return_temp')?.val, 28.5);
+			} finally {
+				manager.dispose();
+			}
+		});
+	});
+
+	describe('modbusManager.ts — explicit write error propagation', () => {
+		it('rejects writeRegister calls when Modbus is unavailable or value is non-finite', async () => {
+			const { adapter } = registerMock({ modbus_active: true });
+			const modbus = new ModbusManager(adapter);
+
+			modbus.isAvailable = false;
+			await assert.rejects(() => modbus.writeRegister(23, 20, false), /nicht erreichbar/i);
+
+			modbus.isAvailable = true;
+			await assert.rejects(() => modbus.writeRegister(23, NaN, false), /non-finite/i);
+		});
+	});
+
+	describe('pvManager.ts & logger.ts — start guard, parallel evaluation promises & multi-instance isolation', () => {
+		it('blocks self-triggering from WP power draw and cancels start timer when grid sensor turns invalid', async () => {
+			const { adapter, foreignStates, activeTimers } = registerMock({
+				pv_active: true,
+				pv_feed_in_dp: 'e3dc.0.grid',
+				pv_feed_in_unit: 'W',
+				pv_feed_in_sign: 'positive',
+				pv_wp_power_active: true,
+				pv_wp_power_dp: 'wp.0.power',
+				pv_wp_power_unit: 'W',
+				pv_threshold_start: 1500,
+				pv_threshold_stop: 0,
+				pv_delay_start: 5,
+				pv_delay_stop: 10,
+			});
+
+			const now = Date.now();
+			foreignStates.set('e3dc.0.grid', { val: 30, ack: true, ts: now, lc: now, from: 'test' });
+			foreignStates.set('wp.0.power', { val: 2200, ack: true, ts: now, lc: now, from: 'test' });
+
+			await initPvManagement(adapter);
+			assert.equal(activeTimers.size, 0);
+
+			handlePvFeedInChange(adapter, 'e3dc.0.grid', { val: 1800, ack: true, ts: now, lc: now, from: 'test' });
+			assert.equal(activeTimers.size, 1);
+
+			handlePvFeedInChange(adapter, 'e3dc.0.grid', { val: null, ack: true, ts: now, lc: now, from: 'test' });
+			assert.equal(activeTimers.size, 0);
+		});
+
+		it('keeps parallel evaluatePvBoost callers pending until the follow-up write finishes and propagates errors', async () => {
+			const ctx = registerMock({
+				pv_active: true,
+				pv_feed_in_dp: 'e3dc.0.grid',
+				pv_feed_in_unit: 'W',
+				pv_feed_in_sign: 'positive',
+				pv_threshold_start: 1000,
+				pv_threshold_stop: 0,
+				pv_delay_start: 0,
+				pv_delay_stop: 10,
+				pv_boost_ww: 5,
+				pv_boost_hz: 0,
+				pv_priority: 'both',
+				sync_warmwater_target_temperature: 50,
+				sync_heating_temperature: 0,
+			});
+
+			const now = Date.now();
+			ctx.foreignStates.set('e3dc.0.grid', { val: 1500, ack: true, ts: now, lc: now, from: 'test' });
+			await initPvManagement(ctx.adapter);
+			await new Promise<void>(resolve => global.setTimeout(resolve, 40));
+			assert.equal(isPvBoostActive(ctx.adapter), true);
+
+			let releaseFirstWrite!: () => void;
+			let releaseSecondWrite!: () => void;
+			const firstWriteGate = new Promise<void>(resolve => {
+				releaseFirstWrite = resolve;
+			});
+			const secondWriteGate = new Promise<void>(resolve => {
+				releaseSecondWrite = resolve;
+			});
+
+			let callCount = 0;
+			ctx.syncConfigValueHook = async () => {
+				callCount++;
+				if (callCount === 1) {
+					await firstWriteGate;
+				} else if (callCount === 2) {
+					await secondWriteGate;
+					throw new Error('follow-up hardware write failed');
+				}
+			};
+
+			const p1 = evaluatePvBoost(ctx.adapter, true);
+			await new Promise<void>(resolve => global.setTimeout(resolve, 15));
+
+			let p2Settled = false;
+			let p2ErrorMessage = '';
+			const p2 = evaluatePvBoost(ctx.adapter, true).then(
+				() => {
+					p2Settled = true;
+				},
+				(err: unknown) => {
+					p2Settled = true;
+					p2ErrorMessage = err instanceof Error ? err.message : String(err);
+				},
+			);
+
+			// Zweiter paralleler Aufruf darf NICHT vorzeitig abschließen
+			await new Promise<void>(resolve => global.setTimeout(resolve, 20));
+			assert.equal(p2Settled, false);
+
+			releaseFirstWrite();
+			await new Promise<void>(resolve => global.setTimeout(resolve, 20));
+			assert.equal(p2Settled, false);
+
+			releaseSecondWrite();
+			await Promise.all([p1, p2]);
+
+			assert.equal(p2Settled, true);
+			assert.match(p2ErrorMessage, /follow-up hardware write failed/);
+		});
+
+		it('isolates PV state and logger instances completely across two adapter instances (compact mode)', async () => {
+			const ctxA = registerMock(
+				{
+					pv_active: true,
+					pv_feed_in_dp: 'pv.0.gridA',
+					pv_feed_in_unit: 'W',
+					pv_feed_in_sign: 'positive',
+					pv_threshold_start: 1500,
+					pv_threshold_stop: 0,
+					pv_delay_start: 5,
+					pv_delay_stop: 10,
+				},
+				'luxtronik2-controller.0',
+			);
+			const ctxB = registerMock(
+				{
+					pv_active: true,
+					pv_feed_in_dp: 'pv.0.gridB',
+					pv_feed_in_unit: 'W',
+					pv_feed_in_sign: 'positive',
+					pv_threshold_start: 1500,
+					pv_threshold_stop: 0,
+					pv_delay_start: 5,
+					pv_delay_stop: 10,
+				},
+				'luxtronik2-controller.1',
+			);
+
+			await initPvManagement(ctxA.adapter);
+			await initPvManagement(ctxB.adapter);
+
+			const now = Date.now();
+			// Instanz A erhält 2000 W Überschuss -> Start-Timer läuft
+			handlePvFeedInChange(ctxA.adapter, 'pv.0.gridA', { val: 2000, ack: true, ts: now, lc: now, from: 'test' });
+			assert.equal(ctxA.activeTimers.size, 1);
+			assert.equal(ctxB.activeTimers.size, 0);
+
+			// Instanz B erhält 500 W -> darf den Überschuss und Timer von Instanz A nicht beeinflussen
+			handlePvFeedInChange(ctxB.adapter, 'pv.0.gridB', { val: 500, ack: true, ts: now, lc: now, from: 'test' });
+			assert.equal(ctxA.activeTimers.size, 1);
+			assert.equal(ctxB.activeTimers.size, 0);
+
+			// Logger-Isolation im Compact-Modus prüfen
+			setCustomDebug(true, ctxA.adapter);
+			setCustomDebug(false, ctxB.adapter);
+
+			runWithLoggerContext(ctxA.adapter, () => writeLog('debug-only-A', 'debug'));
+			runWithLoggerContext(ctxB.adapter, () => writeLog('debug-suppressed-B', 'debug'));
+			writeLog('warn-only-B', 'warn', ctxB.adapter);
+
+			assert.ok(ctxA.logs.some(l => l.message === 'debug-only-A'));
+			assert.equal(
+				ctxA.logs.some(l => l.message === 'debug-suppressed-B' || l.message === 'warn-only-B'),
+				false,
+			);
+			assert.ok(ctxB.logs.some(l => l.message === 'warn-only-B'));
+			assert.equal(
+				ctxB.logs.some(l => l.message === 'debug-only-A' || l.message === 'debug-suppressed-B'),
+				false,
+			);
+		});
+	});
+
+	describe('backupManager.ts — concurrency lock, payload validation & timestamp retention', () => {
+		it('skips overlapping backups, rejects HTML responses, and deletes oldest files by timestamp', async () => {
+			const originalFetch = globalThis.fetch;
+			const validDta = Buffer.alloc(2048, 0x42);
+
+			try {
+				const ctx = registerMock({
+					host: '192.168.178.81',
+					autoBackupMaxFiles: 2,
+				});
+				ctx.dirEntries.push(
+					{ file: 'dta_live_2025-01-01T02-00-00.dta', isDir: false },
+					{ file: 'dta_history_2026-06-01T02-00-00.dta', isDir: false },
+					{ file: 'dta_live_2026-07-01T02-00-00.dta', isDir: false },
+				);
+
+				globalThis.fetch = async () => {
+					await new Promise<void>(resolve => global.setTimeout(resolve, 40));
+					return {
+						ok: true,
+						headers: new Headers({ 'content-type': 'application/octet-stream' }),
+						body: null,
+						arrayBuffer: () =>
+							Promise.resolve(
+								validDta.buffer.slice(validDta.byteOffset, validDta.byteOffset + validDta.byteLength),
+							),
+					} as unknown as Response;
+				};
+
+				await Promise.all([executeDtaBackup(ctx.adapter), executeDtaBackup(ctx.adapter)]);
+				assert.equal(ctx.writtenFiles.length, 1);
+				assert.ok(
+					ctx.deletedFiles.some(f => f.fileName === 'luxtronik_backups/dta_live_2025-01-01T02-00-00.dta'),
+				);
+				assert.equal(
+					ctx.deletedFiles.some(f => f.fileName === 'luxtronik_backups/dta_history_2026-06-01T02-00-00.dta'),
+					false,
+				);
+
+				const htmlPayload = Buffer.from(`<!DOCTYPE html><html><body>${'x'.repeat(1500)}</body></html>`, 'utf8');
+				globalThis.fetch = () =>
+					Promise.resolve({
+						ok: true,
+						headers: new Headers({}),
+						body: null,
+						arrayBuffer: () =>
+							Promise.resolve(
+								htmlPayload.buffer.slice(
+									htmlPayload.byteOffset,
+									htmlPayload.byteOffset + htmlPayload.byteLength,
+								),
+							),
+					} as unknown as Response);
+
+				await executeDtaBackup(ctx.adapter);
+				assert.equal(ctx.writtenFiles.length, 1);
+			} finally {
+				globalThis.fetch = originalFetch;
+			}
+		});
+	});
+});

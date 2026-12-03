@@ -116,17 +116,23 @@ async function calculateSum(adapter, sourceId1, sourceId2, targetId, logName, ra
           streaks.set(targetId, nextStreak);
           (0, import_logger.writeLog)(
             `Ignored transient zero drop for ${logName} (${currentVal} -> 0 kWh, ${nextStreak}/${SUM_ZERO_RESET_CONFIRM_POLLS}).`,
-            "debug"
+            "debug",
+            adapter
           );
           return;
         }
         streaks.delete(targetId);
-        (0, import_logger.writeLog)(`Confirmed zero meter reset for ${logName} (${currentVal} -> 0 kWh). Updating total.`, "info");
+        (0, import_logger.writeLog)(
+          `Confirmed zero meter reset for ${logName} (${currentVal} -> 0 kWh). Updating total.`,
+          "info",
+          adapter
+        );
       } else {
         streaks.delete(targetId);
         (0, import_logger.writeLog)(
           `Detected meter reset or adjustment for ${logName} (${currentVal} -> ${newSum} kWh). Updating total.`,
-          "info"
+          "info",
+          adapter
         );
       }
     } else {
@@ -135,7 +141,7 @@ async function calculateSum(adapter, sourceId1, sourceId2, targetId, logName, ra
     await adapter.setStateChangedAsync(targetId, newSum, true);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error calculating ${logName}: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error calculating ${logName}: ${msg}`, "error", adapter);
   }
 }
 async function calculateTotalThermalEnergy(adapter, rawValues) {
@@ -196,11 +202,11 @@ async function updateHistory(adapter, rawValues, timeStartIndex, codeStartIndex,
     const jsonStr = JSON.stringify(cleanList);
     const result = await adapter.setStateChangedAsync(targetStateId, { val: jsonStr, ack: true });
     if (result && result.numChanges > 0) {
-      (0, import_logger.writeLog)(`History for ${targetStateId} updated from raw data.`, "info");
+      (0, import_logger.writeLog)(`History for ${targetStateId} updated from raw data.`, "info", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error updating history: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error updating history: ${msg}`, "error", adapter);
   }
 }
 async function updateErrorHistory(adapter, rawValues) {
@@ -243,7 +249,7 @@ async function calculateTemperatureSpread(adapter) {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error calculating temperature spread: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error calculating temperature spread: ${msg}`, "error", adapter);
   }
 }
 async function updateStatusStrings(adapter, rawValues, rawParams) {
@@ -417,7 +423,7 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error updating status strings: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error updating status strings: ${msg}`, "error", adapter);
   }
 }
 async function updateTimerTables(adapter, rawParams) {
@@ -527,22 +533,18 @@ async function updateTimerTables(adapter, rawParams) {
     await Promise.all(configs.map((cfg) => processTable(cfg.target, cfg.prefix, cfg.end, cfg.slots)));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error generating JSON timer tables: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error generating JSON timer tables: ${msg}`, "error", adapter);
   }
 }
 async function updateCustomStates(adapter, rawValues, rawParams) {
   try {
-    const customStates = adapter.config.custom_states || [];
-    for (const custom of customStates) {
-      if (!custom.active || custom.luxId === void 0 || custom.luxId === "" || !custom.name) {
-        continue;
-      }
-      const luxIdx = Number(custom.luxId);
-      if (isNaN(luxIdx)) {
-        continue;
-      }
+    const validatedStates = (0, import_objectManager.getValidatedCustomStates)(
+      adapter.config.custom_states
+    );
+    for (const entry of validatedStates) {
+      const { config: custom, luxId, stateId } = entry;
       const rawArray = custom.source === "parameter" ? rawParams : rawValues;
-      const rawVal = rawArray[luxIdx];
+      const rawVal = rawArray[luxId];
       if (rawVal === void 0) {
         continue;
       }
@@ -562,13 +564,12 @@ async function updateCustomStates(adapter, rawValues, rawParams) {
       } else {
         finalVal = String(rawVal);
       }
-      const cleanId = (0, import_objectManager.sanitizeName)(custom.name);
-      const stateId = `${adapter.namespace}.Custom.${cleanId}`;
-      await adapter.setForeignStateChangedAsync(stateId, finalVal, true);
+      const fullStateId = `${adapter.namespace}.${stateId}`;
+      await adapter.setForeignStateChangedAsync(fullStateId, finalVal, true);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error updating custom values: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error updating custom values: ${msg}`, "error", adapter);
   }
 }
 async function setChangedSystemState(adapter, key, value) {
@@ -596,7 +597,7 @@ async function updateSystemInfos(adapter, rawValues) {
     await setChangedSystemState(adapter, "heatpump_type", hpTypeString);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error updating system information: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error updating system information: ${msg}`, "error", adapter);
   }
 }
 function createFirmwareString(buf) {
