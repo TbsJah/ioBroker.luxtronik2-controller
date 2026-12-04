@@ -23,6 +23,13 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.0.0 (2026-12-02)
+
+- Added running heating cycle extension (`CycleOpt-Extend`) in `src/main.ts`: when an active heating cycle approaches its shutoff threshold (`return >= target + hysteresis - 0.5 K`) while a DHW lock time is ending within 25 minutes and DHW demand exists, the adapter gently extends the cycle via `heating_temperature` (wear-free via SHI Holding 23 / `10002` in Modbus Hybrid mode, capped at a 35-minute safety limit) until DHW seamlessly takes over without a compressor stop
+- Added virtual status datapoints `Information.08_OperatingState.cycle_optimization_active` (boolean) and `Information.08_OperatingState.adapter_override_state` (descriptive override state for cycle extension, pre-heat, after-DHW heating, DHW coupling, forced heating, and PV boost) for Grafana overlays and timeline visualizations
+- Updated `src/historyConfigurator.ts` to automatically include `cycle_optimization_active` and `adapter_override_state` in the `hist_log_pv_boost` logging group
+- Updated `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js` / `.json`) to use `adapter_override_state` as default Track 3, subscribe live to custom Track 3 states, automatically detect the adapter's configured `history_instance`, and color-code cycle coupling, DHW coupling, and PV boost phases
+
 ## 1.7.1 (2026-12-02)
 
 - rework

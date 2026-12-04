@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.1.3 (2026-12-04)
 
 - Moved the Beginner/Expert mode toggle (`expert_mode`, default `false`) and `Validate configuration & sensors` button into a top toolbar at the top of the _Connection_ tab, and added a dedicated validation button inside the PV panel
 - Improved PV surplus configuration and widget options: fixed labels for separate grid import (`pv_grid_import_dp`) and battery discharge (`pv_battery_discharge_dp`), added visibility toggles (`pv_grid_separate_import`, `pv_battery_separate_discharge`), added an optional display-only current PV generation datapoint (`pv_production_dp`, `pv_production_unit`), and made `<luxtronik-pv-cockpit>` tiles optional while auto-hiding unconfigured sensors
@@ -143,13 +142,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Unified custom datapoint validation in `src/objectManager.ts`, `src/virtualStates.ts`, and `src/main.ts`: introduced shared `getValidatedCustomStates()` across object creation, cleanup, polling (`updateCustomStates`), and write handling so colliding custom names (e.g. `WW Vorlauf` vs. `WW_Vorlauf`) can no longer overwrite the accepted value during polling
 - Added temporal event debouncing (300 ms window, 1000 ms max wait) for rapid foreign heating circuit sensor updates in `src/heatingCircuitManager.ts` with `dispose()` timer cleanup in `onUnload()`, while keeping `init()` and `onHeatpumpPoll()` immediate
 - Expanded the Mocha regression test suite in `src/main.test.ts` (and enabled `"mocha"` types in `tsconfig.json`) to cover ZIP feedback-loop protection, DB-error-resilient shutoff timers, parallel PV evaluation promises, custom collision protection during polling, two-instance Compact-Mode isolation (PV & logger), and heating circuit debouncing
-
-### 2.0.0 (2026-12-02)
-
-- Added running heating cycle extension (`CycleOpt-Extend`) in `src/main.ts`: when an active heating cycle approaches its shutoff threshold (`return >= target + hysteresis - 0.5 K`) while a DHW lock time is ending within 25 minutes and DHW demand exists, the adapter gently extends the cycle via `heating_temperature` (wear-free via SHI Holding 23 / `10002` in Modbus Hybrid mode, capped at a 35-minute safety limit) until DHW seamlessly takes over without a compressor stop
-- Added virtual status datapoints `Information.08_OperatingState.cycle_optimization_active` (boolean) and `Information.08_OperatingState.adapter_override_state` (descriptive override state for cycle extension, pre-heat, after-DHW heating, DHW coupling, forced heating, and PV boost) for Grafana overlays and timeline visualizations
-- Updated `src/historyConfigurator.ts` to automatically include `cycle_optimization_active` and `adapter_override_state` in the `hist_log_pv_boost` logging group
-- Updated `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js` / `.json`) to use `adapter_override_state` as default Track 3, subscribe live to custom Track 3 states, automatically detect the adapter's configured `history_instance`, and color-code cycle coupling, DHW coupling, and PV boost phases
 
 ## License
 
