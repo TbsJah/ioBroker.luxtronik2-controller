@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.1.2 (2026-12-04)
 
 - Fix Checkbox, include_zwe_in_heating_energy
 
@@ -141,10 +140,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Added virtual status datapoints `Information.08_OperatingState.cycle_optimization_active` (boolean) and `Information.08_OperatingState.adapter_override_state` (descriptive override state for cycle extension, pre-heat, after-DHW heating, DHW coupling, forced heating, and PV boost) for Grafana overlays and timeline visualizations
 - Updated `src/historyConfigurator.ts` to automatically include `cycle_optimization_active` and `adapter_override_state` in the `hist_log_pv_boost` logging group
 - Updated `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js` / `.json`) to use `adapter_override_state` as default Track 3, subscribe live to custom Track 3 states, automatically detect the adapter's configured `history_instance`, and color-code cycle coupling, DHW coupling, and PV boost phases
-
-### 1.7.1 (2026-12-02)
-
-- rework
 
 ## License
 

@@ -23,6 +23,10 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 1.7.1 (2026-12-02)
+
+- rework
+
 ## 1.7.0 (2026-12-02)
 
 - Hardened hardware write safety across `rawFunctions.ts`, `modbusManager.ts`, and `main.ts`: added central input validation (rejecting `NaN`, `Infinity`, invalid parameter IDs, and Int32/Int16 overflows instead of serializing `0`), explicit error propagation for firmware-protected (`V1.90`/`V2.90`) and failed Modbus/TCP writes, serialized TCP read/write queuing, and proper buffering for fragmented TCP write responses
