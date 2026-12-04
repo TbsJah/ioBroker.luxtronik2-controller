@@ -318,6 +318,19 @@ const objectsPanel = makeCollapsablePanel(
 			hidden: '!data.expert_mode',
 			...FULL_WIDTH,
 		},
+		include_zwe_in_heating_energy: {
+			type: 'checkbox',
+			label: {
+				en: 'Include ZWE energy (P1059) in heating & total energy counters',
+				de: 'ZWE-Energie (P1059) in Heizungs- & Gesamt-Energiezähler einrechnen',
+			},
+			help: {
+				en: 'Matches the Luxtronik WebUI energy monitor by adding the electric backup heater counter (P1059) to heating and total electrical/thermal energy. Note: Toggling this option causes a one-time offset shift in SQL/InfluxDB histories.',
+				de: 'Gleicht die Werte an den Luxtronik-WebUI-Energiemonitor an, indem der Heizstab-Zähler (P1059) zu Heizungs- und Gesamt-Strom-/Wärmemenge addiert wird. Hinweis: Ein Umstellen verursacht einen einmaligen Sprung in bestehenden SQL-/InfluxDB-Historien.',
+			},
+			default: false,
+			...FULL_WIDTH,
+		},
 		...panels,
 	},
 );

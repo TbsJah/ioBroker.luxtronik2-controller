@@ -1072,5 +1072,7 @@
 	"Max. number of backup files (0 = unlimited)": "Max. number of backup files (0 = unlimited)",
 	"Deletes the oldest DTA backups once this limit is exceeded. Set to 0 to keep all files.": "Deletes the oldest DTA backups once this limit is exceeded. Set to 0 to keep all files.",
 	"Retention period in days (0 = unlimited)": "Retention period in days (0 = unlimited)",
-	"Deletes DTA backups older than the specified number of days. Set to 0 to disable age-based cleanup.": "Deletes DTA backups older than the specified number of days. Set to 0 to disable age-based cleanup."
+	"Deletes DTA backups older than the specified number of days. Set to 0 to disable age-based cleanup.": "Deletes DTA backups older than the specified number of days. Set to 0 to disable age-based cleanup.",
+	"Include ZWE energy (P1059) in heating & total energy counters": "Include ZWE energy (P1059) in heating & total energy counters",
+	"Matches the Luxtronik WebUI energy monitor by adding the electric backup heater counter (P1059) to heating and total electrical/thermal energy. Note: Toggling this option causes a one-time offset shift in SQL/InfluxDB histories.": "Matches the Luxtronik WebUI energy monitor by adding the electric backup heater counter (P1059) to heating and total electrical/thermal energy. Note: Toggling this option causes a one-time offset shift in SQL/InfluxDB histories."
 }
