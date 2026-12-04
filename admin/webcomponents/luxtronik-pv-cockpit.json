@@ -29,6 +29,70 @@
 					"de": "Titel"
 				}
 			},
+			"showExplain": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show status explanation banner",
+					"de": "Klartext-Statuserklärung anzeigen"
+				}
+			},
+			"showProduction": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show current PV generation (if configured)",
+					"de": "Aktuelle PV-Erzeugung anzeigen (falls konfiguriert)"
+				}
+			},
+			"showGrid": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show grid power tile",
+					"de": "Netz-Kachel anzeigen"
+				}
+			},
+			"showBattery": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show battery tile (if configured)",
+					"de": "Batterie-Kachel anzeigen (falls konfiguriert)"
+				}
+			},
+			"showWpPower": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show heat pump power tile (if configured)",
+					"de": "WP-Anteil-Kachel anzeigen (falls konfiguriert)"
+				}
+			},
+			"showSurplus": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show calculated surplus tile",
+					"de": "Überschuss-Kachel anzeigen"
+				}
+			},
+			"showThresholds": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show threshold bar & countdown timer",
+					"de": "Schwellen-Balken & Timer anzeigen"
+				}
+			},
+			"showTargets": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show hot water & heating boost targets",
+					"de": "Warmwasser- & Heizungs-Sollwerte anzeigen"
+				}
+			},
 			"showDiagnostics": {
 				"type": "checkbox",
 				"default": true,

@@ -316,6 +316,12 @@ class Luxtronik2Controller extends utils.Adapter {
         "info"
       );
       await this.setState((0, import_stateMapping.getDpPath)("Regelung_Aktiv"), { val: false, ack: true });
+    } else if (config.operation_mode === "simulation") {
+      (0, import_logger.writeLog)(
+        "\u{1F9EA} Operating Mode: SIMULATION / DRY-RUN. Automation rules run live, all hardware writes are blocked and logged to decision_log_json.",
+        "info"
+      );
+      await this.setState((0, import_stateMapping.getDpPath)("Regelung_Aktiv"), { val: config.regelung_aktiv === true, ack: true });
     } else if (config.operation_mode === "modbus") {
       (0, import_logger.writeLog)("\u26A1 Operating Mode: READ/WRITE WITH MODBUS TCP (Hybrid).", "info");
       await this.setState((0, import_stateMapping.getDpPath)("Regelung_Aktiv"), { val: config.regelung_aktiv === true, ack: true });

@@ -1,5 +1,6 @@
 import { writeLog } from './logger';
 import { type CustomStateConfig, sanitizeName } from './objectManager';
+import { getDpPath } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
 
 /** Schweregrad eines Validierungsergebnisses */
@@ -39,6 +40,7 @@ interface SensorCheckSpec {
 	expectedUnit?: 'W' | 'kW' | 'kWh';
 	requireWritable?: boolean;
 	maxAgeSec?: number;
+	ignoreStaleWhenZero?: boolean;
 }
 
 interface PvPreviewResult {
@@ -47,6 +49,7 @@ interface PvPreviewResult {
 	netGridW: number;
 	netBatteryW: number;
 	wpPowerW: number;
+	pvProductionW: number | null;
 	realSurplusW: number;
 	totalSurplusW: number;
 	warnings: string[];
@@ -91,13 +94,12 @@ function cleanNum(val: unknown, fallback: number): number {
 }
 
 function escapeXml(text: string): string {
-	const amp = '&';
 	return text
-		.replace(/&/g, `${amp}amp;`)
-		.replace(/</g, `${amp}lt;`)
-		.replace(/>/g, `${amp}gt;`)
-		.replace(/"/g, `${amp}quot;`)
-		.replace(/'/g, `${amp}#39;`);
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
 }
 
 function normalizeUnit(unit: unknown): string {
@@ -213,8 +215,9 @@ async function checkForeignSensor(
 			return findings;
 		}
 
+		let numeric = NaN;
 		if (spec.expectedType === 'number') {
-			const numeric = cleanNum(st.val, NaN);
+			numeric = cleanNum(st.val, NaN);
 			if (!Number.isFinite(numeric)) {
 				findings.push({
 					severity: 'error',
@@ -228,7 +231,9 @@ async function checkForeignSensor(
 
 		if (spec.maxAgeSec && typeof st.ts === 'number' && st.ts > 0) {
 			const ageSec = Math.max(0, Math.round((Date.now() - st.ts) / 1000));
-			if (ageSec > spec.maxAgeSec) {
+			const isIdleZero =
+				spec.ignoreStaleWhenZero === true && Number.isFinite(numeric) && Math.abs(numeric) < 0.001;
+			if (ageSec > spec.maxAgeSec && !isIdleZero) {
 				findings.push({
 					severity: 'warn',
 					category: spec.category,
@@ -298,6 +303,17 @@ export async function validateAdapterConfig(
 	const isSimulation = opMode === 'simulation';
 	const isModbusMode = opMode === 'modbus' || cfg.modbus_active === true;
 
+	// Prüfen, ob Verdichter aktuell steht (vermeidet Fehlwarnungen bei unveränderten 0-W-Zählern im Leerlauf)
+	let isCompressorRunning = true;
+	try {
+		const vdState = await adapter.getStateAsync(getDpPath('VD1out'));
+		if (vdState && (vdState.val === 0 || vdState.val === false || vdState.val === '0')) {
+			isCompressorRunning = false;
+		}
+	} catch {
+		// Standardmäßig true annehmen
+	}
+
 	// 2. HUP-Spannungen (Min < Max)
 	if (!isReadOnly && cleanBool(cfg.hup_optimierung_aktiv)) {
 		const minHz = cleanNum(cfg.sync_heating_system_circ_pump_voltage_minimal_heating, 3);
@@ -356,6 +372,7 @@ export async function validateAdapterConfig(
 		const gridUnit = cleanStr(cfg.pv_feed_in_unit) === 'kW' ? 'kW' : 'W';
 		const batUnit = cleanStr(cfg.pv_battery_unit) === 'kW' ? 'kW' : 'W';
 		const wpUnit = cleanStr(cfg.pv_wp_power_unit) === 'kW' ? 'kW' : 'W';
+		const prodUnit = cleanStr(cfg.pv_production_unit) === 'kW' ? 'kW' : 'W';
 
 		const gridDp = cleanStr(cfg.pv_feed_in_dp);
 		if (!gridDp) {
@@ -363,13 +380,13 @@ export async function validateAdapterConfig(
 				severity: 'error',
 				category: 'PV',
 				message: isDe
-					? 'PV-Überschuss ist aktiv, aber kein Netz-Einspeise-Datenpunkt ausgewählt.'
-					: 'PV surplus is enabled, but no grid feed-in datapoint is selected.',
+					? 'PV-Überschuss ist aktiv, aber kein Netz-Datenpunkt ausgewählt.'
+					: 'PV surplus is enabled, but no grid datapoint is selected.',
 			});
 		} else {
 			sensorChecks.push({
 				category: 'PV',
-				label: isDe ? 'Netz-Datenpunkt' : 'Grid feed-in datapoint',
+				label: isDe ? 'Netz-Datenpunkt' : 'Grid datapoint',
 				oid: gridDp,
 				expectedType: 'number',
 				expectedUnit: gridUnit,
@@ -406,6 +423,7 @@ export async function validateAdapterConfig(
 					expectedType: 'number',
 					expectedUnit: batUnit,
 					maxAgeSec,
+					ignoreStaleWhenZero: true,
 				});
 			}
 
@@ -439,8 +457,20 @@ export async function validateAdapterConfig(
 					expectedType: 'number',
 					expectedUnit: wpUnit,
 					maxAgeSec,
+					ignoreStaleWhenZero: !isCompressorRunning,
 				});
 			}
+		}
+
+		const prodDp = cleanStr(cfg.pv_production_dp);
+		if (prodDp) {
+			sensorChecks.push({
+				category: 'PV',
+				label: isDe ? 'Aktuelle PV-Erzeugung (Anzeige)' : 'Current PV production (display)',
+				oid: prodDp,
+				expectedType: 'number',
+				expectedUnit: prodUnit,
+			});
 		}
 
 		if (cleanBool(cfg.pv_sunset_cutoff_active)) {
@@ -464,7 +494,7 @@ export async function validateAdapterConfig(
 		}
 	}
 
-	// 4. COP-Sensoren
+	// 4. COP-Sensoren & dynamischer Strompreis
 	if (cleanBool(cfg.cop_calculation_active)) {
 		if (cleanStr(cfg.cop_source_power) === 'external') {
 			const oid = cleanStr(cfg.cop_oid_power_total);
@@ -670,19 +700,20 @@ export async function validateAdapterConfig(
 	}
 
 	// 8. EEPROM-Schreibanalyse (welche aktiven Funktionen schreiben nativ auf Port 8889?)
-	if (!isReadOnly) {
+	if (!isReadOnly && !isSimulation) {
 		const modbusUsable = isModbusMode && Boolean(adapter.modbusManager?.isAvailable);
 		const isShi = modbusUsable && adapter.modbusManager?.protocolVersion === 'shi';
 		const hasModbusHz = modbusUsable && cleanBool(cfg.sync_modbus_holding_23);
-		const hasModbusWw = modbusUsable && cleanBool(cfg.sync_modbus_holding_10);
+		const hasModbusWw =
+			modbusUsable && (cleanBool(cfg.sync_modbus_holding_5) || cleanBool(cfg.sync_modbus_holding_10));
 		const hasModbusZip = modbusUsable && cleanBool(cfg.sync_modbus_coil_7);
 
 		if (cleanBool(cfg.pv_active)) {
 			if (cleanNum(cfg.pv_boost_ww, 0) > 0 && !hasModbusWw) {
 				eepromItems.push(
 					isDe
-						? 'PV-Boost Warmwasser (Holding 10 / 10006 nicht über Modbus aktiv)'
-						: 'PV Boost Hot Water (Holding 10 / 10006 not routed via Modbus)',
+						? 'PV-Boost Warmwasser (Holding 5 / 10006 nicht über Modbus aktiv)'
+						: 'PV Boost Hot Water (Holding 5 / 10006 not routed via Modbus)',
 				);
 			}
 			if (cleanNum(cfg.pv_boost_hz, 0) > 0 && !hasModbusHz) {
@@ -698,8 +729,8 @@ export async function validateAdapterConfig(
 			if (!hasModbusHz || !hasModbusWw) {
 				eepromItems.push(
 					isDe
-						? 'Takt-Optimierung (schreibt Parallelverschiebung / WW-Soll nativ, solange Modbus-Register nicht aktiv sind)'
-						: 'Cycle Optimization (writes heating offset / DHW target natively unless Modbus registers are enabled)',
+						? 'Takt-Optimierung (schreibt Parallelverschiebung / WW-Soll nativ, solange Modbus-Register Holding 5 & 23 nicht aktiv sind)'
+						: 'Cycle Optimization (writes heating offset / DHW target natively unless Modbus Holding 5 & 23 are enabled)',
 				);
 			}
 		}
@@ -765,8 +796,8 @@ export async function validateAdapterConfig(
 	} else if (isSimulation) {
 		lines.push(
 			isDe
-				? '🧪 Simulationsmodus (Dry-Run): Regeln werden live ausgewertet, alle TCP-, Modbus- und Relais-Schreibbefehle sind zentral blockiert.'
-				: '🧪 Simulation mode (Dry-Run): Rules run on live telemetry while all TCP, Modbus, and relay writes are centrally blocked.',
+				? '🧪 Simulationsmodus (Dry-Run): Alle Hardware-Schreibzugriffe werden blockiert und im Entscheidungsprotokoll geloggt.'
+				: '🧪 Simulation mode (Dry-Run): All hardware writes are blocked and logged to the decision log.',
 		);
 	} else if (eepromItems.length === 0) {
 		lines.push(
@@ -878,24 +909,28 @@ export async function generatePvPreviewSvg(
 	const batDisDp = batActive ? cleanStr(cfg.pv_battery_discharge_dp) : '';
 	const wpActive = cleanBool(cfg.pv_wp_power_active);
 	const wpDp = wpActive ? cleanStr(cfg.pv_wp_power_dp) : '';
+	const prodDp = cleanStr(cfg.pv_production_dp);
 
 	const gridUnit = cleanStr(cfg.pv_feed_in_unit) === 'kW' ? 'kW' : 'W';
 	const gridSign = cleanStr(cfg.pv_feed_in_sign) === 'negative' ? 'negative' : 'positive';
 	const batUnit = cleanStr(cfg.pv_battery_unit) === 'kW' ? 'kW' : 'W';
 	const batSign = cleanStr(cfg.pv_battery_sign) === 'negative' ? 'negative' : 'positive';
 	const wpUnit = cleanStr(cfg.pv_wp_power_unit) === 'kW' ? 'kW' : 'W';
+	const prodUnit = cleanStr(cfg.pv_production_unit) === 'kW' ? 'kW' : 'W';
 
-	const [gridRes, gridImpRes, batRes, batDisRes, wpRes] = await Promise.all([
+	const [gridRes, gridImpRes, batRes, batDisRes, wpRes, prodRes] = await Promise.all([
 		readSensorWatts(gridDp, gridUnit, gridSign, false, isDe ? 'Netz' : 'Grid'),
 		readSensorWatts(gridImpDp, gridUnit, null, true, isDe ? 'Netzbezug' : 'Grid import'),
 		readSensorWatts(batDp, batUnit, batSign, false, isDe ? 'Batterie' : 'Battery'),
 		readSensorWatts(batDisDp, batUnit, null, true, isDe ? 'Bat.-Entladung' : 'Bat. discharge'),
 		readSensorWatts(wpDp, wpUnit, null, false, 'WP'),
+		readSensorWatts(prodDp, prodUnit, null, true, isDe ? 'PV-Erzeugung' : 'PV production'),
 	]);
 
 	const netGridW = gridRes.watts - gridImpRes.watts;
 	const netBatteryW = batRes.watts - batDisRes.watts;
 	const wpPowerW = wpRes.watts > 0 ? wpRes.watts : 0;
+	const pvProductionW = prodDp && prodRes.valid ? prodRes.watts : null;
 	const realSurplusW = netGridW + netBatteryW;
 	const totalSurplusW = realSurplusW + wpPowerW;
 
@@ -928,6 +963,12 @@ export async function generatePvPreviewSvg(
 
 	const statusColor = totalSurplusW >= startW ? '#22c55e' : totalSurplusW <= stopW ? '#ef4444' : '#eab308';
 	const warnLine = warnings.length > 0 ? `⚠ ${warnings.slice(0, 2).join(' · ')}` : '';
+	const prodInfo =
+		pvProductionW !== null
+			? isDe
+				? ` · PV-Erzeugung: ${fmtW(pvProductionW, false)}`
+				: ` · PV production: ${fmtW(pvProductionW, false)}`
+			: '';
 
 	const title = isDe
 		? 'PV-Live-Bilanzvorschau (mit aktuellen Vorzeichen & Einheiten)'
@@ -973,8 +1014,8 @@ export async function generatePvPreviewSvg(
   <text x="16" y="138" fill="${warnLine ? '#f59e0b' : '#94a3b8'}" font-family="Segoe UI, Arial, sans-serif" font-size="11">${escapeXml(
 		warnLine ||
 			(isDe
-				? `Schwellen: Stopp ${stopW} W · Start ${startW} W · Vorzeichen Netz='${gridSign}', Batterie='${batSign}'`
-				: `Thresholds: Stop ${stopW} W · Start ${startW} W · Signs grid='${gridSign}', battery='${batSign}'`),
+				? `Schwellen: Stopp ${stopW} W · Start ${startW} W · Vorzeichen Netz='${gridSign}', Batterie='${batSign}'${prodInfo}`
+				: `Thresholds: Stop ${stopW} W · Start ${startW} W · Signs grid='${gridSign}', battery='${batSign}'${prodInfo}`),
   )}</text>
 </svg>`;
 
@@ -986,6 +1027,7 @@ export async function generatePvPreviewSvg(
 		netGridW,
 		netBatteryW,
 		wpPowerW,
+		pvProductionW,
 		realSurplusW,
 		totalSurplusW,
 		warnings,

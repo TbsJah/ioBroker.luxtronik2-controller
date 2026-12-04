@@ -1,8 +1,9 @@
 /**
  * <luxtronik-pv-cockpit>
- * Transparenz-Cockpit für PV-Überschusssteuerung: Energiefluss Netz/Batterie/WP,
- * Netto-Überschuss, Schwellen & Timer-Countdown, aktive Basis-/Boost-Sollwerte,
- * Sensor-Frische, Sonnenstandssperre und Klartext-Erklärung für `@iobroker/web-components`.
+ * Transparenz-Cockpit für PV-Überschusssteuerung: optionaler Energiefluss
+ * (PV-Erzeugung, Netz, Batterie, WP-Anteil, Netto-Überschuss), Schwellen &
+ * Timer-Countdown, aktive Basis-/Boost-Sollwerte, Sensor-Frische,
+ * Sonnenstandssperre und Klartext-Erklärung für `@iobroker/web-components`.
  */
 import { LuxtronikBaseCard } from './luxtronik-base.js';
 
@@ -155,7 +156,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 				.flow-grid {
 					display: grid;
-					grid-template-columns: repeat(4, minmax(0, 1fr));
+					grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
 					gap: 6px;
 				}
 
@@ -181,6 +182,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				.pos { color: var(--lux-ok); }
 				.neg { color: var(--lux-err); }
 				.wp { color: var(--lux-info); }
+				.pv { color: var(--lux-pv); }
 
 				.threshold-card {
 					background: var(--lux-surface);
@@ -223,7 +225,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 				.targets-grid {
 					display: grid;
-					grid-template-columns: repeat(2, minmax(0, 1fr));
+					grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
 					gap: 7px;
 				}
 
@@ -265,11 +267,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				}
 
 				.hidden { display: none !important; }
-
-				@media (max-width: 440px) {
-					.flow-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-					.targets-grid { grid-template-columns: 1fr; }
-				}
 			</style>
 
 			<div class="card">
@@ -286,30 +283,35 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 				<div class="explain" data-ref="explain">Warte auf PV-Statusdaten...</div>
 
-				<div class="flow-grid">
-					<div class="flow-box">
+				<div class="flow-grid" data-ref="flowGrid">
+					<div class="flow-box hidden" data-ref="flowProdBox">
+						<span class="lbl">PV-Erzeugung</span>
+						<span class="val pv" data-ref="flowProd">–</span>
+						<span class="sub" data-ref="flowProdSub">aktuell</span>
+					</div>
+					<div class="flow-box" data-ref="flowGridBox">
 						<span class="lbl">Netz</span>
 						<span class="val" data-ref="flowGrid">–</span>
 						<span class="sub" data-ref="flowGridSub">–</span>
 					</div>
-					<div class="flow-box">
+					<div class="flow-box" data-ref="flowBatBox">
 						<span class="lbl">Batterie</span>
 						<span class="val" data-ref="flowBat">–</span>
 						<span class="sub" data-ref="flowBatSub">–</span>
 					</div>
-					<div class="flow-box">
+					<div class="flow-box" data-ref="flowWpBox">
 						<span class="lbl">WP-Anteil</span>
 						<span class="val wp" data-ref="flowWp">–</span>
 						<span class="sub" data-ref="flowWpSub">–</span>
 					</div>
-					<div class="flow-box total">
+					<div class="flow-box total" data-ref="flowTotalBox">
 						<span class="lbl">Überschuss</span>
 						<span class="val" data-ref="flowTotal">–</span>
 						<span class="sub" data-ref="flowRealSub">–</span>
 					</div>
 				</div>
 
-				<div class="threshold-card">
+				<div class="threshold-card" data-ref="thresholdCard">
 					<div class="row-between">
 						<span data-ref="threshLabels">Stopp: – · Start: –</span>
 						<span data-ref="timerText">Kein Timer aktiv</span>
@@ -319,7 +321,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					</div>
 				</div>
 
-				<div class="targets-grid">
+				<div class="targets-grid" data-ref="targetsGrid">
 					<div class="target-card" data-ref="wwCard">
 						<div class="row-between">
 							<span class="lbl">Warmwasser</span>
@@ -378,7 +380,8 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			return;
 		}
 
-		r.title.textContent = this._settings?.title || 'PV-Überschuss-Cockpit';
+		const cfg = this._settings || {};
+		r.title.textContent = cfg.title || 'PV-Überschuss-Cockpit';
 		const prefix = this._getInstancePrefix();
 
 		let data = null;
@@ -406,86 +409,124 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		const meta = PHASE_META[data.phase] || PHASE_META.idle;
 		r.phaseText.textContent = meta.label;
 		r.phasePill.className = `pill ${meta.cls}`;
+
+		const showExplain = cfg.showExplain !== false;
+		r.explain.className = `explain ${meta.cls}${showExplain ? '' : ' hidden'}`;
 		r.explain.textContent = data.explanation || '–';
-		r.explain.className = `explain ${meta.cls}`;
 
 		const prioText = PRIORITY_LABELS[data.boost?.priority] || data.boost?.priority || 'Parallel';
 		const sinceText = this._values.boostSince ? ` · Aktiv seit ${this._values.boostSince}` : '';
 		r.subtitle.textContent = `Priorität: ${prioText}${sinceText}`;
 
-		// 1. Energiefluss
+		// 1. Energiefluss (jede Kachel optional; nicht konfigurierte optionale Sensoren werden automatisch ausgeblendet)
 		const s = data.surplus;
-		r.flowGrid.textContent = this._fmtW(s.netGridW, true);
-		r.flowGrid.className = `val ${s.netGridW >= 0 ? 'pos' : 'neg'}`;
-		r.flowGridSub.textContent = s.netGridW >= 0 ? 'Einspeisung' : 'Netzbezug';
+		const sens = data.sensors || {};
 
-		if (data.sensors?.batteryConfigured) {
+		const showProd = cfg.showProduction !== false && Boolean(sens.productionConfigured);
+		r.flowProdBox.classList.toggle('hidden', !showProd);
+		if (showProd) {
+			r.flowProd.textContent =
+				s.pvProductionW !== null && s.pvProductionW !== undefined ? this._fmtW(s.pvProductionW, false) : '–';
+			r.flowProdSub.textContent =
+				s.pvProductionW === null || s.pvProductionW === undefined
+					? 'kein Wert'
+					: sens.productionFresh === false
+						? 'veraltet'
+						: 'Erzeugung';
+		}
+
+		const showGrid = cfg.showGrid !== false;
+		r.flowGridBox.classList.toggle('hidden', !showGrid);
+		if (showGrid) {
+			r.flowGrid.textContent = this._fmtW(s.netGridW, true);
+			r.flowGrid.className = `val ${s.netGridW >= 0 ? 'pos' : 'neg'}`;
+			r.flowGridSub.textContent = s.netGridW >= 0 ? 'Einspeisung' : 'Netzbezug';
+		}
+
+		const showBat = cfg.showBattery !== false && Boolean(sens.batteryConfigured);
+		r.flowBatBox.classList.toggle('hidden', !showBat);
+		if (showBat) {
 			r.flowBat.textContent = this._fmtW(s.netBatteryW, true);
 			r.flowBat.className = `val ${s.netBatteryW >= 0 ? 'pos' : 'neg'}`;
 			r.flowBatSub.textContent = s.netBatteryW >= 0 ? 'Laden' : 'Entladen';
-		} else {
-			r.flowBat.textContent = '–';
-			r.flowBat.className = 'val';
-			r.flowBatSub.textContent = 'nicht konfiguriert';
 		}
 
-		if (data.sensors?.wpConfigured) {
+		const showWp = cfg.showWpPower !== false && Boolean(sens.wpConfigured);
+		r.flowWpBox.classList.toggle('hidden', !showWp);
+		if (showWp) {
 			r.flowWp.textContent = this._fmtW(s.wpPowerW, false);
 			r.flowWpSub.textContent = 'kompensiert';
-		} else {
-			r.flowWp.textContent = '–';
-			r.flowWpSub.textContent = 'nicht konfiguriert';
 		}
 
-		r.flowTotal.textContent = this._fmtW(s.totalSurplusW, true);
-		r.flowTotal.className = `val ${s.totalSurplusW >= data.thresholds.startW ? 'pos' : s.totalSurplusW <= data.thresholds.stopW ? 'neg' : ''}`;
-		r.flowRealSub.textContent = `Ohne WP: ${this._fmtW(s.realSurplusW, true)}`;
+		const showSurplus = cfg.showSurplus !== false;
+		r.flowTotalBox.classList.toggle('hidden', !showSurplus);
+		if (showSurplus) {
+			r.flowTotal.textContent = this._fmtW(s.totalSurplusW, true);
+			r.flowTotal.className = `val ${s.totalSurplusW >= data.thresholds.startW ? 'pos' : s.totalSurplusW <= data.thresholds.stopW ? 'neg' : ''}`;
+			r.flowRealSub.textContent = sens.wpConfigured
+				? `Ohne WP: ${this._fmtW(s.realSurplusW, true)}`
+				: 'Netto-Überschuss';
+		}
+
+		r.flowGrid.parentElement.parentElement.classList.toggle(
+			'hidden',
+			!showProd && !showGrid && !showBat && !showWp && !showSurplus,
+		);
 
 		// 2. Schwellen & Timer
-		const th = data.thresholds;
-		r.threshLabels.textContent = `Stopp: ${this._fmtW(th.stopW)} · Start: ${this._fmtW(th.startW)}`;
-		this._updateTimerDisplay(data);
+		const showThresholds = cfg.showThresholds !== false;
+		r.thresholdCard.classList.toggle('hidden', !showThresholds);
+		if (showThresholds) {
+			const th = data.thresholds;
+			r.threshLabels.textContent = `Stopp: ${this._fmtW(th.stopW)} · Start: ${this._fmtW(th.startW)}`;
+			this._updateTimerDisplay(data);
 
-		const span = Math.max(100, th.startW - th.stopW);
-		const pct = Math.max(0, Math.min(100, ((s.totalSurplusW - th.stopW) / span) * 100));
-		r.surplusBar.style.width = `${pct.toFixed(1)}%`;
-		r.surplusBar.className = `bar-fill ${
-			data.boost?.active
-				? 'active'
-				: s.totalSurplusW >= th.startW
-					? 'ready'
-					: s.totalSurplusW <= th.stopW
-						? 'low'
-						: ''
-		}`;
+			const span = Math.max(100, th.startW - th.stopW);
+			const pct = Math.max(0, Math.min(100, ((s.totalSurplusW - th.stopW) / span) * 100));
+			r.surplusBar.style.width = `${pct.toFixed(1)}%`;
+			r.surplusBar.className = `bar-fill ${
+				data.boost?.active
+					? 'active'
+					: s.totalSurplusW >= th.startW
+						? 'ready'
+						: s.totalSurplusW <= th.stopW
+							? 'low'
+							: ''
+			}`;
+		}
 
 		// 3. Basis- & Boost-Sollwerte
-		const b = data.boost;
-		r.wwCard.classList.toggle('applied', Boolean(b.wwApplied));
-		r.wwTag.className = `tag ${b.wwApplied ? 'on' : ''}`;
-		r.wwTag.textContent = b.wwApplied ? `Boost +${b.boostWwK} K` : b.boostWwK > 0 ? 'Basis' : 'Aus';
-		r.wwTargetLine.textContent =
-			b.boostWwK > 0 ? `${b.baseWwC.toFixed(1)} °C → ${b.targetWwC.toFixed(1)} °C` : `${b.baseWwC.toFixed(1)} °C`;
-		r.wwActualLine.textContent = `Ist: ${this._fmtTemp(this._values.wwActual)}`;
+		const showTargets = cfg.showTargets !== false;
+		r.targetsGrid.classList.toggle('hidden', !showTargets);
+		if (showTargets) {
+			const b = data.boost;
+			r.wwCard.classList.toggle('applied', Boolean(b.wwApplied));
+			r.wwTag.className = `tag ${b.wwApplied ? 'on' : ''}`;
+			r.wwTag.textContent = b.wwApplied ? `Boost +${b.boostWwK} K` : b.boostWwK > 0 ? 'Basis' : 'Aus';
+			r.wwTargetLine.textContent =
+				b.boostWwK > 0
+					? `${b.baseWwC.toFixed(1)} °C → ${b.targetWwC.toFixed(1)} °C`
+					: `${b.baseWwC.toFixed(1)} °C`;
+			r.wwActualLine.textContent = `Ist: ${this._fmtTemp(this._values.wwActual)}`;
 
-		r.hzCard.classList.toggle('applied', Boolean(b.hzApplied));
-		r.hzTag.className = `tag ${b.hzApplied ? 'on' : ''}`;
-		r.hzTag.textContent = b.hzApplied ? `Boost +${b.boostHzK} K` : b.boostHzK > 0 ? 'Basis' : 'Aus';
-		const signBase = b.baseHzK > 0 ? '+' : '';
-		const signTarget = b.targetHzK > 0 ? '+' : '';
-		r.hzTargetLine.textContent =
-			b.boostHzK > 0
-				? `${signBase}${b.baseHzK.toFixed(1)} K → ${signTarget}${b.targetHzK.toFixed(1)} K`
-				: `${signBase}${b.baseHzK.toFixed(1)} K`;
-		const liveHz = this._toNum(this._values.heatingOffset);
-		r.hzLiveLine.textContent =
-			liveHz !== null ? `Aktiv: ${liveHz > 0 ? '+' : ''}${liveHz.toFixed(1)} K` : 'Aktiv: –';
+			r.hzCard.classList.toggle('applied', Boolean(b.hzApplied));
+			r.hzTag.className = `tag ${b.hzApplied ? 'on' : ''}`;
+			r.hzTag.textContent = b.hzApplied ? `Boost +${b.boostHzK} K` : b.boostHzK > 0 ? 'Basis' : 'Aus';
+			const signBase = b.baseHzK > 0 ? '+' : '';
+			const signTarget = b.targetHzK > 0 ? '+' : '';
+			r.hzTargetLine.textContent =
+				b.boostHzK > 0
+					? `${signBase}${b.baseHzK.toFixed(1)} K → ${signTarget}${b.targetHzK.toFixed(1)} K`
+					: `${signBase}${b.baseHzK.toFixed(1)} K`;
+			const liveHz = this._toNum(this._values.heatingOffset);
+			r.hzLiveLine.textContent =
+				liveHz !== null ? `Aktiv: ${liveHz > 0 ? '+' : ''}${liveHz.toFixed(1)} K` : 'Aktiv: –';
+		}
 
 		// 4. Diagnose (Sensor-Frische & Sonnenstand)
-		const showDiag = this._settings?.showDiagnostics !== false;
+		const showDiag = cfg.showDiagnostics !== false;
 		r.diagBar.classList.toggle('hidden', !showDiag);
 		if (showDiag) {
-			const sens = data.sensors;
 			if (sens.mandatoryFresh) {
 				const ageStr = sens.gridAgeSec !== null ? `${sens.gridAgeSec} s` : 'OK';
 				r.diagFresh.textContent = `Sensoren: Frisch (${ageStr} / max. ${sens.maxAgeSec} s)`;

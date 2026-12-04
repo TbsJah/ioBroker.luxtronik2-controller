@@ -52,6 +52,7 @@ export interface PvStatusSnapshot {
 		batteryDischargeW: number;
 		netBatteryW: number;
 		wpPowerW: number;
+		pvProductionW: number | null;
 		realSurplusW: number;
 		totalSurplusW: number;
 	};
@@ -95,6 +96,8 @@ export interface PvStatusSnapshot {
 		batteryFresh: boolean;
 		wpConfigured: boolean;
 		wpFresh: boolean;
+		productionConfigured: boolean;
+		productionFresh: boolean;
 	};
 	/** Dämmerungs- und Sonnenstandsinformationen */
 	sun: {
@@ -138,6 +141,7 @@ interface SurplusComputation {
 	batteryDischargeW: number;
 	netBatteryW: number;
 	effectiveWpW: number;
+	pvProductionW: number | null;
 	realSurplusW: number;
 	totalSurplusW: number;
 	mandatoryFresh: boolean;
@@ -148,6 +152,8 @@ interface SurplusComputation {
 	batteryFresh: boolean;
 	wpConfigured: boolean;
 	wpFresh: boolean;
+	productionConfigured: boolean;
+	productionFresh: boolean;
 }
 
 interface PvInstanceState {
@@ -169,6 +175,7 @@ interface PvInstanceState {
 	batteryNetSample: SensorSample;
 	batteryDischargeSample: SensorSample;
 	wpPowerSample: SensorSample;
+	pvProductionSample: SensorSample;
 	originalWw: number | null;
 	originalHz: number | null;
 	systemLatitude: number | null;
@@ -218,6 +225,7 @@ function createInitialPvState(): PvInstanceState {
 		batteryNetSample: createEmptySample(),
 		batteryDischargeSample: createEmptySample(),
 		wpPowerSample: createEmptySample(),
+		pvProductionSample: createEmptySample(),
 		originalWw: null,
 		originalHz: null,
 		systemLatitude: null,
@@ -603,6 +611,7 @@ function computeSurplus(state: PvInstanceState, config: Record<string, any>, now
 	const hasBatteryDp = Boolean(config.pv_battery_active && config.pv_battery_dp?.trim());
 	const hasBatteryDischargeDp = Boolean(config.pv_battery_active && config.pv_battery_discharge_dp?.trim());
 	const hasWpPowerDp = Boolean(config.pv_wp_power_active && config.pv_wp_power_dp?.trim());
+	const hasProductionDp = Boolean(config.pv_production_dp?.trim());
 
 	const gridFresh = isSampleFresh(state.gridNetSample, now, maxAgeMs);
 	const gridAgeSec = getSampleAgeSec(state.gridNetSample, now);
@@ -614,6 +623,10 @@ function computeSurplus(state: PvInstanceState, config: Record<string, any>, now
 		!hasWpPowerDp ||
 		(state.wpPowerSample.valid &&
 			(state.wpPowerSample.value <= 0 || isSampleFresh(state.wpPowerSample, now, maxAgeMs)));
+	const productionFresh =
+		!hasProductionDp ||
+		(state.pvProductionSample.valid &&
+			(state.pvProductionSample.value <= 0 || isSampleFresh(state.pvProductionSample, now, maxAgeMs)));
 
 	let mandatoryFresh = true;
 	let staleReason = '';
@@ -666,6 +679,12 @@ function computeSurplus(state: PvInstanceState, config: Record<string, any>, now
 		}
 	}
 
+	// Reine optionale Anzeige-Telemetrie (beeinflusst die Überschussbilanz NICHT)
+	const pvProductionW =
+		hasProductionDp && state.pvProductionSample.valid
+			? Math.round(Math.max(0, state.pvProductionSample.value))
+			: null;
+
 	const netGridW = Math.round(gridNetW - gridImportW);
 	const netBatteryW = Math.round(batteryNetW - batteryDischargeW);
 	const realSurplusW = Math.round(netGridW + netBatteryW);
@@ -679,6 +698,7 @@ function computeSurplus(state: PvInstanceState, config: Record<string, any>, now
 		batteryDischargeW: Math.round(batteryDischargeW),
 		netBatteryW,
 		effectiveWpW: Math.round(effectiveWpW),
+		pvProductionW,
 		realSurplusW,
 		totalSurplusW,
 		mandatoryFresh,
@@ -689,6 +709,8 @@ function computeSurplus(state: PvInstanceState, config: Record<string, any>, now
 		batteryFresh,
 		wpConfigured: hasWpPowerDp,
 		wpFresh,
+		productionConfigured: hasProductionDp,
+		productionFresh,
 	};
 }
 
@@ -856,6 +878,7 @@ export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot
 			batteryDischargeW: surplus.batteryDischargeW,
 			netBatteryW: surplus.netBatteryW,
 			wpPowerW: surplus.effectiveWpW,
+			pvProductionW: surplus.pvProductionW,
 			realSurplusW: surplus.realSurplusW,
 			totalSurplusW: surplus.totalSurplusW,
 		},
@@ -895,6 +918,8 @@ export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot
 			batteryFresh: surplus.batteryFresh,
 			wpConfigured: surplus.wpConfigured,
 			wpFresh: surplus.wpFresh,
+			productionConfigured: surplus.productionConfigured,
+			productionFresh: surplus.productionFresh,
 		},
 		sun: {
 			cutoffEnabled: Boolean(config.pv_sunset_cutoff_active),
@@ -948,7 +973,7 @@ function updateSensorCache(
 	id: string,
 	stateObj: ioBroker.State | null | undefined,
 ): boolean {
-	const config = adapter.config;
+	const config = adapter.config as Record<string, any>;
 	if (!config.pv_active) {
 		return false;
 	}
@@ -961,8 +986,9 @@ function updateSensorCache(
 		Boolean(config.pv_battery_discharge_dp?.trim()) &&
 		id === config.pv_battery_discharge_dp.trim();
 	const isWpPowerDp = config.pv_wp_power_active && id === config.pv_wp_power_dp?.trim();
+	const isProductionDp = Boolean(config.pv_production_dp?.trim()) && id === config.pv_production_dp.trim();
 
-	if (!isGridDp && !isGridImportDp && !isBatteryDp && !isBatteryDischargeDp && !isWpPowerDp) {
+	if (!isGridDp && !isGridImportDp && !isBatteryDp && !isBatteryDischargeDp && !isWpPowerDp && !isProductionDp) {
 		return false;
 	}
 
@@ -1029,6 +1055,15 @@ function updateSensorCache(
 		} else {
 			const watts = config.pv_wp_power_unit === 'kW' ? baseValue * 1000 : baseValue;
 			writeValid(pvState.wpPowerSample, watts > 0 ? watts : 0);
+		}
+	}
+
+	if (isProductionDp) {
+		if (!isValidNum) {
+			writeInvalid(pvState.pvProductionSample);
+		} else {
+			const watts = config.pv_production_unit === 'kW' ? baseValue * 1000 : baseValue;
+			writeValid(pvState.pvProductionSample, watts > 0 ? watts : 0);
 		}
 	}
 
@@ -1467,8 +1502,8 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 		state.pendingForceReapply = false;
 	}
 
-	const config = adapter.config;
-	if (!config.pv_active || !config.pv_feed_in_dp || config.pv_feed_in_dp.trim() === '') {
+	const config = adapter.config as Record<string, any>;
+	if (!config.pv_active || !config.pv_feed_in_dp || String(config.pv_feed_in_dp).trim() === '') {
 		writeLog('[PV] PV surplus management is disabled or no valid datapoint provided.', 'debug', adapter);
 		await publishPvStatusSnapshot(adapter);
 		return;
@@ -1519,6 +1554,7 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 		state.batteryNetSample = createEmptySample();
 		state.batteryDischargeSample = createEmptySample();
 		state.wpPowerSample = createEmptySample();
+		state.pvProductionSample = createEmptySample();
 		state.pvIsBoostActive = false;
 		state.pvWaitingForCycleEnd = false;
 		state.activeBoostWwApplied = false;
@@ -1571,20 +1607,20 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 
 		const sensorIdsToSeed: string[] = [];
 
-		const gridDp = config.pv_feed_in_dp.trim();
+		const gridDp = String(config.pv_feed_in_dp).trim();
 		await adapter.subscribeForeignStatesAsync(gridDp);
 		sensorIdsToSeed.push(gridDp);
 		writeLog(`[PV] Initialized PV management. Subscribed to grid feed-in: ${gridDp}`, 'info', adapter);
 
-		if (config.pv_grid_import_dp && config.pv_grid_import_dp.trim() !== '') {
-			const gridImpDp = config.pv_grid_import_dp.trim();
+		if (config.pv_grid_import_dp && String(config.pv_grid_import_dp).trim() !== '') {
+			const gridImpDp = String(config.pv_grid_import_dp).trim();
 			await adapter.subscribeForeignStatesAsync(gridImpDp);
 			sensorIdsToSeed.push(gridImpDp);
 			writeLog(`[PV] Subscribed to separate grid import datapoint: ${gridImpDp}`, 'info', adapter);
 		}
 
-		if (config.pv_battery_active && config.pv_battery_dp && config.pv_battery_dp.trim() !== '') {
-			const batDp = config.pv_battery_dp.trim();
+		if (config.pv_battery_active && config.pv_battery_dp && String(config.pv_battery_dp).trim() !== '') {
+			const batDp = String(config.pv_battery_dp).trim();
 			await adapter.subscribeForeignStatesAsync(batDp);
 			sensorIdsToSeed.push(batDp);
 			writeLog(`[PV] Battery prioritization active. Subscribed to battery datapoint: ${batDp}`, 'info', adapter);
@@ -1593,16 +1629,16 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 		if (
 			config.pv_battery_active &&
 			config.pv_battery_discharge_dp &&
-			config.pv_battery_discharge_dp.trim() !== ''
+			String(config.pv_battery_discharge_dp).trim() !== ''
 		) {
-			const batDisDp = config.pv_battery_discharge_dp.trim();
+			const batDisDp = String(config.pv_battery_discharge_dp).trim();
 			await adapter.subscribeForeignStatesAsync(batDisDp);
 			sensorIdsToSeed.push(batDisDp);
 			writeLog(`[PV] Subscribed to separate battery discharge datapoint: ${batDisDp}`, 'info', adapter);
 		}
 
-		if (config.pv_wp_power_active && config.pv_wp_power_dp && config.pv_wp_power_dp.trim() !== '') {
-			const wpDp = config.pv_wp_power_dp.trim();
+		if (config.pv_wp_power_active && config.pv_wp_power_dp && String(config.pv_wp_power_dp).trim() !== '') {
+			const wpDp = String(config.pv_wp_power_dp).trim();
 			await adapter.subscribeForeignStatesAsync(wpDp);
 			sensorIdsToSeed.push(wpDp);
 			writeLog(
@@ -1610,6 +1646,13 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 				'info',
 				adapter,
 			);
+		}
+
+		if (config.pv_production_dp && String(config.pv_production_dp).trim() !== '') {
+			const prodDp = String(config.pv_production_dp).trim();
+			await adapter.subscribeForeignStatesAsync(prodDp);
+			sensorIdsToSeed.push(prodDp);
+			writeLog(`[PV] Subscribed to optional PV generation datapoint (display only): ${prodDp}`, 'info', adapter);
 		}
 
 		let seededAny = false;

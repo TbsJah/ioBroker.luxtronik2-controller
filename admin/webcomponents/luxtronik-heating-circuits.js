@@ -1,7 +1,8 @@
 /**
  * <luxtronik-heating-circuits>
  * Übersicht und Abgleichs-Assistent für Heizkreisverteiler (z. B. EG / OG) und einzelne
- * Heizkreisläufe inkl. Durchlaufzeit, erwartetem Front-Zeitpunkt und Raumtemperatur-Abgleich.
+ * Heizkreisläufe inkl. sauber getrennter Snapshot- und Live-Ansicht, Durchlaufzeit,
+ * erwartetem Front-Zeitpunkt und Raumtemperatur-Abgleich.
  */
 import { LuxtronikBaseCard } from './luxtronik-base.js';
 
@@ -256,6 +257,10 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 					border-radius: 9px;
 					padding: 16px;
 				}
+
+				@media (max-width: 520px) {
+					.kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+				}
 			</style>
 
 			<div class="card">
@@ -265,29 +270,29 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 						<div class="subtitle" data-ref="subtitle">Warte auf Daten...</div>
 					</div>
 					<div class="controls">
-						<button class="chip-btn active" type="button" data-ref="btnSnapshot">Snapshot</button>
-						<button class="chip-btn" type="button" data-ref="btnLive">Live</button>
-						<button class="chip-btn" type="button" data-ref="btnIssues">Nur Abweichungen</button>
+						<button class="chip-btn active" type="button" data-ref="btnSnapshot" title="Eingefrorener Messzustand aus dem letzten stabilen Heiztakt (für den Abgleich)">Snapshot</button>
+						<button class="chip-btn" type="button" data-ref="btnLive" title="Aktuelle ungefilterte Echtzeit-Messwerte aller Sensoren">Live</button>
+						<button class="chip-btn" type="button" data-ref="btnIssues" title="Nur Heizkreise mit Handlungsbedarf anzeigen">Nur Abweichungen</button>
 					</div>
 				</div>
 
 				<div class="kpi-row">
-					<div class="kpi">
-						<div class="kpi-lbl">Vorlauf WP</div>
+					<div class="kpi" title="Vorlauf- und Rücklauftemperatur an der Wärmepumpe (Snapshot = letzter stabiler Heiztakt, Live = Echtzeit)">
+						<div class="kpi-lbl" data-ref="kpiSupplyLbl">Vorlauf WP</div>
 						<div class="kpi-val" data-ref="kpiSupply">–</div>
 						<div class="kpi-sub" data-ref="kpiSupplySub"></div>
 					</div>
-					<div class="kpi">
-						<div class="kpi-lbl">Ø RL / Max-Diff</div>
+					<div class="kpi" title="Durchschnittlicher Rücklauf aller Kreise sowie Differenz zwischen wärmstem und kältestem Rücklauf (Ziel < 1,0 K)">
+						<div class="kpi-lbl" data-ref="kpiAvgLbl">Ø RL / Max-Diff</div>
 						<div class="kpi-val" data-ref="kpiAvg">–</div>
 						<div class="kpi-sub" data-ref="kpiMaxDiff"></div>
 					</div>
-					<div class="kpi">
+					<div class="kpi" title="Gesamtdurchfluss über alle Heizkreise (Sensor oder Summe der Einzelkreise)">
 						<div class="kpi-lbl">Durchfluss ges.</div>
 						<div class="kpi-val" data-ref="kpiFlow">–</div>
 						<div class="kpi-sub" data-ref="kpiFlowSub"></div>
 					</div>
-					<div class="kpi">
+					<div class="kpi" title="Status des laufenden Heiztakts bis zur stabilen Snapshot-Erfassung">
 						<div class="kpi-lbl">Messphase</div>
 						<div class="kpi-val" data-ref="kpiStable">–</div>
 						<div class="kpi-sub" data-ref="kpiStableSub"></div>
@@ -320,12 +325,22 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		});
 	}
 
-	_buildCircuitRow(c) {
-		const stMeta = STATUS_STYLE[c.status] || STATUS_STYLE.no_data;
-		const useLive = this._viewMode === 'live' || c.stableReturnTemp === null;
+	_getCircuitStatus(c, isLiveMode) {
+		const useLive = isLiveMode || c.stableReturnTemp === null;
+		return useLive ? (c.liveStatus ?? c.status) : c.status;
+	}
+
+	_buildCircuitRow(c, isLiveMode) {
+		const useLive = isLiveMode || c.stableReturnTemp === null;
+		const statusCode = this._getCircuitStatus(c, isLiveMode);
+		const stMeta = STATUS_STYLE[statusCode] || STATUS_STYLE.no_data;
+
 		const retVal = useLive ? c.liveReturnTemp : c.stableReturnTemp;
 		const spreadVal = useLive ? c.liveSpread : c.stableSpread;
 		const roomVal = useLive ? c.liveRoomTemp : (c.stableRoomTemp ?? c.liveRoomTemp);
+		const dev = useLive ? (c.liveDeviationToAvg ?? c.deviationToAvg) : c.deviationToAvg;
+		const rDiff = useLive ? (c.liveRoomDeviation ?? c.roomDeviation) : c.roomDeviation;
+		const recText = useLive ? (c.liveRecommendation ?? c.recommendation) : c.recommendation;
 
 		const row = document.createElement('div');
 		row.className = `row ${stMeta.cls}`;
@@ -359,6 +374,7 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		if (metaParts.length > 0) {
 			const metaEl = document.createElement('span');
 			metaEl.className = 'row-meta';
+			metaEl.title = 'Rohrlänge · eingestellter Durchfluss (hydraulischer Richtwert) · rechnerische Umlaufzeit';
 			metaEl.textContent = metaParts.join(' · ');
 			nameWrap.appendChild(metaEl);
 		}
@@ -375,9 +391,9 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 
 		if (roomVal !== null) {
 			const roomBadge = document.createElement('span');
-			const rDiff = c.roomDeviation;
 			const rCls = rDiff !== null ? (rDiff >= 0.5 ? 'hot' : rDiff <= -0.5 ? 'cold' : 'ok') : '';
 			roomBadge.className = `pill ${rCls}`;
+			roomBadge.title = 'Ist-Raumtemperatur / Soll-Raumtemperatur';
 			roomBadge.textContent =
 				c.roomTarget !== null
 					? `Raum ${roomVal.toFixed(1)}° / ${c.roomTarget.toFixed(1)}°`
@@ -397,16 +413,17 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		barRow.className = 'bar-row';
 
 		const rlText = document.createElement('span');
+		rlText.title = 'Rücklauftemperatur dieses Kreises · Spreizung ΔT (Vorlauf minus Rücklauf)';
 		rlText.textContent = `RL ${this._fmtTemp(retVal)} · ΔT ${spreadVal !== null ? `${spreadVal.toFixed(1)} K` : '–'}`;
 
 		const track = document.createElement('div');
 		track.className = 'bar-track';
+		track.title = 'Abweichung vom durchschnittlichen Rücklauf (Mitte = 0 K, links = kühler, rechts = wärmer)';
 
 		const center = document.createElement('div');
 		center.className = 'bar-center';
 		track.appendChild(center);
 
-		const dev = c.deviationToAvg;
 		if (dev !== null) {
 			const clamped = Math.max(-3, Math.min(3, dev));
 			const pct = (Math.abs(clamped) / 3) * 50;
@@ -421,6 +438,7 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 
 		const devText = document.createElement('span');
 		devText.style.textAlign = 'right';
+		devText.title = 'Abweichung dieses Rücklaufs zum Durchschnitt aller Heizkreise';
 		devText.textContent = dev !== null ? `${dev >= 0 ? '+' : ''}${dev.toFixed(1)} K Ø` : '–';
 
 		barRow.appendChild(rlText);
@@ -431,7 +449,7 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		foot.className = 'row-foot';
 
 		const recEl = document.createElement('span');
-		recEl.textContent = c.recommendation;
+		recEl.textContent = recText;
 		foot.appendChild(recEl);
 
 		if (c.flowVelocityMs !== null) {
@@ -441,6 +459,7 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 			if (isSlow || isFast) {
 				velEl.className = 'vel-warn';
 			}
+			velEl.title = 'Wasservolumen im Heizkreis · Fließgeschwindigkeit (optimal 0,15–0,45 m/s)';
 			const volTxt = c.waterVolumeL !== null ? `${c.waterVolumeL.toFixed(1)} l · ` : '';
 			const hint = isSlow ? ' (langsam)' : isFast ? ' (Geräusch?)' : '';
 			velEl.textContent = `${volTxt}${c.flowVelocityMs.toFixed(2)} m/s${hint}`;
@@ -501,33 +520,54 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 			return;
 		}
 
-		const snapText =
-			data.lastStableSnapshotTs && data.lastStableSnapshotTs > 0
-				? `Letzter stabiler Snapshot: ${new Date(data.lastStableSnapshotTs).toLocaleString('de-DE')}`
-				: 'Noch kein stabiler Heiztakt erfasst (zeige Live-Werte)';
-		r.subtitle.textContent = this._viewMode === 'live' ? 'Live-Ansicht (ungefiltert)' : snapText;
+		const hasSnapshot =
+			data.hasSnapshot === true ||
+			(data.lastStableSnapshotTs > 0 && data.circuits.some(c => c.stableReturnTemp !== null));
+		const isLiveMode = this._viewMode === 'live' || !hasSnapshot;
 
-		r.kpiSupply.textContent = this._fmtTemp(data.supplyTemp);
-		r.kpiSupplySub.textContent =
-			data.wpReturnTemp !== null && data.wpReturnTemp !== undefined
-				? `RL WP ${this._fmtTemp(data.wpReturnTemp)}`
-				: '';
+		const snapText = hasSnapshot
+			? `Stabiler Snapshot: ${new Date(data.lastStableSnapshotTs).toLocaleString('de-DE')}`
+			: 'Noch kein stabiler Heiztakt erfasst (zeige Live-Werte)';
+		r.subtitle.textContent = this._viewMode === 'live' ? 'Live-Ansicht (aktuelle Echtzeitwerte)' : snapText;
 
-		r.kpiAvg.textContent = this._fmtTemp(data.avgCircuitReturn);
+		// KPI 1: Vorlauf / Rücklauf WP getrennt nach Modus
+		const kpiSupplyVal = isLiveMode ? data.supplyTemp : (data.stableSupplyTemp ?? data.supplyTemp);
+		const kpiWpReturnVal = isLiveMode ? data.wpReturnTemp : (data.stableWpReturnTemp ?? null);
+		r.kpiSupplyLbl.textContent = isLiveMode ? 'Vorlauf WP (Live)' : 'Vorlauf WP (Snap)';
+		r.kpiSupply.textContent = this._fmtTemp(kpiSupplyVal);
+		if (kpiWpReturnVal !== null && kpiWpReturnVal !== undefined) {
+			r.kpiSupplySub.textContent = `RL WP ${this._fmtTemp(kpiWpReturnVal)}`;
+		} else {
+			r.kpiSupplySub.textContent = isLiveMode ? '' : 'aus stabilem Takt';
+		}
+
+		// KPI 2: Ø RL & Max-Diff getrennt nach Modus
+		const kpiAvgVal = isLiveMode
+			? (data.liveAvgCircuitReturn ?? data.avgCircuitReturn)
+			: (data.stableAvgCircuitReturn ?? data.avgCircuitReturn);
+		const kpiMaxDiffVal = isLiveMode
+			? (data.liveMaxReturnSpread ?? data.maxReturnSpread)
+			: (data.stableMaxReturnSpread ?? data.maxReturnSpread);
+		r.kpiAvgLbl.textContent = isLiveMode ? 'Ø RL (Live)' : 'Ø RL (Snapshot)';
+		r.kpiAvg.textContent = this._fmtTemp(kpiAvgVal);
 		r.kpiMaxDiff.textContent =
-			data.maxReturnSpread !== null && data.maxReturnSpread !== undefined
-				? `Max-Diff ${Number(data.maxReturnSpread).toFixed(1)} K`
+			kpiMaxDiffVal !== null && kpiMaxDiffVal !== undefined
+				? `Max-Diff ${Number(kpiMaxDiffVal).toFixed(1)} K`
 				: '';
 
-		if (data.totalFlowLpm !== null && data.totalFlowLpm !== undefined) {
-			r.kpiFlow.textContent = `${Number(data.totalFlowLpm).toFixed(1)} l/min`;
+		// KPI 3: Durchfluss getrennt nach Modus
+		const flowLpm = isLiveMode ? data.totalFlowLpm : (data.stableTotalFlowLpm ?? data.totalFlowLpm);
+		const flowLph = isLiveMode ? data.totalFlowLph : (data.stableTotalFlowLph ?? data.totalFlowLph);
+		if (flowLpm !== null && flowLpm !== undefined) {
+			r.kpiFlow.textContent = `${Number(flowLpm).toFixed(1)} l/min`;
 			const srcHint = data.totalFlowSource === 'calculated' ? ' (ber.)' : '';
-			r.kpiFlowSub.textContent = `${data.totalFlowLph ?? Math.round(data.totalFlowLpm * 60)} l/h${srcHint}`;
+			r.kpiFlowSub.textContent = `${flowLph ?? Math.round(flowLpm * 60)} l/h${srcHint}`;
 		} else {
 			r.kpiFlow.textContent = '–';
 			r.kpiFlowSub.textContent = 'Kein Durchfluss';
 		}
 
+		// KPI 4: Messphase (immer Live-Status der Anlage)
 		if (data.isStableHeating) {
 			r.kpiStable.textContent = 'Stabil ●';
 			r.kpiStable.style.color = 'var(--lux-ok)';
@@ -545,7 +585,10 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		}
 
 		const visible = this._onlyIssues
-			? data.circuits.filter(c => c.status !== 'ok' && c.status !== 'waiting_cycle')
+			? data.circuits.filter(c => {
+					const st = this._getCircuitStatus(c, isLiveMode);
+					return st !== 'ok' && st !== 'waiting_cycle';
+				})
 			: data.circuits;
 		if (visible.length === 0) {
 			const empty = document.createElement('div');
@@ -560,7 +603,7 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 
 		if (!hasGroups) {
 			for (const c of visible) {
-				list.appendChild(this._buildCircuitRow(c));
+				list.appendChild(this._buildCircuitRow(c, isLiveMode));
 			}
 			return;
 		}
@@ -584,19 +627,25 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 			gTitle.className = 'group-title';
 			gTitle.textContent = `Verteiler ${m.name}`;
 
+			const mSupply = isLiveMode ? m.supplyTemp : (m.stableSupplyTemp ?? m.supplyTemp);
+			const mDrop = isLiveMode ? m.supplyDropVsWp : (m.stableSupplyDropVsWp ?? null);
+			const mAvgRet = isLiveMode
+				? (m.liveAvgReturnTemp ?? m.avgReturnTemp)
+				: (m.stableAvgReturnTemp ?? m.avgReturnTemp);
+
 			const statsParts = [];
-			if (m.supplyTemp !== null) {
+			if (mSupply !== null && mSupply !== undefined) {
 				const dropTxt =
-					m.supplyDropVsWp !== null
-						? ` (${m.supplyDropVsWp >= 0 ? '+' : ''}${m.supplyDropVsWp.toFixed(1)} K vs WP)`
+					mDrop !== null && mDrop !== undefined
+						? ` (${mDrop >= 0 ? '+' : ''}${mDrop.toFixed(1)} K vs WP)`
 						: '';
-				statsParts.push(`VL ${this._fmtTemp(m.supplyTemp)}${dropTxt}`);
+				statsParts.push(`VL ${this._fmtTemp(mSupply)}${dropTxt}`);
 			}
-			if (m.effectiveFlowLpm !== null) {
+			if (m.effectiveFlowLpm !== null && m.effectiveFlowLpm !== undefined) {
 				statsParts.push(`${m.effectiveFlowLpm.toFixed(1)} l/min (${Math.round(m.effectiveFlowLpm * 60)} l/h)`);
 			}
-			if (m.avgReturnTemp !== null) {
-				statsParts.push(`Ø RL ${this._fmtTemp(m.avgReturnTemp)}`);
+			if (mAvgRet !== null && mAvgRet !== undefined) {
+				statsParts.push(`Ø RL ${this._fmtTemp(mAvgRet)}`);
 			}
 
 			const gStats = document.createElement('span');
@@ -609,7 +658,7 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 
 			for (const c of mCircuits) {
 				renderedIds.add(c.id);
-				group.appendChild(this._buildCircuitRow(c));
+				group.appendChild(this._buildCircuitRow(c, isLiveMode));
 			}
 			list.appendChild(group);
 		}
@@ -629,7 +678,7 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 			group.appendChild(head);
 
 			for (const c of unassigned) {
-				group.appendChild(this._buildCircuitRow(c));
+				group.appendChild(this._buildCircuitRow(c, isLiveMode));
 			}
 			list.appendChild(group);
 		}

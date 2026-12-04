@@ -70,12 +70,12 @@ const expertModeCheckbox = {
 		de: 'Expertenmodus (erweiterte Register, Schutzzeiten, Faktoren & Custom-Werte anzeigen)',
 	},
 	help: {
-		en: 'Operating mode and safety warnings always remain visible.',
-		de: 'Betriebsmodus und Sicherheitswarnungen bleiben immer sichtbar.',
+		en: 'Default on first start: Off (Beginner mode). Operating mode and safety warnings always remain visible.',
+		de: 'Standard beim ersten Start: Aus (Einsteigermodus). Betriebsmodus und Sicherheitswarnungen bleiben immer sichtbar.',
 	},
 	default: false,
 	xs: 12,
-	sm: 6,
+	sm: 12,
 	md: 8,
 	lg: 8,
 	xl: 8,
@@ -85,13 +85,115 @@ const validateConfigButton = {
 	type: 'sendTo',
 	command: 'validateConfig',
 	useNative: true,
-	variant: 'outlined',
+	variant: 'contained',
 	label: {
 		en: 'Validate configuration & sensors',
 		de: 'Konfiguration & Sensoren prüfen',
 	},
+	help: {
+		en: 'Checks foreign sensors (existence, type, unit, freshness), threshold logic, custom naming collisions, and native EEPROM writes.',
+		de: 'Prüft Fremd-Sensoren (Existenz, Typ, Einheit, Frische), Schwellwerte, Custom-Kollisionen und native EEPROM-Schreibzugriffe.',
+	},
 	xs: 12,
-	sm: 6,
+	sm: 12,
+	md: 4,
+	lg: 4,
+	xl: 4,
+};
+
+const topToolbarDivider = {
+	type: 'divider',
+	color: 'primary',
+	style: { marginBottom: '12px', marginTop: '4px' },
+	...FULL_WIDTH,
+};
+
+function placeTopToolbar(connectionItems: Record<string, any>): Record<string, any> {
+	const rest: Record<string, any> = {};
+	for (const [k, v] of Object.entries(connectionItems)) {
+		if (k === 'expert_mode' || k === 'validate_config_btn' || k === 'divider_top_toolbar') {
+			continue;
+		}
+		rest[k] = v;
+	}
+	return {
+		expert_mode: expertModeCheckbox,
+		validate_config_btn: validateConfigButton,
+		divider_top_toolbar: topToolbarDivider,
+		...rest,
+	};
+}
+
+const pvGridSeparateImportCheckbox = {
+	type: 'checkbox',
+	label: {
+		en: 'Meter uses a separate datapoint for grid import (export & import in two states)',
+		de: 'Zähler nutzt einen separaten Datenpunkt für Netzbezug (Einspeisung & Bezug getrennt)',
+	},
+	help: {
+		en: 'Leave unchecked for bidirectional +/- meters. Enable only if your main grid datapoint stays at 0 during grid import.',
+		de: 'Bei Zweirichtungszählern (+/-) deaktiviert lassen. Nur aktivieren, wenn der obere Wert bei Netzbezug auf 0 bleibt.',
+	},
+	default: false,
+	hidden: '!data.pv_active',
+	...FULL_WIDTH,
+};
+
+const pvBatterySeparateDischargeCheckbox = {
+	type: 'checkbox',
+	label: {
+		en: 'Battery uses a separate datapoint for discharging (charge & discharge in two states)',
+		de: 'Batterie nutzt einen separaten Datenpunkt für Entladung (Laden & Entladen getrennt)',
+	},
+	help: {
+		en: 'Leave unchecked for bidirectional +/- battery sensors. Enable only if your battery datapoint stays at 0 during discharge.',
+		de: 'Bei +/- Batteriesensoren deaktiviert lassen. Nur aktivieren, wenn der obere Wert beim Entladen auf 0 bleibt.',
+	},
+	default: false,
+	hidden: '!data.pv_active || !data.pv_battery_active',
+	...FULL_WIDTH,
+};
+
+const pvProductionDivider = {
+	type: 'divider',
+	color: 'primary',
+	hidden: '!data.pv_active',
+	style: { marginBottom: '12px', marginTop: '12px' },
+	...FULL_WIDTH,
+};
+
+const pvProductionDpField = {
+	type: 'objectId',
+	label: {
+		en: 'Optional: Current PV generation datapoint (display only)',
+		de: 'Optional: Aktuelle PV-Erzeugung (nur Anzeige im PV-Cockpit)',
+	},
+	help: {
+		en: 'Purely optional display value for the PV Cockpit widget and live preview. Does not affect the surplus calculation. Leave empty to hide.',
+		de: 'Rein optionaler Anzeigewert für das PV-Überschuss-Cockpit und die Vorschau. Beeinflusst die Überschussberechnung nicht. Leer lassen zum Ausblenden.',
+	},
+	hidden: '!data.pv_active',
+	xs: 12,
+	sm: 8,
+	md: 8,
+	lg: 8,
+	xl: 8,
+};
+
+const pvProductionUnitField = {
+	type: 'select',
+	label: {
+		en: 'Unit of PV generation',
+		de: 'Einheit der PV-Erzeugung',
+	},
+	default: 'W',
+	options: [
+		{ label: 'Watt (W)', value: 'W' },
+		{ label: 'Kilowatt (kW)', value: 'kW' },
+	],
+	hidden: '!data.pv_active || !data.pv_production_dp',
+	xs: 12,
+	sm: 4,
 	md: 4,
 	lg: 4,
 	xl: 4,
@@ -112,10 +214,24 @@ const pvPreviewImage = {
 	type: 'imageSendTo',
 	command: 'getPvPreview',
 	jsonData:
-		'{"pv_active":"${data.pv_active}","pv_feed_in_dp":"${data.pv_feed_in_dp}","pv_feed_in_unit":"${data.pv_feed_in_unit}","pv_feed_in_sign":"${data.pv_feed_in_sign}","pv_grid_import_dp":"${data.pv_grid_import_dp}","pv_battery_active":"${data.pv_battery_active}","pv_battery_dp":"${data.pv_battery_dp}","pv_battery_unit":"${data.pv_battery_unit}","pv_battery_sign":"${data.pv_battery_sign}","pv_battery_discharge_dp":"${data.pv_battery_discharge_dp}","pv_wp_power_active":"${data.pv_wp_power_active}","pv_wp_power_dp":"${data.pv_wp_power_dp}","pv_wp_power_unit":"${data.pv_wp_power_unit}","pv_threshold_start":"${data.pv_threshold_start}","pv_threshold_stop":"${data.pv_threshold_stop}","language":"${data.language}"}',
+		'{"pv_active":"${data.pv_active}","pv_feed_in_dp":"${data.pv_feed_in_dp}","pv_feed_in_unit":"${data.pv_feed_in_unit}","pv_feed_in_sign":"${data.pv_feed_in_sign}","pv_grid_import_dp":"${data.pv_grid_import_dp}","pv_battery_active":"${data.pv_battery_active}","pv_battery_dp":"${data.pv_battery_dp}","pv_battery_unit":"${data.pv_battery_unit}","pv_battery_sign":"${data.pv_battery_sign}","pv_battery_discharge_dp":"${data.pv_battery_discharge_dp}","pv_wp_power_active":"${data.pv_wp_power_active}","pv_wp_power_dp":"${data.pv_wp_power_dp}","pv_wp_power_unit":"${data.pv_wp_power_unit}","pv_production_dp":"${data.pv_production_dp}","pv_production_unit":"${data.pv_production_unit}","pv_threshold_start":"${data.pv_threshold_start}","pv_threshold_stop":"${data.pv_threshold_stop}","language":"${data.language}"}',
 	hidden: '!data.pv_active',
 	width: '100%',
 	...FULL_WIDTH,
+};
+
+const pvValidateButton = {
+	...validateConfigButton,
+	label: {
+		en: 'Check PV sensors & configuration',
+		de: 'PV-Sensoren & Konfiguration prüfen',
+	},
+	hidden: '!data.pv_active',
+	xs: 12,
+	sm: 6,
+	md: 5,
+	lg: 4,
+	xl: 4,
 };
 
 // =========================================================
@@ -783,23 +899,98 @@ const heatingCircuitsPanel = makeCollapsablePanel('Heating Circuits (Balancing)'
 	},
 });
 
-function applyPvPanelEnhancements(pvItems: Record<string, any> | undefined): void {
+function applyPvPanelEnhancements(pvItems: Record<string, any> | undefined): Record<string, any> | undefined {
 	if (!pvItems) {
-		return;
+		return pvItems;
 	}
-	pvItems.headerPvPreview = pvPreviewHeader;
-	pvItems.pv_preview_svg = pvPreviewImage;
 
-	for (const key of [
-		'pv_sensor_max_age_sec',
-		'pv_grid_import_dp',
-		'pv_battery_discharge_dp',
-		'pv_delay_start',
-		'pv_delay_stop',
-		'pv_sunset_buffer',
-	]) {
-		markExpertOnly(pvItems[key]);
+	const managedKeys = new Set([
+		'pv_grid_separate_import',
+		'pv_battery_separate_discharge',
+		'divider_pv_production',
+		'pv_production_dp',
+		'pv_production_unit',
+		'headerPvPreview',
+		'pv_preview_svg',
+		'validate_config_btn_pv',
+	]);
+
+	const rebuilt: Record<string, any> = {};
+
+	for (const [key, rawVal] of Object.entries(pvItems)) {
+		if (managedKeys.has(key)) {
+			continue;
+		}
+		const item = rawVal && typeof rawVal === 'object' ? { ...rawVal } : rawVal;
+
+		if (key === 'pv_feed_in_dp' && item) {
+			item.label = {
+				en: 'Grid power / feed-in datapoint (bidirectional or export only)',
+				de: 'Netzleistung / Einspeisung (Zweirichtungszähler oder nur Einspeisung)',
+			};
+			item.help = {
+				en: 'For bidirectional +/- meters, leave the separate grid import option below unchecked.',
+				de: 'Bei einem Zweirichtungszähler (+/-) bleibt die separate Netzbezugs-Option darunter aus.',
+			};
+			rebuilt[key] = item;
+			continue;
+		}
+
+		if (key === 'pv_grid_import_dp' && item) {
+			rebuilt.pv_grid_separate_import = pvGridSeparateImportCheckbox;
+			item.label = {
+				en: 'Separate grid import datapoint (power drawn from grid, same unit)',
+				de: 'Separater Netzbezug-Datenpunkt (Bezug aus dem Netz, gleiche Einheit)',
+			};
+			item.help = {
+				en: 'Only needed if your main grid datapoint stays at 0 during import. If left empty, grid import is assumed to be included in the main datapoint (or 0 W).',
+				de: 'Nur nötig, wenn der obere Netz-Datenpunkt bei Bezug auf 0 bleibt. Bleibt das Feld leer, wird nur der obere Datenpunkt ausgewertet.',
+			};
+			item.hidden = '!data.pv_active || (!data.pv_grid_separate_import && !data.pv_grid_import_dp)';
+			rebuilt[key] = item;
+			continue;
+		}
+
+		if (key === 'pv_battery_dp' && item) {
+			item.label = {
+				en: 'Battery power / charge datapoint (bidirectional or charge only)',
+				de: 'Batterieleistung / Ladung (Zweirichtungswert oder nur Ladung)',
+			};
+			rebuilt[key] = item;
+			continue;
+		}
+
+		if (key === 'pv_battery_discharge_dp' && item) {
+			rebuilt.pv_battery_separate_discharge = pvBatterySeparateDischargeCheckbox;
+			item.label = {
+				en: 'Separate battery discharge datapoint (power discharged from battery, same unit)',
+				de: 'Separater Batterieentladung-Datenpunkt (Abgabe aus der Batterie, gleiche Einheit)',
+			};
+			item.help = {
+				en: 'Only needed if your battery datapoint stays at 0 during discharge. If left empty, only the main battery datapoint is evaluated.',
+				de: 'Nur nötig, wenn der obere Batterie-Datenpunkt beim Entladen auf 0 bleibt. Bleibt das Feld leer, wird nur der obere Datenpunkt ausgewertet.',
+			};
+			item.hidden =
+				'!data.pv_active || !data.pv_battery_active || (!data.pv_battery_separate_discharge && !data.pv_battery_discharge_dp)';
+			rebuilt[key] = item;
+			continue;
+		}
+
+		rebuilt[key] = item;
 	}
+
+	rebuilt.divider_pv_production = pvProductionDivider;
+	rebuilt.pv_production_dp = pvProductionDpField;
+	rebuilt.pv_production_unit = pvProductionUnitField;
+	rebuilt.headerPvPreview = pvPreviewHeader;
+	rebuilt.pv_preview_svg = pvPreviewImage;
+	rebuilt.validate_config_btn_pv = pvValidateButton;
+
+	for (const key of ['pv_sensor_max_age_sec', 'pv_delay_start', 'pv_delay_stop', 'pv_sunset_buffer']) {
+		markExpertOnly(rebuilt[key]);
+	}
+
+	return rebuilt;
 }
 
 // =========================================================
@@ -825,11 +1016,9 @@ try {
 			connectionItems.panel_modbus = modbusPanel;
 		}
 		ensureSimulationOption(connectionItems);
-		connectionItems.expert_mode = expertModeCheckbox;
-		connectionItems.validate_config_btn = validateConfigButton;
+		const orderedConnectionItems = placeTopToolbar(connectionItems);
 
-		const pvItems = { ...old.pvTab.items };
-		applyPvPanelEnhancements(pvItems);
+		const pvItems = applyPvPanelEnhancements({ ...old.pvTab.items }) || {};
 
 		const customValuesPanel = makeCollapsablePanel('Custom values', old.customValuesTab.items);
 		markExpertOnly(customValuesPanel);
@@ -839,7 +1028,7 @@ try {
 				type: 'panel',
 				label: 'Connection',
 				icon: old.connectionTab.icon,
-				items: connectionItems,
+				items: orderedConnectionItems,
 			},
 			controlTab: {
 				type: 'panel',
@@ -901,8 +1090,6 @@ try {
 		// Regulärer Build-Lauf im neuen 6-Tab-Layout: nur die dynamischen Panels & Felder aktualisieren
 		if (old.connectionTab?.items) {
 			ensureSimulationOption(old.connectionTab.items);
-			old.connectionTab.items.expert_mode = expertModeCheckbox;
-			old.connectionTab.items.validate_config_btn = validateConfigButton;
 
 			if (old.connectionTab.items.panel_modbus) {
 				old.connectionTab.items.panel_modbus = modbusPanel;
@@ -919,10 +1106,12 @@ try {
 				}
 				old.connectionTab.items = rebuilt;
 			}
+
+			old.connectionTab.items = placeTopToolbar(old.connectionTab.items);
 		}
 
 		if (old.automationTab?.items?.panel_pv?.items) {
-			applyPvPanelEnhancements(old.automationTab.items.panel_pv.items);
+			old.automationTab.items.panel_pv.items = applyPvPanelEnhancements(old.automationTab.items.panel_pv.items);
 		}
 
 		if (old.dataTab?.items) {

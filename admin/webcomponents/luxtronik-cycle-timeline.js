@@ -17,13 +17,15 @@ const TIMEFRAMES = [
 	{ hours: 24, label: '24h', stepMin: 120 },
 ];
 
+const IDLE_COLOR = 'rgba(15, 23, 42, 0.48)';
+
 const MODE_MAP = {
 	0: { label: 'Heizen', color: '#4a7fd4' },
 	1: { label: 'Warmwasser', color: '#c43140' },
 	2: { label: 'Schwimmbad / PV', color: '#eab308' },
 	3: { label: 'EVU-Sperre', color: '#64748b' },
 	4: { label: 'Abtauen', color: '#9fb3d6' },
-	5: { label: 'Leerlauf', color: '#090d16' },
+	5: { label: 'Leerlauf', color: IDLE_COLOR },
 	6: { label: '2. Erzeuger', color: '#ef4444' },
 	7: { label: 'Kühlbetrieb', color: '#06b6d4' },
 };
@@ -211,17 +213,15 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		tpl.innerHTML = `
 			<style>
 				:host {
-					--lux-bg: #14171c;
-					--lux-surface: #1b1f26;
-					--lux-border: rgba(255, 255, 255, 0.12);
-					--lux-text: #e2e8f0;
-					--lux-muted: #94a3b8;
+					--lux-surface: rgba(127, 127, 127, 0.11);
+					--lux-surface-strong: rgba(127, 127, 127, 0.18);
+					--lux-border: rgba(127, 127, 127, 0.24);
 					display: block;
 					width: 100%;
 					height: 100%;
 					box-sizing: border-box;
 					font-family: inherit;
-					color: var(--lux-text);
+					color: inherit;
 				}
 
 				.card {
@@ -229,10 +229,8 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					width: 100%;
 					height: 100%;
 					box-sizing: border-box;
-					background: var(--lux-bg);
-					border: 1px solid var(--lux-border);
-					border-radius: 10px;
-					padding: 12px 14px 10px;
+					background: transparent;
+					padding: 12px;
 					display: flex;
 					flex-direction: column;
 					gap: 10px;
@@ -256,14 +254,14 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				}
 
 				.title {
-					font-size: 0.94rem;
+					font-size: 0.96rem;
 					font-weight: 600;
-					color: #f8fafc;
+					color: inherit;
 				}
 
 				.status-note {
 					font-size: 0.72rem;
-					color: var(--lux-muted);
+					opacity: 0.72;
 				}
 
 				.tf-group {
@@ -278,22 +276,24 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				.tf-btn {
 					background: transparent;
 					border: none;
-					color: var(--lux-muted);
+					color: inherit;
+					opacity: 0.72;
 					font-size: 0.72rem;
 					font-weight: 600;
 					padding: 3px 8px;
 					border-radius: 5px;
 					cursor: pointer;
-					transition: background 0.15s ease, color 0.15s ease;
+					transition: background 0.15s ease, opacity 0.15s ease, color 0.15s ease;
 				}
 
 				.tf-btn:hover {
-					color: #ffffff;
+					opacity: 1;
 				}
 
 				.tf-btn.active {
 					background: #2563eb;
 					color: #ffffff;
+					opacity: 1;
 				}
 
 				.timeline-area {
@@ -318,7 +318,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				.track-label {
 					font-size: 0.76rem;
 					font-weight: 500;
-					color: #cbd5e1;
+					opacity: 0.85;
 					text-align: right;
 					white-space: nowrap;
 					overflow: hidden;
@@ -328,10 +328,10 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				.track-lane {
 					position: relative;
 					height: 100%;
-					background: #090d16;
-					border-radius: 3px;
+					background: var(--lux-surface);
+					border-radius: 5px;
 					overflow: hidden;
-					border: 1px solid rgba(255, 255, 255, 0.06);
+					border: 1px solid var(--lux-border);
 				}
 
 				.seg {
@@ -349,7 +349,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					white-space: nowrap;
 					overflow: hidden;
 					text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
-					border-right: 1px solid rgba(20, 23, 28, 0.65);
+					border-right: 1px solid rgba(15, 23, 42, 0.35);
 					transition: filter 0.12s ease;
 				}
 
@@ -370,7 +370,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					position: relative;
 					height: 100%;
 					font-size: 0.69rem;
-					color: var(--lux-muted);
+					opacity: 0.72;
 					font-variant-numeric: tabular-nums;
 				}
 
@@ -386,7 +386,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					top: 0;
 					bottom: 18px;
 					width: 0;
-					border-left: 1px dashed rgba(255, 255, 255, 0.45);
+					border-left: 1px dashed rgba(148, 163, 184, 0.65);
 					pointer-events: none;
 					display: none;
 					z-index: 5;
@@ -396,11 +396,12 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					position: absolute;
 					min-width: 195px;
 					max-width: 260px;
-					background: rgba(24, 28, 36, 0.96);
+					background: rgba(20, 24, 32, 0.94);
+					color: #f8fafc;
 					border: 1px solid rgba(255, 255, 255, 0.18);
 					border-radius: 7px;
 					padding: 8px 10px;
-					box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+					box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
 					font-size: 0.73rem;
 					line-height: 1.45;
 					pointer-events: none;
@@ -414,7 +415,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					font-size: 0.7rem;
 					padding-bottom: 5px;
 					margin-bottom: 5px;
-					border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+					border-bottom: 1px solid rgba(255, 255, 255, 0.14);
 				}
 
 				.tt-row {
@@ -425,7 +426,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				}
 
 				.tt-key {
-					color: var(--lux-muted);
+					color: #94a3b8;
 				}
 
 				.tt-val {
@@ -450,7 +451,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					gap: 12px;
 					padding-top: 2px;
 					font-size: 0.72rem;
-					color: #cbd5e1;
+					opacity: 0.88;
 				}
 
 				.leg-item {
@@ -461,9 +462,9 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 				.leg-swatch {
 					width: 11px;
-					height: 4px;
+					height: 5px;
 					border-radius: 2px;
-					border: 1px solid rgba(255, 255, 255, 0.18);
+					border: 1px solid var(--lux-border);
 				}
 
 				.decision-wrap {
@@ -481,7 +482,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					align-items: center;
 					gap: 8px;
 					background: var(--lux-surface);
-					color: var(--lux-text);
+					color: inherit;
 					border: 1px solid var(--lux-border);
 					border-radius: 7px;
 					padding: 6px 10px;
@@ -493,6 +494,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 				.decision-toggle:hover {
 					border-color: #3b82f6;
+					background: var(--lux-surface-strong);
 				}
 
 				.decision-toggle-left {
@@ -510,7 +512,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					text-overflow: ellipsis;
 					white-space: nowrap;
 					font-size: 0.71rem;
-					color: var(--lux-muted);
+					opacity: 0.72;
 					text-align: right;
 				}
 
@@ -528,7 +530,8 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 				.decision-chip {
 					background: var(--lux-surface);
-					color: var(--lux-muted);
+					color: inherit;
+					opacity: 0.76;
 					border: 1px solid var(--lux-border);
 					border-radius: 999px;
 					padding: 2px 8px;
@@ -538,13 +541,14 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				}
 
 				.decision-chip:hover {
-					color: #ffffff;
+					opacity: 1;
 				}
 
 				.decision-chip.active {
+					opacity: 1;
 					color: #ffffff;
 					border-color: #2563eb;
-					background: rgba(37, 99, 235, 0.35);
+					background: rgba(37, 99, 235, 0.78);
 				}
 
 				.decision-list {
@@ -593,30 +597,30 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					border-radius: 5px;
 					font-size: 0.66rem;
 					font-weight: 600;
-					background: rgba(148, 163, 184, 0.16);
-					color: #cbd5e1;
+					background: var(--lux-surface-strong);
+					color: inherit;
 				}
 
-				.d-badge.applied { color: #4ade80; background: rgba(34, 197, 94, 0.16); }
-				.d-badge.simulated { color: #c084fc; background: rgba(168, 85, 247, 0.2); }
-				.d-badge.blocked { color: #fbbf24; background: rgba(245, 158, 11, 0.18); }
-				.d-badge.error { color: #f87171; background: rgba(239, 68, 68, 0.18); }
+				.d-badge.applied { color: #22c55e; background: rgba(34, 197, 94, 0.16); }
+				.d-badge.simulated { color: #a855f7; background: rgba(168, 85, 247, 0.2); }
+				.d-badge.blocked { color: #f59e0b; background: rgba(245, 158, 11, 0.18); }
+				.d-badge.error { color: #ef4444; background: rgba(239, 68, 68, 0.18); }
 
 				.decision-time {
 					font-size: 0.68rem;
-					color: var(--lux-muted);
+					opacity: 0.72;
 					font-variant-numeric: tabular-nums;
 				}
 
 				.decision-summary {
 					font-weight: 500;
-					color: #f1f5f9;
+					color: inherit;
 					line-height: 1.32;
 				}
 
 				.decision-meta {
 					font-size: 0.68rem;
-					color: var(--lux-muted);
+					opacity: 0.72;
 					font-variant-numeric: tabular-nums;
 					line-height: 1.3;
 				}
@@ -624,7 +628,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				.decision-empty {
 					text-align: center;
 					font-size: 0.73rem;
-					color: var(--lux-muted);
+					opacity: 0.72;
 					padding: 10px;
 					border: 1px dashed var(--lux-border);
 					border-radius: 7px;
@@ -750,7 +754,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 	_mapTrackValue(trackIdx, rawVal) {
 		if (trackIdx === 0) {
 			const active = rawVal === true || rawVal === 1 || rawVal === '1' || rawVal === 'true';
-			return active ? { label: 'EIN (Verdichter läuft)', color: '#579455' } : { label: 'AUS', color: '#090d16' };
+			return active ? { label: 'EIN (Verdichter läuft)', color: '#579455' } : { label: 'AUS', color: IDLE_COLOR };
 		}
 
 		if (trackIdx === 1) {
@@ -767,13 +771,13 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			const active = rawVal === true || rawVal === 1 || rawVal === '1';
 			return active
 				? { label: 'Adapter-Eingriff aktiv', color: '#e07a22' }
-				: { label: 'Leerlauf / Standard', color: '#090d16' };
+				: { label: 'Leerlauf / Standard', color: IDLE_COLOR };
 		}
 
 		const str = String(rawVal ?? 'Leerlauf / Standard').trim();
 		const lower = str.toLowerCase();
 		if (lower === '' || lower.includes('leerlauf') || lower.includes('standard') || lower === 'aus') {
-			return { label: str || 'Leerlauf / Standard', color: '#090d16' };
+			return { label: str || 'Leerlauf / Standard', color: IDLE_COLOR };
 		}
 		if (
 			lower.includes('takt') ||
@@ -1288,7 +1292,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		row2.className = 'tt-row';
 		const k2 = document.createElement('span');
 		k2.className = 'tt-key';
-		k2.textContent = 'Duration';
+		k2.textContent = 'Dauer';
 		const v2 = document.createElement('span');
 		v2.className = 'tt-val';
 		v2.textContent = this._fmtDuration(seg.end - seg.start);
