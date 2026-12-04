@@ -113,8 +113,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Updated `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`) to use a transparent card background matching the other `@iobroker/web-components` widgets, and added startup log output for `operation_mode: 'simulation'` in `src/main.ts`
 - Fixed repository checker findings (`[E1144]`, `[W0063]`, `[W2004]`, `[W5507]`, `[W5611]`) across `io-package.json`, `package.json`, and `src/scripts/generateConfig.ts`
 
-### **WORK IN PROGRESS**
-
 ### 2.1.2 (2026-12-04)
 
 - Fix Checkbox, include_zwe_in_heating_energy
