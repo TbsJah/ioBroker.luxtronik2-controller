@@ -104,6 +104,8 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 ## Changelog
 
+### **WORK IN PROGRESS**
+
 - Moved the Beginner/Expert mode toggle (`expert_mode`, default `false`) and `Validate configuration & sensors` button into a top toolbar at the top of the _Connection_ tab, and added a dedicated validation button inside the PV panel
 - Improved PV surplus configuration and widget options: fixed labels for separate grid import (`pv_grid_import_dp`) and battery discharge (`pv_battery_discharge_dp`), added visibility toggles (`pv_grid_separate_import`, `pv_battery_separate_discharge`), added an optional display-only current PV generation datapoint (`pv_production_dp`, `pv_production_unit`), and made `<luxtronik-pv-cockpit>` tiles optional while auto-hiding unconfigured sensors
 - Fixed configuration validator checks (`src/configValidator.ts`): checked `Holding 5` (`sync_modbus_holding_5`) instead of non-existent `Holding 10` for hot water / cycle optimization EEPROM warnings, and added a wattage threshold (`ignoreStaleBelowWatts`) so constant low standby power values (e.g. `0.02 kW` when compressor is idle) do not trigger false stale warnings
