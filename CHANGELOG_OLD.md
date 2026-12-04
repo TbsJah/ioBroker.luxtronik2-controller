@@ -23,6 +23,16 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 1.6.0 (2026-12-02)
+
+- Added missing cooling configuration parameters (`cooling_release_temperature` `P0110`, `cooling_start_after_hours` `P0850`, `cooling_stop_after_hours` `P0851`) under `Settings.12_Cooling`
+- Improved cooling visibility detection (`visiIndex: 5`): automatically keeps cooling datapoints visible even when the controller reports `RAW 3005 [5] = 0` (e.g. while `cooling_operation_mode = 0`) if cooling operating hours (`C0066`), active cooling status, cooling mode, or cooling energy counters are present, and added a clarifying help hint to `filter_visibility`
+- Fixed `opStateCoolingString` status calculation in `virtualStates.ts` to read the correct mapping keys (`cooling_release_temperature` `P0110` and `ID_WEB_FreigabKuehl` `C0146`)
+- Improved Custom Datapoints (`Custom.*`): switched the `factor` column in Admin UI (`admin/jsonConfig.json`) to a flexible text input supporting decimal factors (`0.1`, `0,1`) and fractions (`1/3600`), added unified `parseCustomFactor()` handling for both reading and writing, and guarded against empty or invalid `luxId` entries
+- Added Cooling efficiency tracking (**EER / SEER**) under `Information.16_Efficiency.Cooling.*` (_Today_, _Last 7 Days_, _Current Month_, _Current Year_) in `copManager.ts` and `<luxtronik-cop-cockpit>`, cleanly separating cooling cycles (`WP_BZ_akt = 7`) from the heating/DHW `Total` COP/JAZ bucket so summer cooling power does not skew annual heating efficiency
+- Fixed PV sunset cutoff (`src/pvManager.ts`) across midnight by calculating both local sunrise and sunset (blocking new PV boost starts from `sunset - buffer` through `sunrise` instead of unlocking at `00:00`) and added an astronomical night fail-safe to automatically deactivate lingering boosts after sunset
+- Added optional separate datapoints for grid import (`pv_grid_import_dp`) and battery discharge (`pv_battery_discharge_dp`) in the PV surplus configuration so unidirectional export/charge meters can be balanced accurately alongside heat pump power compensation, plus detailed `(Grid / Bat / WP)` surplus breakdown logging
+
 ## 1.5.1 (2026-12-01)
 
 - Fixed false short-circuit warnings in `HeatingCircuitManager` during heat pump idle/standstill by gating hydraulic evaluations behind a valid snapshot or active stable heating cycle (added `waiting_cycle` status) and requiring a positive return temperature deviation above average instead of triggering on low spread alone
