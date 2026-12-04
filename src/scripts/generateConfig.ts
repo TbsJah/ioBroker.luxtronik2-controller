@@ -52,14 +52,27 @@ function markExpertOnly(item: Record<string, any> | undefined): void {
 
 function ensureSimulationOption(connectionItems: Record<string, any> | undefined): void {
 	const opModeOptions = connectionItems?.operation_mode?.options;
-	if (Array.isArray(opModeOptions) && !opModeOptions.some((o: any) => o?.value === 'simulation')) {
-		opModeOptions.push({
-			value: 'simulation',
-			label: {
-				en: 'Simulation / Dry-Run (calculate rules, block all hardware writes)',
-				de: 'Simulation / Dry-Run (Regeln berechnen, alle Hardware-Befehle blockieren)',
-			},
-		});
+	if (!Array.isArray(opModeOptions)) {
+		return;
+	}
+	const simLabel = {
+		en: 'Simulation / Dry-Run (calculate rules, block all hardware writes)',
+		de: 'Simulation / Dry-Run (Regeln berechnen, alle Hardware-Befehle blockieren)',
+		ru: 'Симуляция / Пробный запуск (расчёт правил, блокировка всех записей в оборудование)',
+		pt: 'Simulação / Dry-Run (calcular regras, bloquear todas as gravações de hardware)',
+		nl: 'Simulatie / Dry-Run (regels berekenen, alle hardware-schrijfbewerkingen blokkeren)',
+		fr: 'Simulation / Dry-Run (calculer les règles, bloquer toutes les écritures matérielles)',
+		it: 'Simulazione / Dry-Run (calcola regole, blocca tutte le scritture hardware)',
+		es: 'Simulación / Dry-Run (calcular reglas, bloquear todas las escrituras de hardware)',
+		pl: 'Symulacja / Dry-Run (obliczaj reguły, blokuj wszystkie zapisy sprzętowe)',
+		uk: 'Симуляція / Пробний запуск (розрахунок правил, блокування всіх записів в обладнання)',
+		'zh-cn': '模拟 / 试运行（计算规则，阻止所有硬件写入）',
+	};
+	const existing = opModeOptions.find((o: any) => o?.value === 'simulation');
+	if (existing) {
+		existing.label = simLabel;
+	} else {
+		opModeOptions.push({ value: 'simulation', label: simLabel });
 	}
 }
 
@@ -568,11 +581,35 @@ const copPanel = makeCollapsablePanel(
 			hidden: '!data.cop_cost_active',
 			disabled: '!data.cop_calculation_active',
 			options: [
-				{ label: { en: 'Fixed tariff (€/kWh)', de: 'Fester Arbeitspreis (€/kWh)' }, value: 'fixed' },
+				{
+					label: {
+						en: 'Fixed tariff (€/kWh)',
+						de: 'Fester Arbeitspreis (€/kWh)',
+						ru: 'Фиксированный тариф (€/кВт·ч)',
+						pt: 'Tarifa fixa (€/kWh)',
+						nl: 'Vast tarief (€/kWh)',
+						fr: 'Tarif fixe (€/kWh)',
+						it: 'Tariffa fissa (€/kWh)',
+						es: 'Tarifa fija (€/kWh)',
+						pl: 'Stała taryfa (€/kWh)',
+						uk: 'Фіксований тариф (€/кВт·год)',
+						'zh-cn': '固定电价 (€/kWh)',
+					},
+					value: 'fixed',
+				},
 				{
 					label: {
 						en: 'Dynamic tariff datapoint (e.g. Tibber / aWATTar)',
 						de: 'Dynamischer Strompreis-Datenpunkt (z. B. Tibber / aWATTar)',
+						ru: 'Динамический тариф (точка данных, напр. Tibber / aWATTar)',
+						pt: 'Ponto de dados de tarifa dinâmica (ex.: Tibber / aWATTar)',
+						nl: 'Dynamisch tarief-datapunt (bijv. Tibber / aWATTar)',
+						fr: 'Point de données de tarif dynamique (ex. Tibber / aWATTar)',
+						it: 'Datapoint tariffa dinamica (es. Tibber / aWATTar)',
+						es: 'Punto de datos de tarifa dinámica (p. ej. Tibber / aWATTar)',
+						pl: 'Punkt danych taryfy dynamicznej (np. Tibber / aWATTar)',
+						uk: 'Динамічний тариф (точка даних, напр. Tibber / aWATTar)',
+						'zh-cn': '动态电价数据点（例如 Tibber / aWATTar）',
 					},
 					value: 'external',
 				},
@@ -960,6 +997,11 @@ function applyPvPanelEnhancements(pvItems: Record<string, any> | undefined): Rec
 				de: 'Nur nötig, wenn der obere Netz-Datenpunkt bei Bezug auf 0 bleibt. Bleibt das Feld leer, wird nur der obere Datenpunkt ausgewertet.',
 			};
 			item.hidden = '!data.pv_active || (!data.pv_grid_separate_import && !data.pv_grid_import_dp)';
+			item.xs = 12;
+			item.sm = 12;
+			item.md = 6;
+			item.lg = 6;
+			item.xl = 6;
 			rebuilt[key] = item;
 			continue;
 		}
@@ -985,6 +1027,11 @@ function applyPvPanelEnhancements(pvItems: Record<string, any> | undefined): Rec
 			};
 			item.hidden =
 				'!data.pv_active || !data.pv_battery_active || (!data.pv_battery_separate_discharge && !data.pv_battery_discharge_dp)';
+			item.xs = 12;
+			item.sm = 12;
+			item.md = 6;
+			item.lg = 6;
+			item.xl = 6;
 			rebuilt[key] = item;
 			continue;
 		}

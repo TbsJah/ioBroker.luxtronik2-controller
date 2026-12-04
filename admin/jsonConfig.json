@@ -159,7 +159,16 @@
 							"value": "simulation",
 							"label": {
 								"en": "Simulation / Dry-Run (calculate rules, block all hardware writes)",
-								"de": "Simulation / Dry-Run (Regeln berechnen, alle Hardware-Befehle blockieren)"
+								"de": "Simulation / Dry-Run (Regeln berechnen, alle Hardware-Befehle blockieren)",
+								"ru": "Симуляция / Пробный запуск (расчёт правил, блокировка всех записей в оборудование)",
+								"pt": "Simulação / Dry-Run (calcular regras, bloquear todas as gravações de hardware)",
+								"nl": "Simulatie / Dry-Run (regels berekenen, alle hardware-schrijfbewerkingen blokkeren)",
+								"fr": "Simulation / Dry-Run (calculer les règles, bloquer toutes les écritures matérielles)",
+								"it": "Simulazione / Dry-Run (calcola regole, blocca tutte le scritture hardware)",
+								"es": "Simulación / Dry-Run (calcular reglas, bloquear todas las escrituras de hardware)",
+								"pl": "Symulacja / Dry-Run (obliczaj reguły, blokuj wszystkie zapisy sprzętowe)",
+								"uk": "Симуляція / Пробний запуск (розрахунок правил, блокування всіх записів в обладнання)",
+								"zh-cn": "模拟 / 试运行（计算规则，阻止所有硬件写入）"
 							}
 						}
 					],
@@ -1562,7 +1571,9 @@
 							"xs": 12,
 							"sm": 12,
 							"md": 6,
-							"hidden": "!data.pv_active || (!data.pv_grid_separate_import && !data.pv_grid_import_dp)"
+							"hidden": "!data.pv_active || (!data.pv_grid_separate_import && !data.pv_grid_import_dp)",
+							"lg": 6,
+							"xl": 6
 						},
 						"pv_battery_active": {
 							"type": "checkbox",
@@ -1663,7 +1674,9 @@
 							"xs": 12,
 							"sm": 12,
 							"md": 6,
-							"hidden": "!data.pv_active || !data.pv_battery_active || (!data.pv_battery_separate_discharge && !data.pv_battery_discharge_dp)"
+							"hidden": "!data.pv_active || !data.pv_battery_active || (!data.pv_battery_separate_discharge && !data.pv_battery_discharge_dp)",
+							"lg": 6,
+							"xl": 6
 						},
 						"pv_wp_power_active": {
 							"type": "checkbox",
@@ -2278,14 +2291,32 @@
 								{
 									"label": {
 										"en": "Fixed tariff (€/kWh)",
-										"de": "Fester Arbeitspreis (€/kWh)"
+										"de": "Fester Arbeitspreis (€/kWh)",
+										"ru": "Фиксированный тариф (€/кВт·ч)",
+										"pt": "Tarifa fixa (€/kWh)",
+										"nl": "Vast tarief (€/kWh)",
+										"fr": "Tarif fixe (€/kWh)",
+										"it": "Tariffa fissa (€/kWh)",
+										"es": "Tarifa fija (€/kWh)",
+										"pl": "Stała taryfa (€/kWh)",
+										"uk": "Фіксований тариф (€/кВт·год)",
+										"zh-cn": "固定电价 (€/kWh)"
 									},
 									"value": "fixed"
 								},
 								{
 									"label": {
 										"en": "Dynamic tariff datapoint (e.g. Tibber / aWATTar)",
-										"de": "Dynamischer Strompreis-Datenpunkt (z. B. Tibber / aWATTar)"
+										"de": "Dynamischer Strompreis-Datenpunkt (z. B. Tibber / aWATTar)",
+										"ru": "Динамический тариф (точка данных, напр. Tibber / aWATTar)",
+										"pt": "Ponto de dados de tarifa dinâmica (ex.: Tibber / aWATTar)",
+										"nl": "Dynamisch tarief-datapunt (bijv. Tibber / aWATTar)",
+										"fr": "Point de données de tarif dynamique (ex. Tibber / aWATTar)",
+										"it": "Datapoint tariffa dinamica (es. Tibber / aWATTar)",
+										"es": "Punto de datos de tarifa dinámica (p. ej. Tibber / aWATTar)",
+										"pl": "Punkt danych taryfy dynamicznej (np. Tibber / aWATTar)",
+										"uk": "Динамічний тариф (точка даних, напр. Tibber / aWATTar)",
+										"zh-cn": "动态电价数据点（例如 Tibber / aWATTar）"
 									},
 									"value": "external"
 								}

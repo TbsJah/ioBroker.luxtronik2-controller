@@ -64,14 +64,27 @@ function markExpertOnly(item) {
 function ensureSimulationOption(connectionItems) {
   var _a2;
   const opModeOptions = (_a2 = connectionItems == null ? void 0 : connectionItems.operation_mode) == null ? void 0 : _a2.options;
-  if (Array.isArray(opModeOptions) && !opModeOptions.some((o) => (o == null ? void 0 : o.value) === "simulation")) {
-    opModeOptions.push({
-      value: "simulation",
-      label: {
-        en: "Simulation / Dry-Run (calculate rules, block all hardware writes)",
-        de: "Simulation / Dry-Run (Regeln berechnen, alle Hardware-Befehle blockieren)"
-      }
-    });
+  if (!Array.isArray(opModeOptions)) {
+    return;
+  }
+  const simLabel = {
+    en: "Simulation / Dry-Run (calculate rules, block all hardware writes)",
+    de: "Simulation / Dry-Run (Regeln berechnen, alle Hardware-Befehle blockieren)",
+    ru: "\u0421\u0438\u043C\u0443\u043B\u044F\u0446\u0438\u044F / \u041F\u0440\u043E\u0431\u043D\u044B\u0439 \u0437\u0430\u043F\u0443\u0441\u043A (\u0440\u0430\u0441\u0447\u0451\u0442 \u043F\u0440\u0430\u0432\u0438\u043B, \u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u043A\u0430 \u0432\u0441\u0435\u0445 \u0437\u0430\u043F\u0438\u0441\u0435\u0439 \u0432 \u043E\u0431\u043E\u0440\u0443\u0434\u043E\u0432\u0430\u043D\u0438\u0435)",
+    pt: "Simula\xE7\xE3o / Dry-Run (calcular regras, bloquear todas as grava\xE7\xF5es de hardware)",
+    nl: "Simulatie / Dry-Run (regels berekenen, alle hardware-schrijfbewerkingen blokkeren)",
+    fr: "Simulation / Dry-Run (calculer les r\xE8gles, bloquer toutes les \xE9critures mat\xE9rielles)",
+    it: "Simulazione / Dry-Run (calcola regole, blocca tutte le scritture hardware)",
+    es: "Simulaci\xF3n / Dry-Run (calcular reglas, bloquear todas las escrituras de hardware)",
+    pl: "Symulacja / Dry-Run (obliczaj regu\u0142y, blokuj wszystkie zapisy sprz\u0119towe)",
+    uk: "\u0421\u0438\u043C\u0443\u043B\u044F\u0446\u0456\u044F / \u041F\u0440\u043E\u0431\u043D\u0438\u0439 \u0437\u0430\u043F\u0443\u0441\u043A (\u0440\u043E\u0437\u0440\u0430\u0445\u0443\u043D\u043E\u043A \u043F\u0440\u0430\u0432\u0438\u043B, \u0431\u043B\u043E\u043A\u0443\u0432\u0430\u043D\u043D\u044F \u0432\u0441\u0456\u0445 \u0437\u0430\u043F\u0438\u0441\u0456\u0432 \u0432 \u043E\u0431\u043B\u0430\u0434\u043D\u0430\u043D\u043D\u044F)",
+    "zh-cn": "\u6A21\u62DF / \u8BD5\u8FD0\u884C\uFF08\u8BA1\u7B97\u89C4\u5219\uFF0C\u963B\u6B62\u6240\u6709\u786C\u4EF6\u5199\u5165\uFF09"
+  };
+  const existing = opModeOptions.find((o) => (o == null ? void 0 : o.value) === "simulation");
+  if (existing) {
+    existing.label = simLabel;
+  } else {
+    opModeOptions.push({ value: "simulation", label: simLabel });
   }
 }
 const expertModeCheckbox = {
@@ -543,11 +556,35 @@ const copPanel = makeCollapsablePanel(
       hidden: "!data.cop_cost_active",
       disabled: "!data.cop_calculation_active",
       options: [
-        { label: { en: "Fixed tariff (\u20AC/kWh)", de: "Fester Arbeitspreis (\u20AC/kWh)" }, value: "fixed" },
+        {
+          label: {
+            en: "Fixed tariff (\u20AC/kWh)",
+            de: "Fester Arbeitspreis (\u20AC/kWh)",
+            ru: "\u0424\u0438\u043A\u0441\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0439 \u0442\u0430\u0440\u0438\u0444 (\u20AC/\u043A\u0412\u0442\xB7\u0447)",
+            pt: "Tarifa fixa (\u20AC/kWh)",
+            nl: "Vast tarief (\u20AC/kWh)",
+            fr: "Tarif fixe (\u20AC/kWh)",
+            it: "Tariffa fissa (\u20AC/kWh)",
+            es: "Tarifa fija (\u20AC/kWh)",
+            pl: "Sta\u0142a taryfa (\u20AC/kWh)",
+            uk: "\u0424\u0456\u043A\u0441\u043E\u0432\u0430\u043D\u0438\u0439 \u0442\u0430\u0440\u0438\u0444 (\u20AC/\u043A\u0412\u0442\xB7\u0433\u043E\u0434)",
+            "zh-cn": "\u56FA\u5B9A\u7535\u4EF7 (\u20AC/kWh)"
+          },
+          value: "fixed"
+        },
         {
           label: {
             en: "Dynamic tariff datapoint (e.g. Tibber / aWATTar)",
-            de: "Dynamischer Strompreis-Datenpunkt (z. B. Tibber / aWATTar)"
+            de: "Dynamischer Strompreis-Datenpunkt (z. B. Tibber / aWATTar)",
+            ru: "\u0414\u0438\u043D\u0430\u043C\u0438\u0447\u0435\u0441\u043A\u0438\u0439 \u0442\u0430\u0440\u0438\u0444 (\u0442\u043E\u0447\u043A\u0430 \u0434\u0430\u043D\u043D\u044B\u0445, \u043D\u0430\u043F\u0440. Tibber / aWATTar)",
+            pt: "Ponto de dados de tarifa din\xE2mica (ex.: Tibber / aWATTar)",
+            nl: "Dynamisch tarief-datapunt (bijv. Tibber / aWATTar)",
+            fr: "Point de donn\xE9es de tarif dynamique (ex. Tibber / aWATTar)",
+            it: "Datapoint tariffa dinamica (es. Tibber / aWATTar)",
+            es: "Punto de datos de tarifa din\xE1mica (p. ej. Tibber / aWATTar)",
+            pl: "Punkt danych taryfy dynamicznej (np. Tibber / aWATTar)",
+            uk: "\u0414\u0438\u043D\u0430\u043C\u0456\u0447\u043D\u0438\u0439 \u0442\u0430\u0440\u0438\u0444 (\u0442\u043E\u0447\u043A\u0430 \u0434\u0430\u043D\u0438\u0445, \u043D\u0430\u043F\u0440. Tibber / aWATTar)",
+            "zh-cn": "\u52A8\u6001\u7535\u4EF7\u6570\u636E\u70B9\uFF08\u4F8B\u5982 Tibber / aWATTar\uFF09"
           },
           value: "external"
         }
@@ -925,6 +962,11 @@ function applyPvPanelEnhancements(pvItems) {
         de: "Nur n\xF6tig, wenn der obere Netz-Datenpunkt bei Bezug auf 0 bleibt. Bleibt das Feld leer, wird nur der obere Datenpunkt ausgewertet."
       };
       item.hidden = "!data.pv_active || (!data.pv_grid_separate_import && !data.pv_grid_import_dp)";
+      item.xs = 12;
+      item.sm = 12;
+      item.md = 6;
+      item.lg = 6;
+      item.xl = 6;
       rebuilt[key] = item;
       continue;
     }
@@ -947,6 +989,11 @@ function applyPvPanelEnhancements(pvItems) {
         de: "Nur n\xF6tig, wenn der obere Batterie-Datenpunkt beim Entladen auf 0 bleibt. Bleibt das Feld leer, wird nur der obere Datenpunkt ausgewertet."
       };
       item.hidden = "!data.pv_active || !data.pv_battery_active || (!data.pv_battery_separate_discharge && !data.pv_battery_discharge_dp)";
+      item.xs = 12;
+      item.sm = 12;
+      item.md = 6;
+      item.lg = 6;
+      item.xl = 6;
       rebuilt[key] = item;
       continue;
     }
