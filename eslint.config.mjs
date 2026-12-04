@@ -5,20 +5,19 @@ import config from '@iobroker/eslint-config';
 export default [
 	...config,
 	{
-		// specify files to exclude from linting here
 		ignores: [
 			'.dev-server/',
+			'.iobroker/**',
 			'.vscode/',
 			'*.test.js',
 			'test/**/*.js',
 			'*.config.mjs',
 			'build',
 			'dist',
+			'admin/build',
 			'admin/words.js',
 			'admin/admin.d.ts',
-			'admin/blockly.js',
 			'**/adapter-config.d.ts',
-			'widgets/**/*.js',
 		],
 	},
 	{

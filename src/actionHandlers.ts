@@ -1,3 +1,4 @@
+import { isSimulationMode, recordDecision } from './decisionLogger';
 import { writeLog } from './logger';
 import { isPvBoostActive } from './pvManager';
 import { getDpPath } from './stateMapping';
@@ -48,6 +49,14 @@ export async function handleZwangswarmwasser(adapter: LuxtronikAdapter, id: stri
 
 		const wwIst = readFiniteNumber(wwIstState);
 		if (wwIst === null || wwIst < CONSTANTS.MIN_PLAUSIBLE_WW_TEMP || wwIst > CONSTANTS.MAX_PLAUSIBLE_WW_TEMP) {
+			await recordDecision(adapter, {
+				rule: 'Action',
+				outcome: 'blocked',
+				channel: 'none',
+				target: 'temperature_hot_water_target',
+				summary: 'Zwangswarmwasser abgebrochen: Warmwasser-Istwert fehlt oder ist unplausibel.',
+				reason: `wwIst=${String(wwIstState?.val)}`,
+			});
 			writeLog(
 				`Forced hot water: Aborted - Actual hot water temperature is missing or implausible (${String(wwIstState?.val)}).`,
 				'warn',
@@ -67,7 +76,18 @@ export async function handleZwangswarmwasser(adapter: LuxtronikAdapter, id: stri
 			adapter.config.idle_defaults_aktiv === true || isPvBoostActive(adapter) ? fallbackWw : wwSoll;
 
 		await adapter.syncConfigValue('temperature_hot_water_target', forceSoll);
-
+		await recordDecision(adapter, {
+			rule: 'Action',
+			outcome: isSimulationMode(adapter) ? 'simulated' : 'applied',
+			channel: isSimulationMode(adapter) ? 'simulation' : 'tcp',
+			target: 'temperature_hot_water_target',
+			requestedValue: forceSoll,
+			confirmedValue: isSimulationMode(adapter) ? null : forceSoll,
+			summary: isSimulationMode(adapter)
+				? `Würde Zwangswarmwasser auslösen: Sollwert auf ${forceSoll} °C.`
+				: `Zwangswarmwasser ausgelöst: Sollwert temporär auf ${forceSoll} °C gesetzt.`,
+			metrics: { wwIst, wwHyst },
+		});
 		if (adapter.forcedWwOriginalTarget === null || adapter.forcedWwOriginalTarget === undefined) {
 			adapter.forcedWwOriginalTarget = nextOriginalTarget;
 		}

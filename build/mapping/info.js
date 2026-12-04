@@ -982,6 +982,15 @@ const INFO_MAPPING = {
     dataSource: "raw_value",
     required: true
   },
+  decision_log_json: {
+    folder: "Information.08_OperatingState",
+    name: { en: "Decision & simulation log JSON", de: "Entscheidungs- & Simulationsprotokoll JSON" },
+    role: "json",
+    type: "string",
+    write: false,
+    isVirtual: true,
+    def: "[]"
+  },
   cycle_optimization_active: {
     folder: "Information.08_OperatingState",
     name: { en: "Cycle optimization active", de: "Takt-Kopplung aktiv" },
@@ -1790,6 +1799,65 @@ const INFO_MAPPING = {
     isVirtual: true,
     visiIndex: 5
   },
+  cost_total_today: {
+    folder: "Information.16_Efficiency.Costs",
+    name: { en: "Electricity costs today", de: "Stromkosten heute" },
+    role: "value",
+    type: "number",
+    unit: "\u20AC",
+    write: false,
+    isVirtual: true,
+    def: 0
+  },
+  cost_total_month: {
+    folder: "Information.16_Efficiency.Costs",
+    name: { en: "Electricity costs this month", de: "Stromkosten diesen Monat" },
+    role: "value",
+    type: "number",
+    unit: "\u20AC",
+    write: false,
+    isVirtual: true,
+    def: 0
+  },
+  cost_total_year: {
+    folder: "Information.16_Efficiency.Costs",
+    name: { en: "Electricity costs this year", de: "Stromkosten dieses Jahr" },
+    role: "value",
+    type: "number",
+    unit: "\u20AC",
+    write: false,
+    isVirtual: true,
+    def: 0
+  },
+  heat_cost_per_kwh_today: {
+    folder: "Information.16_Efficiency.Costs",
+    name: { en: "Heat cost per kWh today", de: "W\xE4rmekosten je kWh heute" },
+    role: "value",
+    type: "number",
+    unit: "ct/kWh",
+    write: false,
+    isVirtual: true,
+    def: 0
+  },
+  heat_cost_per_kwh_month: {
+    folder: "Information.16_Efficiency.Costs",
+    name: { en: "Heat cost per kWh this month", de: "W\xE4rmekosten je kWh Monat" },
+    role: "value",
+    type: "number",
+    unit: "ct/kWh",
+    write: false,
+    isVirtual: true,
+    def: 0
+  },
+  cost_summary_json: {
+    folder: "Information.16_Efficiency.Costs",
+    name: { en: "Energy & heat cost summary JSON", de: "Strom- & W\xE4rmekosten \xDCbersicht JSON" },
+    role: "json",
+    type: "string",
+    write: false,
+    isVirtual: true,
+    def: "{}"
+  },
   // PV
   pv_boost_active: {
     name: {
@@ -1826,6 +1894,15 @@ const INFO_MAPPING = {
     isVirtual: true,
     def: "",
     write: false
+  },
+  pv_status_json: {
+    folder: "Information.17_PV_Surplus",
+    name: { en: "PV cockpit status JSON", de: "PV-Cockpit Status JSON" },
+    role: "json",
+    type: "string",
+    write: false,
+    isVirtual: true,
+    def: "{}"
   }
 };
 // Annotate the CommonJS export names for ESM import in node:

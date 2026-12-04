@@ -1,15 +1,24 @@
 /**
  * <luxtronik-diagnostics-feed>
- * Event-Timeline für Fehlerspeicher, Abschaltungen und Firmware-Update-Benachrichtigungen
- * für `@iobroker/web-components`.
+ * Event-Timeline für Fehlerspeicher, Abschaltungen, Regel-/Simulationsentscheidungen
+ * und Firmware-Update-Benachrichtigungen für `@iobroker/web-components`.
  */
 import { LuxtronikBaseCard } from './luxtronik-base.js';
+
+const DECISION_OUTCOME_META = {
+	applied: { label: 'Angewendet', cls: 'type-applied' },
+	simulated: { label: 'Simulation', cls: 'type-simulated' },
+	blocked: { label: 'Verhindert', cls: 'type-outage' },
+	skipped: { label: 'Übersprungen', cls: 'type-outage' },
+	error: { label: 'Fehler', cls: 'type-error' },
+};
 
 class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 	static get stateMap() {
 		return {
 			errors: 'Information.06_ErrorLog.Fehlerspeicher',
 			outages: 'Information.07_Outages.Abschaltungen',
+			decisions: 'Information.08_OperatingState.decision_log_json',
 			hpType: 'Information.12_SystemInfo.heatpump_type',
 			firmware: 'Information.12_SystemInfo.firmware',
 			fwAvailable: 'Information.12_SystemInfo.firmware_available',
@@ -112,6 +121,18 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 			.filter(Boolean);
 	}
 
+	_parseDecisions(raw) {
+		if (!raw || typeof raw !== 'string' || !raw.trim()) {
+			return [];
+		}
+		try {
+			const parsed = JSON.parse(raw);
+			return Array.isArray(parsed) ? parsed.filter(item => item && typeof item === 'object' && item.summary) : [];
+		} catch {
+			return [];
+		}
+	}
+
 	_renderBase() {
 		const tpl = document.createElement('template');
 		tpl.innerHTML = `
@@ -123,6 +144,7 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 					--lux-warn: #f59e0b;
 					--lux-bad: #ef4444;
 					--lux-info: #3b82f6;
+					--lux-sim: #a855f7;
 					display: block;
 					width: 100%;
 					height: 100%;
@@ -207,11 +229,12 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 					color: inherit;
 					border: 1px solid var(--lux-border);
 					border-radius: 8px;
-					padding: 5px 8px;
-					font-size: 0.76rem;
+					padding: 5px 6px;
+					font-size: 0.74rem;
 					font-weight: 600;
 					cursor: pointer;
 					opacity: 0.75;
+					white-space: nowrap;
 				}
 
 				.tab.active {
@@ -242,6 +265,8 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 
 				.item.type-error { border-left-color: var(--lux-bad); }
 				.item.type-outage { border-left-color: var(--lux-warn); }
+				.item.type-applied { border-left-color: var(--lux-ok); }
+				.item.type-simulated { border-left-color: var(--lux-sim); }
 
 				.item-top {
 					display: flex;
@@ -263,6 +288,12 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 				.item-text {
 					font-size: 0.8rem;
 					font-weight: 500;
+				}
+
+				.item-meta {
+					font-size: 0.7rem;
+					opacity: 0.72;
+					font-variant-numeric: tabular-nums;
 				}
 
 				.empty {
@@ -312,6 +343,7 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 				<div class="tabs">
 					<button class="tab active" type="button" data-ref="tabErrors">Fehlerspeicher (0)</button>
 					<button class="tab" type="button" data-ref="tabOutages">Abschaltungen (0)</button>
+					<button class="tab" type="button" data-ref="tabDecisions">Entscheidungen (0)</button>
 				</div>
 
 				<div class="feed" data-ref="feed"></div>
@@ -339,6 +371,12 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 			this._activeTab = 'outages';
 			this._updateView();
 		});
+		if (r.tabDecisions) {
+			r.tabDecisions.addEventListener('click', () => {
+				this._activeTab = 'decisions';
+				this._updateView();
+			});
+		}
 	}
 
 	_updateView() {
@@ -351,6 +389,12 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 		const online = this._toBool(v.connected);
 		const errorList = this._parseList(v.errors);
 		const outageList = this._parseList(v.outages);
+		const showDecisions = this._settings?.showDecisions !== false;
+		const decisionList = showDecisions ? this._parseDecisions(v.decisions) : [];
+
+		if (!showDecisions && this._activeTab === 'decisions') {
+			this._activeTab = 'errors';
+		}
 
 		r.title.textContent = this._settings?.title || 'Diagnose & Meldungen';
 		r.connDot.classList.toggle('online', online);
@@ -372,8 +416,12 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 		// Tabs aktualisieren
 		r.tabErrors.textContent = `Fehlerspeicher (${errorList.length})`;
 		r.tabOutages.textContent = `Abschaltungen (${outageList.length})`;
+		r.tabDecisions.textContent = `Entscheidungen (${decisionList.length})`;
+		r.tabDecisions.classList.toggle('hidden', !showDecisions);
+
 		r.tabErrors.classList.toggle('active', this._activeTab === 'errors');
 		r.tabOutages.classList.toggle('active', this._activeTab === 'outages');
+		r.tabDecisions.classList.toggle('active', this._activeTab === 'decisions');
 
 		// Feed-Einträge sicher über DOM-Nodes aufbauen
 		const feed = r.feed;
@@ -381,41 +429,102 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 			feed.removeChild(feed.firstChild);
 		}
 
-		const activeList = this._activeTab === 'errors' ? errorList : outageList;
-		const itemCls = this._activeTab === 'errors' ? 'type-error' : 'type-outage';
+		if (this._activeTab === 'decisions') {
+			if (decisionList.length === 0) {
+				const empty = document.createElement('div');
+				empty.className = 'empty';
+				empty.textContent = 'Noch keine Regel- oder Simulationsentscheidungen vorhanden';
+				feed.appendChild(empty);
+			} else {
+				for (const item of decisionList) {
+					const meta = DECISION_OUTCOME_META[item.outcome] || {
+						label: String(item.outcome || 'Info'),
+						cls: 'type-outage',
+					};
 
-		if (activeList.length === 0) {
-			const empty = document.createElement('div');
-			empty.className = 'empty';
-			empty.textContent =
-				this._activeTab === 'errors' ? 'Keine Fehler im Speicher' : 'Keine Abschaltungen gespeichert';
-			feed.appendChild(empty);
-		} else {
-			for (const entry of activeList) {
-				const row = document.createElement('div');
-				row.className = `item ${itemCls}`;
+					const row = document.createElement('div');
+					row.className = `item ${meta.cls}`;
 
-				const top = document.createElement('div');
-				top.className = 'item-top';
+					const top = document.createElement('div');
+					top.className = 'item-top';
 
-				const timeEl = document.createElement('span');
-				timeEl.textContent = entry.time || '–';
-				top.appendChild(timeEl);
+					const timeEl = document.createElement('span');
+					timeEl.textContent = item.ts ? new Date(item.ts).toLocaleString('de-DE') : '–';
+					top.appendChild(timeEl);
 
-				if (entry.code) {
-					const codeEl = document.createElement('span');
-					codeEl.className = 'item-code';
-					codeEl.textContent = `#${entry.code}`;
-					top.appendChild(codeEl);
+					const badgeEl = document.createElement('span');
+					badgeEl.className = 'item-code';
+					badgeEl.textContent = `${item.rule || 'System'} · ${meta.label}`;
+					top.appendChild(badgeEl);
+
+					const textEl = document.createElement('div');
+					textEl.className = 'item-text';
+					textEl.textContent = item.summary;
+
+					row.appendChild(top);
+					row.appendChild(textEl);
+
+					const metaParts = [];
+					if (item.target) {
+						let targetTxt = String(item.target);
+						if (item.requestedValue !== undefined && item.requestedValue !== null) {
+							targetTxt += `: ${String(item.requestedValue)}`;
+							if (item.confirmedValue !== undefined && item.confirmedValue !== null) {
+								targetTxt += ` (bestätigt: ${String(item.confirmedValue)})`;
+							}
+						}
+						metaParts.push(targetTxt);
+					}
+					if (item.reason) {
+						metaParts.push(`Grund: ${String(item.reason)}`);
+					}
+					if (metaParts.length > 0) {
+						const metaEl = document.createElement('div');
+						metaEl.className = 'item-meta';
+						metaEl.textContent = metaParts.join(' · ');
+						row.appendChild(metaEl);
+					}
+
+					feed.appendChild(row);
 				}
+			}
+		} else {
+			const activeList = this._activeTab === 'errors' ? errorList : outageList;
+			const itemCls = this._activeTab === 'errors' ? 'type-error' : 'type-outage';
 
-				const textEl = document.createElement('div');
-				textEl.className = 'item-text';
-				textEl.textContent = entry.text;
+			if (activeList.length === 0) {
+				const empty = document.createElement('div');
+				empty.className = 'empty';
+				empty.textContent =
+					this._activeTab === 'errors' ? 'Keine Fehler im Speicher' : 'Keine Abschaltungen gespeichert';
+				feed.appendChild(empty);
+			} else {
+				for (const entry of activeList) {
+					const row = document.createElement('div');
+					row.className = `item ${itemCls}`;
 
-				row.appendChild(top);
-				row.appendChild(textEl);
-				feed.appendChild(row);
+					const top = document.createElement('div');
+					top.className = 'item-top';
+
+					const timeEl = document.createElement('span');
+					timeEl.textContent = entry.time || '–';
+					top.appendChild(timeEl);
+
+					if (entry.code) {
+						const codeEl = document.createElement('span');
+						codeEl.className = 'item-code';
+						codeEl.textContent = `#${entry.code}`;
+						top.appendChild(codeEl);
+					}
+
+					const textEl = document.createElement('div');
+					textEl.className = 'item-text';
+					textEl.textContent = entry.text;
+
+					row.appendChild(top);
+					row.appendChild(textEl);
+					feed.appendChild(row);
+				}
 			}
 		}
 

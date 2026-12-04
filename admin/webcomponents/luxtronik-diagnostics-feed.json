@@ -8,7 +8,7 @@
 	},
 	"size": {
 		"width": 460,
-		"height": 310
+		"height": 330
 	},
 	"settings": {
 		"type": "panel",
@@ -35,6 +35,14 @@
 				"label": {
 					"en": "Show Modbus error reset button",
 					"de": "Modbus Fehler-Reset-Button anzeigen"
+				}
+			},
+			"showDecisions": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show decision & simulation log tab",
+					"de": "Tab für Entscheidungs- & Simulationsprotokoll anzeigen"
 				}
 			}
 		}

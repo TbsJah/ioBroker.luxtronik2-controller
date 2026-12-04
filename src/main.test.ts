@@ -2,8 +2,11 @@ import * as assert from 'node:assert/strict';
 import * as net from 'node:net';
 import { handleZwangsheizen, handleZwangswarmwasser } from './actionHandlers';
 import { executeDtaBackup } from './backupManager';
+import { generatePvPreviewSvg, validateAdapterConfig } from './configValidator';
 import { dateStringToUnixSeconds, timeStringToSeconds } from './convert';
 import { processCopData } from './copManager';
+import { processCostData } from './costManager';
+import { clearDecisionLog, getDecisionLog, isSimulationMode, recordDecision } from './decisionLogger';
 import { HeatingCircuitManager } from './heatingCircuitManager';
 import { initLogger, runWithLoggerContext, setCustomDebug, unregisterLogger, writeLog } from './logger';
 import { ModbusManager } from './modbusManager';
@@ -26,7 +29,6 @@ import {
 	resetZipShutdownState,
 	stopZipAndDeaeration,
 } from './zipManager';
-
 interface MockAdapterControls {
 	adapter: LuxtronikAdapter;
 	states: Map<string, ioBroker.State>;
@@ -420,6 +422,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				await forceResetPvBoost(ctx.adapter);
 				resetZipShutdownState(ctx.adapter);
 				unregisterLogger(ctx.adapter);
+				clearDecisionLog(ctx.adapter);
 				ctx.cleanup();
 			}
 		}
@@ -1171,7 +1174,10 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			});
 
 			let callCount = 0;
-			ctx.syncConfigValueHook = async () => {
+			ctx.syncConfigValueHook = async (key: string) => {
+				if (key !== 'temperature_hot_water_target') {
+					return;
+				}
 				callCount++;
 				if (callCount === 1) {
 					await firstWriteGate;
@@ -1333,6 +1339,359 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			} finally {
 				globalThis.fetch = originalFetch;
 			}
+		});
+	});
+	describe('configValidator.ts & pv_status_json — cockpit status, config check & PV live preview', () => {
+		it('publishes structured pv_status_json with clear explanation text', async () => {
+			const ctx = registerMock({
+				language: 'de',
+				pv_active: true,
+				pv_feed_in_dp: 'pv.0.grid',
+				pv_feed_in_unit: 'W',
+				pv_feed_in_sign: 'positive',
+				pv_threshold_start: 2000,
+				pv_threshold_stop: 0,
+				pv_delay_start: 5,
+				pv_delay_stop: 10,
+				pv_boost_ww: 4,
+				sync_warmwater_target_temperature: 50,
+			});
+
+			const now = Date.now();
+			ctx.foreignStates.set('pv.0.grid', { val: 1850, ack: true, ts: now, lc: now, from: 'test' });
+			await initPvManagement(ctx.adapter);
+
+			const rawJson = ctx.states.get(getDpPath('pv_status_json'))?.val;
+			assert.equal(typeof rawJson, 'string');
+			const parsed = JSON.parse(String(rawJson)) as {
+				phase: string;
+				explanation: string;
+				surplus: { totalSurplusW: number };
+			};
+			assert.equal(parsed.phase, 'idle');
+			assert.equal(parsed.surplus.totalSurplusW, 1850);
+			assert.match(parsed.explanation, /1\.850 W/);
+			assert.match(parsed.explanation, /2\.000 W/);
+		});
+
+		it('detects invalid thresholds, inverted HUP voltages, missing sensors, and native EEPROM usage', async () => {
+			const ctx = registerMock({
+				language: 'de',
+				host: '192.168.178.81',
+				operation_mode: 'native',
+				pv_active: true,
+				pv_feed_in_dp: 'missing.0.grid',
+				pv_threshold_start: 500,
+				pv_threshold_stop: 1000,
+				pv_boost_ww: 5,
+				hup_optimierung_aktiv: true,
+				sync_heating_system_circ_pump_voltage_minimal_heating: 8,
+				sync_heating_system_circ_pump_voltage_nominal_heating: 6,
+			});
+
+			const report = await validateAdapterConfig(ctx.adapter);
+			assert.equal(report.ok, false);
+			assert.ok(report.errors >= 3);
+			assert.ok(report.eepromItems.length >= 2);
+			assert.match(report.summaryText, /EEPROM/);
+		});
+
+		it('calculates signed PV balance and renders a valid base64 SVG preview', async () => {
+			const ctx = registerMock({
+				language: 'de',
+				pv_active: true,
+				pv_feed_in_dp: 'meter.0.grid',
+				pv_feed_in_unit: 'kW',
+				pv_feed_in_sign: 'negative',
+				pv_battery_active: true,
+				pv_battery_dp: 'bat.0.power',
+				pv_battery_unit: 'W',
+				pv_battery_sign: 'positive',
+				pv_wp_power_active: true,
+				pv_wp_power_dp: 'wp.0.power',
+				pv_wp_power_unit: 'W',
+				pv_threshold_start: 2000,
+				pv_threshold_stop: 0,
+			});
+
+			const now = Date.now();
+			// -1.5 kW mit Vorzeichen 'negative' => +1500 W Einspeisung; +400 W Batterie laden; +500 W WP => +2400 W gesamt
+			ctx.foreignStates.set('meter.0.grid', { val: -1.5, ack: true, ts: now, lc: now, from: 'test' });
+			ctx.foreignStates.set('bat.0.power', { val: 400, ack: true, ts: now, lc: now, from: 'test' });
+			ctx.foreignStates.set('wp.0.power', { val: 500, ack: true, ts: now, lc: now, from: 'test' });
+
+			const preview = await generatePvPreviewSvg(ctx.adapter);
+			assert.equal(preview.netGridW, 1500);
+			assert.equal(preview.netBatteryW, 400);
+			assert.equal(preview.wpPowerW, 500);
+			assert.equal(preview.totalSurplusW, 2400);
+			assert.ok(preview.base64DataUri.startsWith('data:image/svg+xml;base64,'));
+			assert.match(preview.svg, /\+2400 W/);
+		});
+	});
+	describe('decisionLogger.ts & Simulation Mode — decision log & central hardware write barrier', () => {
+		it('records structured decisions, deduplicates repetitive blocks, and isolates instances', async () => {
+			const ctxA = registerMock({ language: 'de' }, 'luxtronik2-controller.0');
+			const ctxB = registerMock({ language: 'de' }, 'luxtronik2-controller.1');
+
+			await recordDecision(ctxA.adapter, {
+				rule: 'CycleOpt',
+				outcome: 'applied',
+				channel: 'modbus',
+				target: 'heating_temperature',
+				requestedValue: 2.5,
+				confirmedValue: 2.5,
+				summary: 'Heiztakt verlängert: WW-Freigabe in 12 Minuten, Warmwasserbedarf vorhanden.',
+				metrics: { minutesToWw: 12 },
+			});
+			// Identische Blockiermeldung zweimal innerhalb von 60 s -> darf nur einmal gespeichert werden
+			await recordDecision(ctxA.adapter, {
+				rule: 'PV',
+				outcome: 'blocked',
+				channel: 'none',
+				summary: 'PV-Boost verhindert: Nachtsperre aktiv.',
+			});
+			await recordDecision(ctxA.adapter, {
+				rule: 'PV',
+				outcome: 'blocked',
+				channel: 'none',
+				summary: 'PV-Boost verhindert: Nachtsperre aktiv.',
+			});
+
+			const logA = getDecisionLog(ctxA.adapter);
+			const logB = getDecisionLog(ctxB.adapter);
+			assert.equal(logA.length, 2);
+			assert.equal(logB.length, 0);
+
+			const persisted = JSON.parse(String(ctxA.states.get(getDpPath('decision_log_json'))?.val)) as Array<{
+				rule: string;
+				summary: string;
+			}>;
+			assert.equal(persisted.length, 2);
+			assert.equal(persisted[0].rule, 'PV');
+			assert.equal(persisted[1].rule, 'CycleOpt');
+		});
+
+		it('blocks TCP, Modbus, and external relay writes centrally in simulation mode while logging decisions', async () => {
+			const { server, port, receivedWrites } = await startMockLuxtronikTcpServer();
+			try {
+				const ctx = registerMock({
+					language: 'de',
+					host: '127.0.0.1',
+					port,
+					operation_mode: 'simulation',
+					modbus_active: true,
+					zip_control_mode: 'actor',
+					actors: [{ name: 'Bad-Relais', zip_external_relay_id: 'shelly.0.zip_sim' }],
+				});
+
+				assert.equal(isSimulationMode(ctx.adapter), true);
+
+				// 1. TCP-Write (queueWrite & writeRawParameter)
+				await queueWrite(ctx.adapter, 105, 590);
+				await writeRawParameter(ctx.adapter, 105, 590);
+				assert.equal(receivedWrites.length, 0);
+				assert.equal(ctx.adapter.writeCyclesToday, 0);
+
+				// 2. Modbus-Write
+				const modbus = new ModbusManager(ctx.adapter);
+				modbus.isAvailable = true;
+				await modbus.writeRegister(23, 30, false);
+
+				// 3. Externes ZIP-Relais
+				const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+				await handleActivateZip(ctx.adapter, activateId, 120);
+				assert.equal(ctx.foreignStates.get('shelly.0.zip_sim'), undefined);
+
+				const decisions = getDecisionLog(ctx.adapter);
+				assert.ok(decisions.some(d => d.rule === 'TCP' && d.outcome === 'simulated'));
+				assert.ok(decisions.some(d => d.rule === 'Modbus' && d.outcome === 'simulated'));
+				assert.ok(decisions.some(d => d.rule === 'ZIP' && d.outcome === 'simulated'));
+			} finally {
+				await new Promise<void>(resolve => server.close(() => resolve()));
+			}
+		});
+	});
+	describe('costManager.ts — time-weighted tariffs & PV feed-in valuation', () => {
+		it('calculates time-weighted electricity & heat costs across changing dynamic tariffs and PV feed-in', async () => {
+			const ctx = registerMock({
+				language: 'de',
+				cop_calculation_active: true,
+				cop_cost_active: true,
+				cop_price_source: 'external',
+				cop_price_oid: 'tibber.0.price',
+				cop_price_unit: 'eur',
+				cop_price_fixed_eur: 0.35,
+				cop_pv_use_feed_in_tariff: true,
+				cop_pv_feed_in_tariff_eur: 0.08,
+				pv_active: true,
+				pv_feed_in_dp: 'pv.0.grid',
+				pv_feed_in_unit: 'W',
+				pv_feed_in_sign: 'positive',
+			});
+
+			const now = Date.now();
+			// Startzustand: 100 kWh Strom, 400 kWh Wärme (Netzbezug -> kein PV-Anteil)
+			ctx.foreignStates.set('tibber.0.price', { val: 0.2, ack: true, ts: now, lc: now, from: 'test' });
+			ctx.foreignStates.set('pv.0.grid', { val: -1500, ack: true, ts: now, lc: now, from: 'test' });
+			await initPvManagement(ctx.adapter);
+
+			ctx.states.set('hidden.cop_buckets.Total_power_absolute', {
+				val: 100,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Total_thermal_absolute', {
+				val: 400,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Heating_power_absolute', {
+				val: 80,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Heating_thermal_absolute', {
+				val: 340,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.HotWater_power_absolute', {
+				val: 20,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.HotWater_thermal_absolute', {
+				val: 60,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+
+			// Initialisierung: setzt Referenz, bucht 0 €
+			await processCostData(ctx.adapter);
+			assert.equal(ctx.states.get(getDpPath('cost_total_today'))?.val, 0);
+
+			// Phase 1: +2 kWh Heizen bei 0,20 €/kWh Netzstrom => +0,40 € (+8 kWh Wärme)
+			ctx.states.set('hidden.cop_buckets.Total_power_absolute', {
+				val: 102,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Total_thermal_absolute', {
+				val: 408,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Heating_power_absolute', {
+				val: 82,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Heating_thermal_absolute', {
+				val: 348,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			await processCostData(ctx.adapter);
+
+			// Phase 2: Preis springt auf 0,40 €/kWh, +2 kWh Heizen => +0,80 € (gesamt 1,20 €, NICHT 4 * 0,40 € = 1,60 €)
+			ctx.foreignStates.set('tibber.0.price', { val: 0.4, ack: true, ts: now, lc: now, from: 'test' });
+			ctx.states.set('hidden.cop_buckets.Total_power_absolute', {
+				val: 104,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Total_thermal_absolute', {
+				val: 416,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Heating_power_absolute', {
+				val: 84,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Heating_thermal_absolute', {
+				val: 356,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			await processCostData(ctx.adapter);
+
+			assert.equal(ctx.states.get(getDpPath('cost_total_today'))?.val, 1.2);
+			// 1,20 € / 16 kWh Wärme = 7,5 ct/kWh Wärme
+			assert.equal(ctx.states.get(getDpPath('heat_cost_per_kwh_today'))?.val, 7.5);
+
+			// Phase 3: PV-Überschuss (+1500 W Einspeisung), +1 kWh Warmwasser -> entgangene Einspeisevergütung 0,08 €/kWh (+3 kWh Wärme)
+			handlePvFeedInChange(ctx.adapter, 'pv.0.grid', { val: 1500, ack: true, ts: now, lc: now, from: 'test' });
+			ctx.states.set('hidden.cop_buckets.Total_power_absolute', {
+				val: 105,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Total_thermal_absolute', {
+				val: 419,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.HotWater_power_absolute', {
+				val: 21,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.HotWater_thermal_absolute', {
+				val: 63,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			await processCostData(ctx.adapter);
+
+			assert.equal(ctx.states.get(getDpPath('cost_total_today'))?.val, 1.28);
+			const summary = JSON.parse(String(ctx.states.get(getDpPath('cost_summary_json'))?.val)) as {
+				categories: {
+					Heating: { today: { costEur: number } };
+					HotWater: { today: { costEur: number; heatCostCtPerKwh: number } };
+				};
+			};
+			assert.equal(summary.categories.Heating.today.costEur, 1.2);
+			assert.equal(summary.categories.HotWater.today.costEur, 0.08);
+			assert.equal(summary.categories.HotWater.today.heatCostCtPerKwh, 2.67);
 		});
 	});
 });

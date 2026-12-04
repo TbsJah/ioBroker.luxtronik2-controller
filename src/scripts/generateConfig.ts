@@ -39,6 +39,85 @@ function makeCollapsablePanel(
 	};
 }
 
+function markExpertOnly(item: Record<string, any> | undefined): void {
+	if (!item || typeof item !== 'object') {
+		return;
+	}
+	if (!item.hidden) {
+		item.hidden = '!data.expert_mode';
+	} else if (typeof item.hidden === 'string' && !item.hidden.includes('data.expert_mode')) {
+		item.hidden = `!data.expert_mode || (${item.hidden})`;
+	}
+}
+
+function ensureSimulationOption(connectionItems: Record<string, any> | undefined): void {
+	const opModeOptions = connectionItems?.operation_mode?.options;
+	if (Array.isArray(opModeOptions) && !opModeOptions.some((o: any) => o?.value === 'simulation')) {
+		opModeOptions.push({
+			value: 'simulation',
+			label: {
+				en: 'Simulation / Dry-Run (calculate rules, block all hardware writes)',
+				de: 'Simulation / Dry-Run (Regeln berechnen, alle Hardware-Befehle blockieren)',
+			},
+		});
+	}
+}
+
+const expertModeCheckbox = {
+	type: 'checkbox',
+	label: {
+		en: 'Expert mode (show advanced registers, protection timers, factors & custom values)',
+		de: 'Expertenmodus (erweiterte Register, Schutzzeiten, Faktoren & Custom-Werte anzeigen)',
+	},
+	help: {
+		en: 'Operating mode and safety warnings always remain visible.',
+		de: 'Betriebsmodus und Sicherheitswarnungen bleiben immer sichtbar.',
+	},
+	default: false,
+	xs: 12,
+	sm: 6,
+	md: 8,
+	lg: 8,
+	xl: 8,
+};
+
+const validateConfigButton = {
+	type: 'sendTo',
+	command: 'validateConfig',
+	useNative: true,
+	variant: 'outlined',
+	label: {
+		en: 'Validate configuration & sensors',
+		de: 'Konfiguration & Sensoren prüfen',
+	},
+	xs: 12,
+	sm: 6,
+	md: 4,
+	lg: 4,
+	xl: 4,
+};
+
+const pvPreviewHeader = {
+	type: 'header',
+	text: {
+		en: 'Live PV Balance Preview',
+		de: 'Live-Vorschau der PV-Überschussbilanz',
+	},
+	size: 4,
+	hidden: '!data.pv_active',
+	...FULL_WIDTH,
+};
+
+const pvPreviewImage = {
+	type: 'imageSendTo',
+	command: 'getPvPreview',
+	jsonData:
+		'{"pv_active":"${data.pv_active}","pv_feed_in_dp":"${data.pv_feed_in_dp}","pv_feed_in_unit":"${data.pv_feed_in_unit}","pv_feed_in_sign":"${data.pv_feed_in_sign}","pv_grid_import_dp":"${data.pv_grid_import_dp}","pv_battery_active":"${data.pv_battery_active}","pv_battery_dp":"${data.pv_battery_dp}","pv_battery_unit":"${data.pv_battery_unit}","pv_battery_sign":"${data.pv_battery_sign}","pv_battery_discharge_dp":"${data.pv_battery_discharge_dp}","pv_wp_power_active":"${data.pv_wp_power_active}","pv_wp_power_dp":"${data.pv_wp_power_dp}","pv_wp_power_unit":"${data.pv_wp_power_unit}","pv_threshold_start":"${data.pv_threshold_start}","pv_threshold_stop":"${data.pv_threshold_stop}","language":"${data.language}"}',
+	hidden: '!data.pv_active',
+	width: '100%',
+	...FULL_WIDTH,
+};
+
 // =========================================================
 // 1. DATENPUNKTE / OBJEKTE AUTOMATISCH GENERIEREN
 // =========================================================
@@ -120,6 +199,7 @@ const objectsPanel = makeCollapsablePanel(
 				de: 'Deaktiviere diese Option, falls Datenpunkte (z. B. Kühlung oder Mischkreise) fehlen, obwohl deine Wärmepumpe sie unterstützt.',
 			},
 			default: true,
+			hidden: '!data.expert_mode',
 			...FULL_WIDTH,
 		},
 		...panels,
@@ -147,6 +227,7 @@ for (const [, def] of Object.entries(allMappings)) {
 			},
 			default: false,
 			disabled: '!data.modbus_active',
+			hidden: '!data.expert_mode',
 			xs: 12,
 			sm: 6,
 			md: 4,
@@ -184,11 +265,21 @@ const modbusPanel = makeCollapsablePanel(
 			lg: 4,
 			xl: 4,
 		},
+		modbusExpertHint: {
+			type: 'staticText',
+			text: {
+				en: 'Enable Expert Mode above to customize Modbus port and individual Holding/Coil registers.',
+				de: 'Aktiviere oben den Expertenmodus, um den Modbus-Port sowie einzelne Holding- und Coil-Register anzupassen.',
+			},
+			hidden: '!data.modbus_active || data.expert_mode',
+			...FULL_WIDTH,
+		},
 		modbus_port: {
 			type: 'number',
 			label: { en: 'Modbus Port', de: 'Modbus Port' },
 			default: 502,
 			disabled: '!data.modbus_active',
+			hidden: '!data.expert_mode',
 			xs: 12,
 			sm: 6,
 			md: 4,
@@ -198,6 +289,7 @@ const modbusPanel = makeCollapsablePanel(
 		divider_modbus_holdings: {
 			type: 'divider',
 			color: 'primary',
+			hidden: '!data.expert_mode',
 			style: { marginBottom: '15px', marginTop: '15px' },
 			...FULL_WIDTH,
 		},
@@ -205,12 +297,14 @@ const modbusPanel = makeCollapsablePanel(
 			type: 'header',
 			text: { en: 'Select Holding Registers (Parameters)', de: 'Holding-Register (Parameter) auswählen' },
 			size: 4,
+			hidden: '!data.expert_mode',
 			...FULL_WIDTH,
 		},
 		...modbusHoldings,
 		divider_modbus_coils: {
 			type: 'divider',
 			color: 'primary',
+			hidden: '!data.expert_mode',
 			style: { marginBottom: '15px', marginTop: '15px' },
 			...FULL_WIDTH,
 		},
@@ -218,6 +312,7 @@ const modbusPanel = makeCollapsablePanel(
 			type: 'header',
 			text: { en: 'Select Coils (Switches)', de: 'Coils (Schalter) auswählen' },
 			size: 4,
+			hidden: '!data.expert_mode',
 			...FULL_WIDTH,
 		},
 		...modbusCoils,
@@ -226,7 +321,7 @@ const modbusPanel = makeCollapsablePanel(
 );
 
 // =========================================================
-// 3. EFFIZIENZ / COP PANEL
+// 3. EFFIZIENZ / COP & KOSTEN PANEL
 // =========================================================
 const copPanel = makeCollapsablePanel(
 	{ en: 'Efficiency / COP', de: 'Effizienz / COP' },
@@ -315,6 +410,126 @@ const copPanel = makeCollapsablePanel(
 			lg: 6,
 			xl: 6,
 		},
+		divider_cop_cost: {
+			type: 'divider',
+			color: 'primary',
+			style: { marginBottom: '15px', marginTop: '20px' },
+			...FULL_WIDTH,
+		},
+		headerCosts: {
+			type: 'header',
+			text: { en: '3. Energy & Heat Cost Calculation', de: '3. Strom- & Wärmekostenberechnung' },
+			size: 4,
+			...FULL_WIDTH,
+		},
+		cop_cost_active: {
+			type: 'checkbox',
+			label: {
+				en: 'Enable time-weighted electricity & heat cost calculation',
+				de: 'Zeitgewichtete Strom- & Wärmekostenberechnung aktivieren',
+			},
+			default: false,
+			disabled: '!data.cop_calculation_active',
+			...FULL_WIDTH,
+		},
+		cop_price_source: {
+			type: 'select',
+			label: { en: 'Electricity tariff source', de: 'Strompreis-Quelle' },
+			default: 'fixed',
+			hidden: '!data.cop_cost_active',
+			disabled: '!data.cop_calculation_active',
+			options: [
+				{ label: { en: 'Fixed tariff (€/kWh)', de: 'Fester Arbeitspreis (€/kWh)' }, value: 'fixed' },
+				{
+					label: {
+						en: 'Dynamic tariff datapoint (e.g. Tibber / aWATTar)',
+						de: 'Dynamischer Strompreis-Datenpunkt (z. B. Tibber / aWATTar)',
+					},
+					value: 'external',
+				},
+			],
+			xs: 12,
+			sm: 6,
+			md: 4,
+			lg: 4,
+			xl: 4,
+		},
+		cop_price_fixed_eur: {
+			type: 'number',
+			label: { en: 'Fixed / fallback tariff (€/kWh)', de: 'Fix- / Fallback-Strompreis (€/kWh)' },
+			help: {
+				en: 'Also used as fallback if the dynamic tariff sensor is temporarily unavailable.',
+				de: 'Dient bei dynamischem Tarif gleichzeitig als Fallback, falls der Preis-Datenpunkt ausfällt.',
+			},
+			default: 0.32,
+			min: 0,
+			max: 5,
+			step: 0.005,
+			hidden: '!data.cop_cost_active',
+			disabled: '!data.cop_calculation_active',
+			xs: 12,
+			sm: 6,
+			md: 4,
+			lg: 4,
+			xl: 4,
+		},
+		cop_price_unit: {
+			type: 'select',
+			label: { en: 'Unit of dynamic price datapoint', de: 'Einheit des dynamischen Preis-Datenpunkts' },
+			default: 'eur',
+			hidden: "!data.cop_cost_active || data.cop_price_source !== 'external'",
+			disabled: '!data.cop_calculation_active',
+			options: [
+				{ label: '€/kWh (z. B. 0.285)', value: 'eur' },
+				{ label: 'ct/kWh (z. B. 28.5)', value: 'ct' },
+			],
+			xs: 12,
+			sm: 6,
+			md: 4,
+			lg: 4,
+			xl: 4,
+		},
+		cop_price_oid: {
+			type: 'objectId',
+			label: { en: 'Dynamic electricity price OID', de: 'Dynamischer Strompreis OID' },
+			hidden: "!data.cop_cost_active || data.cop_price_source !== 'external'",
+			disabled: '!data.cop_calculation_active',
+			xs: 12,
+			sm: 12,
+			md: 8,
+			lg: 8,
+			xl: 8,
+		},
+		cop_pv_use_feed_in_tariff: {
+			type: 'checkbox',
+			label: {
+				en: 'Value PV self-consumption using foregone feed-in tariff (instead of grid price)',
+				de: 'PV-Eigenverbrauch mit entgangener Einspeisevergütung bewerten (statt Netzpreis)',
+			},
+			default: false,
+			hidden: '!data.cop_cost_active',
+			disabled: '!data.cop_calculation_active',
+			xs: 12,
+			sm: 8,
+			md: 8,
+			lg: 8,
+			xl: 8,
+		},
+		cop_pv_feed_in_tariff_eur: {
+			type: 'number',
+			label: { en: 'Feed-in tariff (€/kWh)', de: 'Einspeisevergütung (€/kWh)' },
+			default: 0.082,
+			min: 0,
+			max: 1,
+			step: 0.001,
+			hidden: '!data.cop_cost_active || !data.cop_pv_use_feed_in_tariff',
+			disabled: '!data.cop_calculation_active',
+			xs: 12,
+			sm: 4,
+			md: 4,
+			lg: 4,
+			xl: 4,
+		},
 	},
 );
 
@@ -341,7 +556,7 @@ const heatingCircuitsPanel = makeCollapsablePanel('Heating Circuits (Balancing)'
 		default: 15,
 		min: 5,
 		max: 60,
-		hidden: '!data.heating_circuits_enabled',
+		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
 		xs: 12,
 		sm: 6,
 		md: 3,
@@ -373,7 +588,7 @@ const heatingCircuitsPanel = makeCollapsablePanel('Heating Circuits (Balancing)'
 			{ label: '17 × 2.0 mm (ID 13 mm · 0.133 l/m)', value: 13 },
 			{ label: '20 × 2.0 mm (ID 16 mm · 0.201 l/m)', value: 16 },
 		],
-		hidden: '!data.heating_circuits_enabled',
+		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
 		xs: 12,
 		sm: 6,
 		md: 3,
@@ -388,7 +603,7 @@ const heatingCircuitsPanel = makeCollapsablePanel('Heating Circuits (Balancing)'
 		min: 0,
 		max: 80,
 		step: 0.5,
-		hidden: '!data.heating_circuits_enabled',
+		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
 		xs: 12,
 		sm: 6,
 		md: 3,
@@ -398,7 +613,7 @@ const heatingCircuitsPanel = makeCollapsablePanel('Heating Circuits (Balancing)'
 	hc_total_flow_dp: {
 		type: 'objectId',
 		label: 'Live total flow sensor (l/min, optional)',
-		hidden: '!data.heating_circuits_enabled',
+		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
 		xs: 12,
 		sm: 12,
 		md: 6,
@@ -409,13 +624,13 @@ const heatingCircuitsPanel = makeCollapsablePanel('Heating Circuits (Balancing)'
 		type: 'header',
 		text: 'Heating Manifolds (e.g. Ground Floor / Upper Floor, optional)',
 		size: 4,
-		hidden: '!data.heating_circuits_enabled',
+		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
 		...FULL_WIDTH,
 	},
 	heating_manifolds: {
 		type: 'table',
 		label: 'Manifolds with dedicated supply sensors',
-		hidden: '!data.heating_circuits_enabled',
+		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
 		...FULL_WIDTH,
 		items: [
 			{
@@ -568,6 +783,25 @@ const heatingCircuitsPanel = makeCollapsablePanel('Heating Circuits (Balancing)'
 	},
 });
 
+function applyPvPanelEnhancements(pvItems: Record<string, any> | undefined): void {
+	if (!pvItems) {
+		return;
+	}
+	pvItems.headerPvPreview = pvPreviewHeader;
+	pvItems.pv_preview_svg = pvPreviewImage;
+
+	for (const key of [
+		'pv_sensor_max_age_sec',
+		'pv_grid_import_dp',
+		'pv_battery_discharge_dp',
+		'pv_delay_start',
+		'pv_delay_stop',
+		'pv_sunset_buffer',
+	]) {
+		markExpertOnly(pvItems[key]);
+	}
+}
+
 // =========================================================
 // 5. admin/jsonConfig.json MIGRIEREN ODER GEZIELT PATCHEN
 // =========================================================
@@ -590,6 +824,15 @@ try {
 		if (!connectionItems.panel_modbus) {
 			connectionItems.panel_modbus = modbusPanel;
 		}
+		ensureSimulationOption(connectionItems);
+		connectionItems.expert_mode = expertModeCheckbox;
+		connectionItems.validate_config_btn = validateConfigButton;
+
+		const pvItems = { ...old.pvTab.items };
+		applyPvPanelEnhancements(pvItems);
+
+		const customValuesPanel = makeCollapsablePanel('Custom values', old.customValuesTab.items);
+		markExpertOnly(customValuesPanel);
 
 		currentConfig.items = {
 			connectionTab: {
@@ -615,7 +858,7 @@ try {
 				label: 'Automation & PV',
 				icon: old.pvTab.icon,
 				items: {
-					panel_pv: makeCollapsablePanel('PV / Surplus', old.pvTab.items),
+					panel_pv: makeCollapsablePanel('PV / Surplus', pvItems),
 					panel_cycle_optimization: makeCollapsablePanel(
 						'Cycle Optimization',
 						old.cycleOptimizationTab.items,
@@ -637,7 +880,7 @@ try {
 				icon: old.historyTab.icon,
 				items: {
 					panel_history: makeCollapsablePanel('History & Charts (InfluxDB / SQL)', old.historyTab.items),
-					panel_custom_values: makeCollapsablePanel('Custom values', old.customValuesTab.items),
+					panel_custom_values: customValuesPanel,
 					panel_objects_settings: objectsPanel,
 				},
 			},
@@ -655,8 +898,12 @@ try {
 
 		console.log('✅ admin/jsonConfig.json erfolgreich von 14 auf 6 Haupt-Tabs migriert und gepatcht!');
 	} else {
-		// Regulärer Build-Lauf im neuen 6-Tab-Layout: nur die dynamischen Panels aktualisieren
+		// Regulärer Build-Lauf im neuen 6-Tab-Layout: nur die dynamischen Panels & Felder aktualisieren
 		if (old.connectionTab?.items) {
+			ensureSimulationOption(old.connectionTab.items);
+			old.connectionTab.items.expert_mode = expertModeCheckbox;
+			old.connectionTab.items.validate_config_btn = validateConfigButton;
+
 			if (old.connectionTab.items.panel_modbus) {
 				old.connectionTab.items.panel_modbus = modbusPanel;
 			} else {
@@ -674,9 +921,15 @@ try {
 			}
 		}
 
+		if (old.automationTab?.items?.panel_pv?.items) {
+			applyPvPanelEnhancements(old.automationTab.items.panel_pv.items);
+		}
+
 		if (old.dataTab?.items) {
+			markExpertOnly(old.dataTab.items.panel_custom_values);
 			old.dataTab.items.panel_objects_settings = objectsPanel;
 		}
+
 		if (old.analyticsTab?.items) {
 			old.analyticsTab.items.panel_cop = copPanel;
 			old.analyticsTab.items.panel_heating_circuits = heatingCircuitsPanel;
@@ -687,5 +940,5 @@ try {
 	fs.writeFileSync(configPath, `${JSON.stringify(currentConfig, null, '\t')}\n`, 'utf8');
 } catch (err) {
 	console.error('❌ Fehler beim Patchen der jsonConfig.json:', err);
-	process.exit(1);
+	process.exitCode = 1;
 }

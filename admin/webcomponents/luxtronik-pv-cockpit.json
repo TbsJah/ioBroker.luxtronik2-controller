@@ -1,0 +1,42 @@
+{
+	"manifestVersion": 1,
+	"tag": "luxtronik-pv-cockpit",
+	"module": "./luxtronik-pv-cockpit.js",
+	"name": {
+		"en": "Luxtronik PV Surplus Cockpit",
+		"de": "Luxtronik PV-Überschuss-Cockpit"
+	},
+	"size": {
+		"width": 520,
+		"height": 340
+	},
+	"settings": {
+		"type": "panel",
+		"items": {
+			"instance": {
+				"type": "instance",
+				"adapter": "luxtronik2-controller",
+				"label": {
+					"en": "Adapter instance",
+					"de": "Adapter-Instanz"
+				}
+			},
+			"title": {
+				"type": "text",
+				"default": "PV-Überschuss-Cockpit",
+				"label": {
+					"en": "Title",
+					"de": "Titel"
+				}
+			},
+			"showDiagnostics": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show sensor freshness & sunset status",
+					"de": "Sensor-Frische & Sonnenstandssperre anzeigen"
+				}
+			}
+		}
+	}
+}

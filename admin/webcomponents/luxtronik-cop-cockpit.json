@@ -8,7 +8,7 @@
 	},
 	"size": {
 		"width": 460,
-		"height": 330
+		"height": 420
 	},
 	"settings": {
 		"type": "panel",
@@ -45,6 +45,14 @@
 				"label": {
 					"en": "Show Cooling (EER) row when available",
 					"de": "Kühlen-Zeile (EER) bei vorhandenen Daten anzeigen"
+				}
+			},
+			"showCosts": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show electricity & heat costs",
+					"de": "Strom- & Wärmekosten anzeigen"
 				}
 			}
 		}

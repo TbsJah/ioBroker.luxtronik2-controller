@@ -54,6 +54,22 @@
 					"en": "Track 3 state (relative or full ID)",
 					"de": "Spur 3 Datenpunkt (relativ oder volle ID)"
 				}
+			},
+			"showDecisionLog": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show decision & simulation log",
+					"de": "Entscheidungs- & Simulationsprotokoll anzeigen"
+				}
+			},
+			"decisionLogDefaultOpen": {
+				"type": "checkbox",
+				"default": false,
+				"label": {
+					"en": "Expand decision log by default",
+					"de": "Entscheidungsprotokoll standardmäßig aufklappen"
+				}
 			}
 		}
 	}

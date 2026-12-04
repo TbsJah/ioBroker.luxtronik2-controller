@@ -21,6 +21,7 @@ __export(copManager_exports, {
   processCopData: () => processCopData
 });
 module.exports = __toCommonJS(copManager_exports);
+var import_costManager = require("./costManager");
 var import_logger = require("./logger");
 var import_stateMapping = require("./stateMapping");
 const initializedAdapters = /* @__PURE__ */ new WeakSet();
@@ -363,6 +364,7 @@ async function processCopData(adapter, bzVal) {
       initializedAdapters.add(adapter);
       await handleTimeRollover(adapter);
       await ensureInitialSnapshots(adapter);
+      await (0, import_costManager.processCostData)(adapter);
       return;
     }
     await handleTimeRollover(adapter);
@@ -450,6 +452,7 @@ async function processCopData(adapter, bzVal) {
     }
     await executeAtomicBookingsAndCommit(adapter, bookings, plans);
     await Promise.all(COP_CATEGORIES.map((cat) => calculateAndWriteCop(adapter, cat)));
+    await (0, import_costManager.processCostData)(adapter);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Fehler bei der COP-Berechnung: ${msg}`, "error");

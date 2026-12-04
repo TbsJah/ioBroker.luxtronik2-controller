@@ -105,6 +105,13 @@
 						{
 							"label": "⚡ Read & Write: With Modbus TCP (Hybrid – wear-free RAM access)",
 							"value": "modbus"
+						},
+						{
+							"value": "simulation",
+							"label": {
+								"en": "Simulation / Dry-Run (calculate rules, block all hardware writes)",
+								"de": "Simulation / Dry-Run (Regeln berechnen, alle Hardware-Befehle blockieren)"
+							}
 						}
 					],
 					"default": "readonly",
@@ -217,6 +224,19 @@
 							"lg": 4,
 							"xl": 4
 						},
+						"modbusExpertHint": {
+							"type": "staticText",
+							"text": {
+								"en": "Enable Expert Mode above to customize Modbus port and individual Holding/Coil registers.",
+								"de": "Aktiviere oben den Expertenmodus, um den Modbus-Port sowie einzelne Holding- und Coil-Register anzupassen."
+							},
+							"hidden": "!data.modbus_active || data.expert_mode",
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
 						"modbus_port": {
 							"type": "number",
 							"label": {
@@ -225,6 +245,7 @@
 							},
 							"default": 502,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -234,6 +255,7 @@
 						"divider_modbus_holdings": {
 							"type": "divider",
 							"color": "primary",
+							"hidden": "!data.expert_mode",
 							"style": {
 								"marginBottom": "15px",
 								"marginTop": "15px"
@@ -251,6 +273,7 @@
 								"de": "Holding-Register (Parameter) auswählen"
 							},
 							"size": 4,
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 12,
 							"md": 12,
@@ -265,6 +288,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -279,6 +303,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -293,6 +318,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -307,6 +333,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -321,6 +348,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -335,6 +363,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -349,6 +378,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -363,6 +393,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -377,6 +408,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -386,6 +418,7 @@
 						"divider_modbus_coils": {
 							"type": "divider",
 							"color": "primary",
+							"hidden": "!data.expert_mode",
 							"style": {
 								"marginBottom": "15px",
 								"marginTop": "15px"
@@ -403,6 +436,7 @@
 								"de": "Coils (Schalter) auswählen"
 							},
 							"size": 4,
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 12,
 							"md": 12,
@@ -417,6 +451,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -431,6 +466,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -445,6 +481,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -459,6 +496,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -473,6 +511,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -487,6 +526,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -501,6 +541,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -515,6 +556,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -529,6 +571,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -543,6 +586,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -557,6 +601,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -571,6 +616,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -585,6 +631,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -599,6 +646,7 @@
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
@@ -662,6 +710,38 @@
 					"md": 12,
 					"lg": 12,
 					"xl": 12
+				},
+				"validate_config_btn": {
+					"type": "sendTo",
+					"command": "validateConfig",
+					"useNative": true,
+					"variant": "outlined",
+					"label": {
+						"en": "Validate configuration & sensors",
+						"de": "Konfiguration & Sensoren prüfen"
+					},
+					"xs": 12,
+					"sm": 6,
+					"md": 4,
+					"lg": 4,
+					"xl": 4
+				},
+				"expert_mode": {
+					"type": "checkbox",
+					"label": {
+						"en": "Expert mode (show advanced registers, protection timers, factors & custom values)",
+						"de": "Expertenmodus (erweiterte Register, Schutzzeiten, Faktoren & Custom-Werte anzeigen)"
+					},
+					"help": {
+						"en": "Operating mode and safety warnings always remain visible.",
+						"de": "Betriebsmodus und Sicherheitswarnungen bleiben immer sichtbar."
+					},
+					"default": false,
+					"xs": 12,
+					"sm": 6,
+					"md": 8,
+					"lg": 8,
+					"xl": 8
 				}
 			}
 		},
@@ -1433,7 +1513,8 @@
 							"disabled": "!data.pv_active",
 							"xs": 12,
 							"sm": 12,
-							"md": 6
+							"md": 6,
+							"hidden": "!data.expert_mode"
 						},
 						"pv_battery_active": {
 							"type": "checkbox",
@@ -1506,7 +1587,8 @@
 							"disabled": "!data.pv_active || !data.pv_battery_active",
 							"xs": 12,
 							"sm": 12,
-							"md": 6
+							"md": 6,
+							"hidden": "!data.expert_mode"
 						},
 						"pv_wp_power_active": {
 							"type": "checkbox",
@@ -1580,7 +1662,7 @@
 							"label": "Minimum duration before start (Minutes)",
 							"min": 1,
 							"default": 5,
-							"hidden": "!data.pv_active",
+							"hidden": "!data.expert_mode || (!data.pv_active)",
 							"xs": 12,
 							"sm": 12,
 							"md": 6,
@@ -1658,7 +1740,7 @@
 							"min": 0,
 							"max": 240,
 							"default": 60,
-							"hidden": "!data.pv_active || !data.pv_sunset_cutoff_active",
+							"hidden": "!data.expert_mode || (!data.pv_active || !data.pv_sunset_cutoff_active)",
 							"xs": 12,
 							"sm": 12,
 							"md": 6,
@@ -1692,7 +1774,7 @@
 							"label": "Delay before reset (Minutes)",
 							"min": 1,
 							"default": 10,
-							"hidden": "!data.pv_active",
+							"hidden": "!data.expert_mode || (!data.pv_active)",
 							"xs": 12,
 							"sm": 12,
 							"md": 6,
@@ -1723,6 +1805,32 @@
 								"marginTop": "20px",
 								"marginBottom": "20px"
 							},
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"headerPvPreview": {
+							"type": "header",
+							"text": {
+								"en": "Live PV Balance Preview",
+								"de": "Live-Vorschau der PV-Überschussbilanz"
+							},
+							"size": 4,
+							"hidden": "!data.pv_active",
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"pv_preview_svg": {
+							"type": "imageSendTo",
+							"command": "getPvPreview",
+							"jsonData": "{\"pv_active\":\"${data.pv_active}\",\"pv_feed_in_dp\":\"${data.pv_feed_in_dp}\",\"pv_feed_in_unit\":\"${data.pv_feed_in_unit}\",\"pv_feed_in_sign\":\"${data.pv_feed_in_sign}\",\"pv_grid_import_dp\":\"${data.pv_grid_import_dp}\",\"pv_battery_active\":\"${data.pv_battery_active}\",\"pv_battery_dp\":\"${data.pv_battery_dp}\",\"pv_battery_unit\":\"${data.pv_battery_unit}\",\"pv_battery_sign\":\"${data.pv_battery_sign}\",\"pv_battery_discharge_dp\":\"${data.pv_battery_discharge_dp}\",\"pv_wp_power_active\":\"${data.pv_wp_power_active}\",\"pv_wp_power_dp\":\"${data.pv_wp_power_dp}\",\"pv_wp_power_unit\":\"${data.pv_wp_power_unit}\",\"pv_threshold_start\":\"${data.pv_threshold_start}\",\"pv_threshold_stop\":\"${data.pv_threshold_stop}\",\"language\":\"${data.language}\"}",
+							"hidden": "!data.pv_active",
+							"width": "100%",
 							"xs": 12,
 							"sm": 12,
 							"md": 12,
@@ -1966,6 +2074,171 @@
 							"md": 6,
 							"lg": 6,
 							"xl": 6
+						},
+						"divider_cop_cost": {
+							"type": "divider",
+							"color": "primary",
+							"style": {
+								"marginBottom": "15px",
+								"marginTop": "20px"
+							},
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"headerCosts": {
+							"type": "header",
+							"text": {
+								"en": "3. Energy & Heat Cost Calculation",
+								"de": "3. Strom- & Wärmekostenberechnung"
+							},
+							"size": 4,
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"cop_cost_active": {
+							"type": "checkbox",
+							"label": {
+								"en": "Enable time-weighted electricity & heat cost calculation",
+								"de": "Zeitgewichtete Strom- & Wärmekostenberechnung aktivieren"
+							},
+							"default": false,
+							"disabled": "!data.cop_calculation_active",
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"cop_price_source": {
+							"type": "select",
+							"label": {
+								"en": "Electricity tariff source",
+								"de": "Strompreis-Quelle"
+							},
+							"default": "fixed",
+							"hidden": "!data.cop_cost_active",
+							"disabled": "!data.cop_calculation_active",
+							"options": [
+								{
+									"label": {
+										"en": "Fixed tariff (€/kWh)",
+										"de": "Fester Arbeitspreis (€/kWh)"
+									},
+									"value": "fixed"
+								},
+								{
+									"label": {
+										"en": "Dynamic tariff datapoint (e.g. Tibber / aWATTar)",
+										"de": "Dynamischer Strompreis-Datenpunkt (z. B. Tibber / aWATTar)"
+									},
+									"value": "external"
+								}
+							],
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 4,
+							"xl": 4
+						},
+						"cop_price_fixed_eur": {
+							"type": "number",
+							"label": {
+								"en": "Fixed / fallback tariff (€/kWh)",
+								"de": "Fix- / Fallback-Strompreis (€/kWh)"
+							},
+							"help": {
+								"en": "Also used as fallback if the dynamic tariff sensor is temporarily unavailable.",
+								"de": "Dient bei dynamischem Tarif gleichzeitig als Fallback, falls der Preis-Datenpunkt ausfällt."
+							},
+							"default": 0.32,
+							"min": 0,
+							"max": 5,
+							"step": 0.005,
+							"hidden": "!data.cop_cost_active",
+							"disabled": "!data.cop_calculation_active",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 4,
+							"xl": 4
+						},
+						"cop_price_unit": {
+							"type": "select",
+							"label": {
+								"en": "Unit of dynamic price datapoint",
+								"de": "Einheit des dynamischen Preis-Datenpunkts"
+							},
+							"default": "eur",
+							"hidden": "!data.cop_cost_active || data.cop_price_source !== 'external'",
+							"disabled": "!data.cop_calculation_active",
+							"options": [
+								{
+									"label": "€/kWh (z. B. 0.285)",
+									"value": "eur"
+								},
+								{
+									"label": "ct/kWh (z. B. 28.5)",
+									"value": "ct"
+								}
+							],
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 4,
+							"xl": 4
+						},
+						"cop_price_oid": {
+							"type": "objectId",
+							"label": {
+								"en": "Dynamic electricity price OID",
+								"de": "Dynamischer Strompreis OID"
+							},
+							"hidden": "!data.cop_cost_active || data.cop_price_source !== 'external'",
+							"disabled": "!data.cop_calculation_active",
+							"xs": 12,
+							"sm": 12,
+							"md": 8,
+							"lg": 8,
+							"xl": 8
+						},
+						"cop_pv_use_feed_in_tariff": {
+							"type": "checkbox",
+							"label": {
+								"en": "Value PV self-consumption using foregone feed-in tariff (instead of grid price)",
+								"de": "PV-Eigenverbrauch mit entgangener Einspeisevergütung bewerten (statt Netzpreis)"
+							},
+							"default": false,
+							"hidden": "!data.cop_cost_active",
+							"disabled": "!data.cop_calculation_active",
+							"xs": 12,
+							"sm": 8,
+							"md": 8,
+							"lg": 8,
+							"xl": 8
+						},
+						"cop_pv_feed_in_tariff_eur": {
+							"type": "number",
+							"label": {
+								"en": "Feed-in tariff (€/kWh)",
+								"de": "Einspeisevergütung (€/kWh)"
+							},
+							"default": 0.082,
+							"min": 0,
+							"max": 1,
+							"step": 0.001,
+							"hidden": "!data.cop_cost_active || !data.cop_pv_use_feed_in_tariff",
+							"disabled": "!data.cop_calculation_active",
+							"xs": 12,
+							"sm": 4,
+							"md": 4,
+							"lg": 4,
+							"xl": 4
 						}
 					}
 				},
@@ -2009,7 +2282,7 @@
 							"default": 15,
 							"min": 5,
 							"max": 60,
-							"hidden": "!data.heating_circuits_enabled",
+							"hidden": "!data.expert_mode || (!data.heating_circuits_enabled)",
 							"xs": 12,
 							"sm": 6,
 							"md": 3,
@@ -2053,7 +2326,7 @@
 									"value": 16
 								}
 							],
-							"hidden": "!data.heating_circuits_enabled",
+							"hidden": "!data.expert_mode || (!data.heating_circuits_enabled)",
 							"xs": 12,
 							"sm": 6,
 							"md": 3,
@@ -2068,7 +2341,7 @@
 							"min": 0,
 							"max": 80,
 							"step": 0.5,
-							"hidden": "!data.heating_circuits_enabled",
+							"hidden": "!data.expert_mode || (!data.heating_circuits_enabled)",
 							"xs": 12,
 							"sm": 6,
 							"md": 3,
@@ -2078,7 +2351,7 @@
 						"hc_total_flow_dp": {
 							"type": "objectId",
 							"label": "Live total flow sensor (l/min, optional)",
-							"hidden": "!data.heating_circuits_enabled",
+							"hidden": "!data.expert_mode || (!data.heating_circuits_enabled)",
 							"xs": 12,
 							"sm": 12,
 							"md": 6,
@@ -2089,7 +2362,7 @@
 							"type": "header",
 							"text": "Heating Manifolds (e.g. Ground Floor / Upper Floor, optional)",
 							"size": 4,
-							"hidden": "!data.heating_circuits_enabled",
+							"hidden": "!data.expert_mode || (!data.heating_circuits_enabled)",
 							"xs": 12,
 							"sm": 12,
 							"md": 12,
@@ -2099,7 +2372,7 @@
 						"heating_manifolds": {
 							"type": "table",
 							"label": "Manifolds with dedicated supply sensors",
-							"hidden": "!data.heating_circuits_enabled",
+							"hidden": "!data.expert_mode || (!data.heating_circuits_enabled)",
 							"xs": 12,
 							"sm": 12,
 							"md": 12,
@@ -2599,7 +2872,8 @@
 								}
 							]
 						}
-					}
+					},
+					"hidden": "!data.expert_mode"
 				},
 				"panel_objects_settings": {
 					"type": "panel",
@@ -2637,6 +2911,7 @@
 								"de": "Deaktiviere diese Option, falls Datenpunkte (z. B. Kühlung oder Mischkreise) fehlen, obwohl deine Wärmepumpe sie unterstützt."
 							},
 							"default": true,
+							"hidden": "!data.expert_mode",
 							"xs": 12,
 							"sm": 12,
 							"md": 12,
@@ -4229,6 +4504,20 @@
 									"lg": 3,
 									"xl": 3
 								},
+								"sync_decision_log_json": {
+									"type": "checkbox",
+									"label": {
+										"en": "Decision & simulation log JSON",
+										"de": "Entscheidungs- & Simulationsprotokoll JSON"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_08_operatingstate",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
 								"sync_cycle_optimization_active": {
 									"type": "checkbox",
 									"label": {
@@ -5733,6 +6022,90 @@
 									"md": 3,
 									"lg": 3,
 									"xl": 3
+								},
+								"sync_cost_total_today": {
+									"type": "checkbox",
+									"label": {
+										"en": "Electricity costs today",
+										"de": "Stromkosten heute"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_16_efficiency",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_cost_total_month": {
+									"type": "checkbox",
+									"label": {
+										"en": "Electricity costs this month",
+										"de": "Stromkosten diesen Monat"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_16_efficiency",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_cost_total_year": {
+									"type": "checkbox",
+									"label": {
+										"en": "Electricity costs this year",
+										"de": "Stromkosten dieses Jahr"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_16_efficiency",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_heat_cost_per_kwh_today": {
+									"type": "checkbox",
+									"label": {
+										"en": "Heat cost per kWh today",
+										"de": "Wärmekosten je kWh heute"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_16_efficiency",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_heat_cost_per_kwh_month": {
+									"type": "checkbox",
+									"label": {
+										"en": "Heat cost per kWh this month",
+										"de": "Wärmekosten je kWh Monat"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_16_efficiency",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_cost_summary_json": {
+									"type": "checkbox",
+									"label": {
+										"en": "Energy & heat cost summary JSON",
+										"de": "Strom- & Wärmekosten Übersicht JSON"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_16_efficiency",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
 								}
 							}
 						},
@@ -5808,6 +6181,20 @@
 									"label": {
 										"en": "Last PV Boost Activation",
 										"de": "Letzte PV Boost Aktivierung"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_information_17_pv_surplus",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_pv_status_json": {
+									"type": "checkbox",
+									"label": {
+										"en": "PV cockpit status JSON",
+										"de": "PV-Cockpit Status JSON"
 									},
 									"default": true,
 									"disabled": "!data.sync_category_information_17_pv_surplus",

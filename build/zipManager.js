@@ -30,6 +30,7 @@ __export(zipManager_exports, {
 });
 module.exports = __toCommonJS(zipManager_exports);
 var import_convert = require("./convert");
+var import_decisionLogger = require("./decisionLogger");
 var import_logger = require("./logger");
 var import_rawFunctions = require("./rawFunctions");
 var import_stateMapping = require("./stateMapping");
@@ -394,6 +395,20 @@ async function restoreOriginalZipConfigInternal(adapter, isShutdown = false) {
   return !hadWriteError;
 }
 async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAttempt = 0) {
+  if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
+    const isDe = adapter.config.language === "de";
+    (0, import_logger.writeLog)("[SIMULATION] Would stop ZIP / deaeration (no relay/controller command sent).", "info", adapter);
+    await (0, import_decisionLogger.recordDecision)(adapter, {
+      rule: "ZIP",
+      outcome: "simulated",
+      channel: "simulation",
+      target: "ZIP",
+      requestedValue: false,
+      confirmedValue: null,
+      summary: isDe ? "W\xFCrde Zirkulationspumpe / Entl\xFCftung ausschalten (Simulation)." : "Would stop circulation pump / deaeration (simulation)."
+    });
+    return;
+  }
   const mode = adapter.config.zip_control_mode || "controller";
   const actors = adapter.config.actors || [];
   const validActors = actors.filter((a) => a.zip_external_relay_id && a.zip_external_relay_id.trim() !== "");
@@ -565,6 +580,27 @@ async function handleActivateZip(adapter, id, durationSeconds) {
     const localId = id.replace(`${adapter.namespace}.`, "");
     if (shuttingDownAdapters.has(adapter)) {
       await safeUpdateDisplayState(adapter, localId, false, false);
+      return;
+    }
+    if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
+      const isDe = adapter.config.language === "de";
+      const mode2 = adapter.config.zip_control_mode || "controller";
+      const durSec = Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 120;
+      await adapter.setState(localId, { val: false, ack: true });
+      (0, import_logger.writeLog)(
+        `[SIMULATION] Would activate ZIP (${mode2}) for ${durSec} s (no relay/controller command sent).`,
+        "info",
+        adapter
+      );
+      await (0, import_decisionLogger.recordDecision)(adapter, {
+        rule: "ZIP",
+        outcome: "simulated",
+        channel: "simulation",
+        target: `ZIP (${mode2})`,
+        requestedValue: durSec,
+        confirmedValue: null,
+        summary: isDe ? `W\xFCrde Zirkulationspumpe (Modus: ${mode2}) f\xFCr ${durSec} s einschalten (Simulation).` : `Would activate circulation pump (mode: ${mode2}) for ${durSec} s (simulation).`
+      });
       return;
     }
     const mode = adapter.config.zip_control_mode || "controller";
@@ -853,6 +889,10 @@ async function checkAndHandleMotionSensor(adapter, id, state) {
   return true;
 }
 async function disableHardwareZipTimer(adapter) {
+  if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
+    (0, import_logger.writeLog)("[SIMULATION] Skipped disableHardwareZipTimer() on startup.", "info", adapter);
+    return;
+  }
   const config = adapter.config;
   if (config.zip_control_mode === "modbus") {
     return;

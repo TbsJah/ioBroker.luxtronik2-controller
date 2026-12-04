@@ -32,6 +32,7 @@ __export(modbusManager_exports, {
 });
 module.exports = __toCommonJS(modbusManager_exports);
 var import_modbus_serial = __toESM(require("modbus-serial"));
+var import_decisionLogger = require("./decisionLogger");
 var import_logger = require("./logger");
 const INT16_MIN = -32768;
 const INT16_MAX = 32767;
@@ -332,6 +333,26 @@ class ModbusManager {
       throw new Error(errMsg);
     }
     const { rounded, wireValue, coilVal } = this.validateWriteInput(register, value, isCoil);
+    if ((0, import_decisionLogger.isSimulationMode)(this.adapter)) {
+      const isDe = this.adapter.config.language === "de";
+      const targetLabel = `${isCoil ? "Coil" : "Holding"} ${register}`;
+      const requestedVal = isCoil ? coilVal : rounded;
+      (0, import_logger.writeLog)(
+        `[SIMULATION] Modbus write blocked: ${targetLabel} -> ${String(requestedVal)}`,
+        "info",
+        this.adapter
+      );
+      await (0, import_decisionLogger.recordDecision)(this.adapter, {
+        rule: "Modbus",
+        outcome: "simulated",
+        channel: "simulation",
+        target: targetLabel,
+        requestedValue: requestedVal,
+        confirmedValue: null,
+        summary: isDe ? `W\xFCrde Modbus ${targetLabel} auf ${String(requestedVal)} setzen.` : `Would write Modbus ${targetLabel} to ${String(requestedVal)}.`
+      });
+      return;
+    }
     return this.enqueue(async () => {
       var _a;
       const client = new import_modbus_serial.default();

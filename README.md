@@ -103,6 +103,16 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- Added new `@iobroker/web-components` PV Surplus Cockpit (`<luxtronik-pv-cockpit>`) backed by the new virtual state `Information.17_PV_Surplus.pv_status_json` (`src/pvManager.ts`, `src/mapping/info.ts`), displaying live Grid/Battery/WP power flow, calculated surplus, thresholds with countdown timers, base vs. boost setpoints, sensor freshness, sunset/night lock status, and plain-text explanations
+- Added configuration validator & live PV sign/unit preview (`src/configValidator.ts`, `src/main.ts`, `src/scripts/generateConfig.ts`): new `validateConfig` button checks foreign sensor existence, types, units, freshness, threshold/voltage plausibility, custom naming collisions, and native EEPROM write usage; new `getPvPreview` (`imageSendTo`) renders a live SVG balance preview directly in the PV panel
+- Added decision & simulation log (`src/decisionLogger.ts`, `Information.08_OperatingState.decision_log_json`) and central Simulation / Dry-Run mode (`operation_mode: "simulation"`): evaluates all automation rules on live telemetry while centrally blocking and logging TCP/EEPROM (`src/rawFunctions.ts`), Modbus TCP (`src/modbusManager.ts`), external relay/ZIP (`src/zipManager.ts`), and `syncConfigValue` (`src/main.ts`) hardware writes; integrated an interactive, filterable decision log panel into `<luxtronik-cycle-timeline>`
+- Added time-weighted electricity & heat cost calculation (`src/costManager.ts`, `src/copManager.ts`, `Information.16_Efficiency.Costs.*`) supporting fixed tariffs, dynamic external price datapoints (e.g. Tibber/aWATTar in `€/kWh` or `ct/kWh`), and optional foregone PV feed-in tariff valuation; extended `<luxtronik-cop-cockpit>` with Today/Month/Year electricity costs, `ct/kWh` heat costs, and Heating vs. Hot Water comparison
+- Added Beginner / Expert view toggle (`expert_mode` in `io-package.json` and `src/scripts/generateConfig.ts`) hiding advanced registers, protection timers, factors, and custom values by default while keeping operating mode and safety warnings always visible
+- Expanded the Mocha regression test suite in `src/main.test.ts` to cover `pv_status_json`, configuration validation, PV live SVG preview, decision logging & deduplication, central Simulation Mode hardware write blocking, and time-weighted cost calculation
+
 ### 2.0.1 (2026-12-03)
 
 - Hardened ZIP shutoff handling and timer safety in `src/zipManager.ts`: prevented state-change feedback loops on failed stops by always acknowledging `Activate_Zip` (`ack: true`), keeping unconfirmed stops visible via `Virtual_ZIP_Status = true`, and scheduling bounded backoff retries (max. 3 attempts: 5 s / 10 s / 15 s); guaranteed automatic shutoff timers independently of database/display state writes (`Virtual_ZIP_Remaining_Time`) and replaced existing timers only after scheduling the new timer

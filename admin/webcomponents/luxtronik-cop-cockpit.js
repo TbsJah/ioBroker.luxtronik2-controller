@@ -1,7 +1,7 @@
 /**
  * <luxtronik-cop-cockpit>
- * Moderne COP-, EER- & JAZ-Übersicht mit Hero-KPIs, Zeilen-Karten und realistischer WW-Farbskala
- * für `@iobroker/web-components`.
+ * Moderne COP-, EER-, JAZ- & Kosten-Übersicht (zeitgewichtete Stromkosten, ct/kWh Wärme,
+ * Vergleich Heizen vs. Warmwasser) für `@iobroker/web-components`.
  */
 import { LuxtronikBaseCard } from './luxtronik-base.js';
 
@@ -38,6 +38,7 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 			cooling_7d: 'Information.16_Efficiency.Cooling.cop_cooling_7d',
 			cooling_month: 'Information.16_Efficiency.Cooling.cop_cooling_month',
 			cooling_year: 'Information.16_Efficiency.Cooling.cop_cooling_year',
+			costSummaryJson: 'Information.16_Efficiency.Costs.cost_summary_json',
 			energyCooling: 'Information.13_Cooling.energy_cooling',
 			thermalCooling: 'Information.13_Cooling.thermalenergy_cooling',
 			hoursCooling: 'Information.13_Cooling.hours_cooling',
@@ -79,6 +80,22 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 		return '#06b6d4';
 	}
 
+	_fmtEur(val) {
+		const n = this._toNum(val);
+		if (n === null) {
+			return '–';
+		}
+		return `${n.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+	}
+
+	_fmtCt(val) {
+		const n = this._toNum(val);
+		if (n === null) {
+			return '–';
+		}
+		return `${n.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ct/kWh`;
+	}
+
 	_renderBase() {
 		const headerCols = MATRIX_COLS.map(c => `<div class="col-head">${c.label}</div>`).join('');
 		const rowCards = MATRIX_ROWS.map(row => {
@@ -113,6 +130,8 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 					--lux-pv: #eab308;
 					--lux-ok: #22c55e;
 					--lux-cool: #38bdf8;
+					--lux-hz: #f97316;
+					--lux-ww: #3b82f6;
 					display: block;
 					width: 100%;
 					height: 100%;
@@ -270,6 +289,71 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 					border-radius: 999px;
 					transition: width 0.35s ease, background-color 0.35s ease;
 				}
+
+				.cost-section {
+					border-top: 1px solid var(--lux-border);
+					padding-top: 9px;
+					display: flex;
+					flex-direction: column;
+					gap: 7px;
+				}
+
+				.cost-head {
+					display: flex;
+					justify-content: space-between;
+					align-items: center;
+					gap: 8px;
+					flex-wrap: wrap;
+					font-size: 0.72rem;
+				}
+
+				.cost-title { font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.78; }
+				.cost-tariff { opacity: 0.76; font-variant-numeric: tabular-nums; }
+
+				.cost-grid {
+					display: grid;
+					grid-template-columns: repeat(3, minmax(0, 1fr));
+					gap: 7px;
+				}
+
+				.cost-card {
+					background: var(--lux-surface);
+					border: 1px solid var(--lux-border);
+					border-radius: 9px;
+					padding: 7px 9px;
+					display: flex;
+					flex-direction: column;
+					gap: 2px;
+				}
+
+				.cost-sub {
+					font-size: 0.69rem;
+					opacity: 0.74;
+					font-variant-numeric: tabular-nums;
+				}
+
+				.compare-grid {
+					display: grid;
+					grid-template-columns: repeat(2, minmax(0, 1fr));
+					gap: 7px;
+				}
+
+				.compare-card {
+					background: var(--lux-surface);
+					border: 1px solid var(--lux-border);
+					border-left: 3px solid var(--cmp-accent);
+					border-radius: 9px;
+					padding: 6px 9px;
+					display: flex;
+					justify-content: space-between;
+					align-items: center;
+					gap: 8px;
+					font-size: 0.74rem;
+					font-variant-numeric: tabular-nums;
+				}
+
+				.compare-left { font-weight: 600; }
+				.compare-right { text-align: right; display: flex; flex-direction: column; gap: 1px; }
 			</style>
 
 			<div class="card">
@@ -305,9 +389,107 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 				</div>
 
 				<div class="rows-wrap">${rowCards}</div>
+
+				<div class="cost-section hidden" data-ref="costSection">
+					<div class="cost-head">
+						<span class="cost-title">Strom- & Wärmekosten</span>
+						<span class="cost-tariff" data-ref="costTariff">–</span>
+					</div>
+
+					<div class="cost-grid">
+						<div class="cost-card">
+							<span class="kpi-lbl">Heute</span>
+							<span class="kpi-val" data-ref="costToday">–</span>
+							<span class="cost-sub" data-ref="costTodayHeat">Wärme: –</span>
+						</div>
+						<div class="cost-card">
+							<span class="kpi-lbl">Monat</span>
+							<span class="kpi-val" data-ref="costMonth">–</span>
+							<span class="cost-sub" data-ref="costMonthHeat">Wärme: –</span>
+						</div>
+						<div class="cost-card">
+							<span class="kpi-lbl">Jahr</span>
+							<span class="kpi-val" data-ref="costYear">–</span>
+							<span class="cost-sub" data-ref="costYearHeat">Wärme: –</span>
+						</div>
+					</div>
+
+					<div class="compare-grid">
+						<div class="compare-card" style="--cmp-accent: var(--lux-hz)">
+							<span class="compare-left">🔥 Heizen (Monat)</span>
+							<div class="compare-right">
+								<strong data-ref="cmpHzEur">–</strong>
+								<span class="cost-sub" data-ref="cmpHzHeat">–</span>
+							</div>
+						</div>
+						<div class="compare-card" style="--cmp-accent: var(--lux-ww)">
+							<span class="compare-left">💧 Warmwasser (Monat)</span>
+							<div class="compare-right">
+								<strong data-ref="cmpWwEur">–</strong>
+								<span class="cost-sub" data-ref="cmpWwHeat">–</span>
+							</div>
+						</div>
+					</div>
+				</div>
 			</div>
 		`;
 		this.shadowRoot.appendChild(tpl.content.cloneNode(true));
+	}
+
+	_updateCosts() {
+		const r = this._refs;
+		if (!r.costSection) {
+			return;
+		}
+		if (this._settings?.showCosts === false) {
+			r.costSection.classList.add('hidden');
+			return;
+		}
+
+		let data = null;
+		const raw = this._values.costSummaryJson;
+		if (typeof raw === 'string' && raw.trim() && raw.trim() !== '{}') {
+			try {
+				data = JSON.parse(raw);
+			} catch {
+				data = null;
+			}
+		}
+
+		if (!data || !data.enabled || !data.categories?.Total) {
+			r.costSection.classList.add('hidden');
+			return;
+		}
+
+		r.costSection.classList.remove('hidden');
+
+		const p = data.pricing;
+		const effCt = (p.effectivePriceEurPerKwh * 100).toFixed(1).replace('.', ',');
+		const pvSuffix =
+			p.pvTariffActive && p.currentPvShare > 0
+				? ` (PV ${Math.round(p.currentPvShare * 100)} % @ ${(p.feedInTariffEurPerKwh * 100).toFixed(1).replace('.', ',')} ct)`
+				: '';
+		const srcLabel = p.source === 'external' ? (p.usedFallbackPrice ? 'Fallback' : 'Dynamisch') : 'Fix';
+		r.costTariff.textContent = `Tarif (${srcLabel}): ${effCt} ct/kWh${pvSuffix}`;
+
+		const tot = data.categories.Total;
+		r.costToday.textContent = this._fmtEur(tot.today?.costEur);
+		r.costTodayHeat.textContent = `Wärme: ${this._fmtCt(tot.today?.heatCostCtPerKwh)}`;
+
+		r.costMonth.textContent = this._fmtEur(tot.month?.costEur);
+		r.costMonthHeat.textContent = `Wärme: ${this._fmtCt(tot.month?.heatCostCtPerKwh)}`;
+
+		r.costYear.textContent = this._fmtEur(tot.year?.costEur);
+		r.costYearHeat.textContent = `Wärme: ${this._fmtCt(tot.year?.heatCostCtPerKwh)}`;
+
+		const hzMonth = data.categories.Heating?.month;
+		const wwMonth = data.categories.HotWater?.month;
+
+		r.cmpHzEur.textContent = `${this._fmtEur(hzMonth?.costEur)} (Heute ${this._fmtEur(data.categories.Heating?.today?.costEur)})`;
+		r.cmpHzHeat.textContent = `Wärme: ${this._fmtCt(hzMonth?.heatCostCtPerKwh)}`;
+
+		r.cmpWwEur.textContent = `${this._fmtEur(wwMonth?.costEur)} (Heute ${this._fmtEur(data.categories.HotWater?.today?.costEur)})`;
+		r.cmpWwHeat.textContent = `Wärme: ${this._fmtCt(wwMonth?.heatCostCtPerKwh)}`;
 	}
 
 	_updateView() {
@@ -349,7 +531,6 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 			r.subtitle.textContent = 'Arbeitszahlen nach Zeitraum';
 		}
 
-		// Kühl-Zeile nur anzeigen, wenn aktiviert und Cooling-Daten vorhanden sind
 		const hasCoolingData =
 			isCoolingMode ||
 			[
@@ -392,6 +573,8 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 		r.thermalTotal.textContent = th !== null ? `${Math.round(th).toLocaleString('de-DE')} kWh` : '–';
 		r.energyTotal.textContent = el !== null ? `${Math.round(el).toLocaleString('de-DE')} kWh` : '–';
 		r.lifetimeJaz.textContent = th !== null && el !== null && el > 0 ? (th / el).toFixed(2) : '–';
+
+		this._updateCosts();
 	}
 }
 

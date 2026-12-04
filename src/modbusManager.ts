@@ -1,4 +1,5 @@
 import ModbusRTU from 'modbus-serial';
+import { isSimulationMode, recordDecision } from './decisionLogger';
 import { writeLog } from './logger';
 import type { LuxtronikAdapter } from './types';
 
@@ -369,6 +370,29 @@ export class ModbusManager {
 		}
 
 		const { rounded, wireValue, coilVal } = this.validateWriteInput(register, value, isCoil);
+
+		if (isSimulationMode(this.adapter)) {
+			const isDe = (this.adapter.config as unknown as Record<string, unknown>).language === 'de';
+			const targetLabel = `${isCoil ? 'Coil' : 'Holding'} ${register}`;
+			const requestedVal = isCoil ? coilVal : rounded;
+			writeLog(
+				`[SIMULATION] Modbus write blocked: ${targetLabel} -> ${String(requestedVal)}`,
+				'info',
+				this.adapter,
+			);
+			await recordDecision(this.adapter, {
+				rule: 'Modbus',
+				outcome: 'simulated',
+				channel: 'simulation',
+				target: targetLabel,
+				requestedValue: requestedVal,
+				confirmedValue: null,
+				summary: isDe
+					? `Würde Modbus ${targetLabel} auf ${String(requestedVal)} setzen.`
+					: `Would write Modbus ${targetLabel} to ${String(requestedVal)}.`,
+			});
+			return;
+		}
 
 		return this.enqueue(async () => {
 			const client = new ModbusRTU();

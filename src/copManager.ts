@@ -1,3 +1,4 @@
+import { processCostData } from './costManager';
 import { writeLog } from './logger';
 import { getDpPath } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
@@ -513,6 +514,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			initializedAdapters.add(adapter);
 			await handleTimeRollover(adapter);
 			await ensureInitialSnapshots(adapter);
+			await processCostData(adapter);
 			return;
 		}
 
@@ -642,6 +644,9 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 
 		// 7. LIVE COP / EER BERECHNEN UND SCHREIBEN
 		await Promise.all(COP_CATEGORIES.map(cat => calculateAndWriteCop(adapter, cat)));
+
+		// 8. ZEITGEWICHTETE STROM- & WÄRMEKOSTEN BERECHNEN
+		await processCostData(adapter);
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`Fehler bei der COP-Berechnung: ${msg}`, 'error');

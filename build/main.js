@@ -33,6 +33,7 @@ var import_modbusManager = require("./modbusManager");
 var import_notificationManager = require("./notificationManager");
 var import_objectManager = require("./objectManager");
 var import_pvManager = require("./pvManager");
+var import_configValidator = require("./configValidator");
 var import_heatingCircuitManager = require("./heatingCircuitManager");
 var import_historyConfigurator = require("./historyConfigurator");
 var import_rawFunctions = require("./rawFunctions");
@@ -41,6 +42,7 @@ var import_svgGenerator = require("./svgGenerator");
 var import_updateManager = require("./updateManager");
 var import_virtualStates = require("./virtualStates");
 var import_zipManager = require("./zipManager");
+var import_decisionLogger = require("./decisionLogger");
 const ENERGY_RESET_CONFIRM_POLLS = 3;
 const SHUTDOWN_TIMEOUT_MS = 4e3;
 const CYCLE_EXTEND_APPROACH_MARGIN_K = 0.5;
@@ -151,6 +153,36 @@ class Luxtronik2Controller extends utils.Adapter {
         }
       } catch (err) {
         this.log.error(`Error generating heat curve: ${err.message}`);
+      }
+    } else if (obj.command === "validateConfig") {
+      try {
+        const payload = obj.message && typeof obj.message === "object" ? obj.message : void 0;
+        const report = await (0, import_configValidator.validateAdapterConfig)(this, payload);
+        if (obj.callback) {
+          this.sendTo(
+            obj.from,
+            obj.command,
+            report.ok ? { result: report.summaryText } : { error: report.summaryText },
+            obj.callback
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.log.error(`Error validating configuration: ${msg}`);
+        if (obj.callback) {
+          this.sendTo(obj.from, obj.command, { error: msg }, obj.callback);
+        }
+      }
+    } else if (obj.command === "getPvPreview") {
+      try {
+        const payload = obj.message && typeof obj.message === "object" ? obj.message : {};
+        const preview = await (0, import_configValidator.generatePvPreviewSvg)(this, payload);
+        if (obj.callback) {
+          this.sendTo(obj.from, obj.command, preview.base64DataUri, obj.callback);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.log.error(`Error generating PV preview SVG: ${msg}`);
       }
     }
   }
@@ -273,6 +305,7 @@ class Luxtronik2Controller extends utils.Adapter {
     await (0, import_objectManager.cleanupCustomStates)(this, adapterObjects);
     await (0, import_objectManager.cleanupEmptyFolders)(this, adapterObjects);
     await (0, import_objectManager.ensureAllObjectsExist)(this, adapterObjects);
+    await (0, import_decisionLogger.initDecisionLog)(this);
     await (0, import_objectManager.ensureCustomObjectsExist)(this, adapterObjects);
     (0, import_backupManager.initAutoBackup)(this);
     await this.subscribeStatesAsync("Information.12_SystemInfo.check_firmware");
@@ -310,7 +343,7 @@ class Luxtronik2Controller extends utils.Adapter {
     this.subscribeStates("*");
     try {
       await this.updateData();
-      if (!isReadOnly) {
+      if (!isReadOnly && !(0, import_decisionLogger.isSimulationMode)(this)) {
         await (0, import_zipManager.recoverZipAfterCrash)(this);
         await (0, import_zipManager.disableHardwareZipTimer)(this);
       }
@@ -449,6 +482,44 @@ class Luxtronik2Controller extends utils.Adapter {
       return;
     }
     if (val === void 0 || val === null) {
+      return;
+    }
+    if ((0, import_decisionLogger.isSimulationMode)(this)) {
+      const isDe = config.language === "de";
+      const keyStr = String(mappingKey);
+      const labelMap = {
+        temperature_hot_water_target: { de: "Warmwasser-Sollwert", en: "Hot water target", unit: " \xB0C" },
+        heating_temperature: { de: "Heizungs-Offset", en: "Heating offset", unit: " K" },
+        heating_system_circ_pump_voltage_minimal: {
+          de: "HUP-Minimalspannung",
+          en: "HUP min voltage",
+          unit: " V"
+        },
+        heating_system_circ_pump_voltage_nominal: {
+          de: "HUP-Nominalspannung",
+          en: "HUP nominal voltage",
+          unit: " V"
+        },
+        heating_curve_end_point: { de: "Heizkurven-Endpunkt", en: "Heating curve endpoint", unit: " \xB0C" },
+        heating_curve_parallel_offset: {
+          de: "Heizkurven-Fu\xDFpunkt",
+          en: "Heating curve base point",
+          unit: " \xB0C"
+        }
+      };
+      const meta = labelMap[keyStr];
+      const displayTarget = meta ? isDe ? meta.de : meta.en : keyStr;
+      const unit = meta ? meta.unit : "";
+      (0, import_logger.writeLog)(`[SIMULATION] Would set ${keyStr} to ${String(val)}${unit} (blocked).`, "info", this);
+      await (0, import_decisionLogger.recordDecision)(this, {
+        rule: "System",
+        outcome: "simulated",
+        channel: "simulation",
+        target: keyStr,
+        requestedValue: typeof val === "string" || typeof val === "number" || typeof val === "boolean" ? val : String(val),
+        confirmedValue: null,
+        summary: isDe ? `W\xFCrde ${displayTarget} auf ${String(val)}${unit} setzen.` : `Would set ${displayTarget} to ${String(val)}${unit}.`
+      });
       return;
     }
     if (typeof val === "number" && !Number.isFinite(val)) {
@@ -746,6 +817,16 @@ class Luxtronik2Controller extends utils.Adapter {
       return;
     }
     await this.syncConfigValue("heating_temperature", targetOffset);
+    await (0, import_decisionLogger.recordDecision)(this, {
+      rule: reason === "ForcedHeating" ? "Action" : "CycleOpt",
+      outcome: (0, import_decisionLogger.isSimulationMode)(this) ? "simulated" : "applied",
+      channel: (0, import_decisionLogger.isSimulationMode)(this) ? "simulation" : this.isShiModbusActive() ? "modbus" : "tcp",
+      target: "heating_temperature",
+      requestedValue: targetOffset,
+      confirmedValue: (0, import_decisionLogger.isSimulationMode)(this) ? null : targetOffset,
+      summary: this.config.language === "de" ? `${(0, import_decisionLogger.isSimulationMode)(this) ? "W\xFCrde Heiztakt anheben" : "Heiztakt angehoben"} (${reason}): Parallelverschiebung auf +${targetOffset} K.` : `${(0, import_decisionLogger.isSimulationMode)(this) ? "Would boost heating cycle" : "Heating cycle boosted"} (${reason}): Offset set to +${targetOffset} K.`,
+      metrics: { deltaK: deltaK != null ? deltaK : 0, targetOffset }
+    });
     this.forcedHeatingBoostActive = true;
     this.forcedHeatingReason = reason;
     await this.updateAdapterOverrideStates();
@@ -819,6 +900,15 @@ class Luxtronik2Controller extends utils.Adapter {
     }
     forceSoll = Math.min(70, Math.max(30, Math.round(forceSoll * 10) / 10));
     await this.syncConfigValue("temperature_hot_water_target", forceSoll);
+    await (0, import_decisionLogger.recordDecision)(this, {
+      rule: "CycleOpt",
+      outcome: (0, import_decisionLogger.isSimulationMode)(this) ? "simulated" : "applied",
+      channel: (0, import_decisionLogger.isSimulationMode)(this) ? "simulation" : "tcp",
+      target: "temperature_hot_water_target",
+      requestedValue: forceSoll,
+      confirmedValue: (0, import_decisionLogger.isSimulationMode)(this) ? null : forceSoll,
+      summary: this.config.language === "de" ? `${(0, import_decisionLogger.isSimulationMode)(this) ? "W\xFCrde Warmwasser ankoppeln" : "Warmwasser angekoppelt"}: Zieltemperatur tempor\xE4r auf ${forceSoll} \xB0C.` : `${(0, import_decisionLogger.isSimulationMode)(this) ? "Would couple hot water" : "Hot water coupled"}: Target temporarily set to ${forceSoll} \xB0C.`
+    });
     if (this.forcedWwOriginalTarget === null) {
       this.forcedWwOriginalTarget = nextOriginalTarget;
     }
@@ -1437,6 +1527,7 @@ class Luxtronik2Controller extends utils.Adapter {
       if (!callbackInvoked) {
         callbackInvoked = true;
         (0, import_logger.unregisterLogger)(this);
+        (0, import_decisionLogger.clearDecisionLog)(this);
         callback();
       }
     };

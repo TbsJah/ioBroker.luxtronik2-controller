@@ -1,0 +1,512 @@
+import { writeLog } from './logger';
+import { getPvStatusSnapshot, isPvBoostActive } from './pvManager';
+import { getDpPath } from './stateMapping';
+import type { LuxtronikAdapter } from './types';
+
+/** Kostenkategorie für die COP- und Kostenaufteilung */
+export type CostCategory = 'Total' | 'Heating' | 'HotWater' | 'Cooling';
+/** Betrachteter Zeitraum für Energiekosten */
+export type CostTimeframe = 'today' | '7d' | 'month' | 'year';
+
+/** Kennzahlen zu Kosten und erzeugter/bezogener Energie für einen bestimmten Zeitraum */
+export interface CostPeriodMetrics {
+	/** Aufgelaufene Kosten in Euro */
+	costEur: number;
+	/** Bezogene elektrische Energie in kWh */
+	powerKwh: number;
+	/** Erzeugte thermische Energie in kWh */
+	thermalKwh: number;
+	/** Kosten je kWh erzeugter Wärme in Cent (null, wenn noch keine Wärme erzeugt wurde) */
+	heatCostCtPerKwh: number | null;
+	/** Effektiver gewichteter Durchschnittspreis je kWh Strom in Cent */
+	avgElecPriceCtPerKwh: number | null;
+}
+
+/** Strukturierte Momentaufnahme aller Kosten- und Preiskennzahlen */
+export interface CostSummarySnapshot {
+	/** Gibt an, ob die Kostenberechnung aktiv ist */
+	enabled: boolean;
+	/** Zeitstempel der letzten Berechnung in ms */
+	updatedAt: number;
+	/** Verwendete Währungseinheit (z. B. '€') */
+	currency: string;
+	/** Preis- und Tarifparameter der aktuellen Berechnung */
+	pricing: {
+		/** Quelle des Strompreises (Festpreis oder externer Datenpunkt) */
+		source: 'fixed' | 'external';
+		/** Reiner Netzbezugspreis in €/kWh */
+		gridPriceEurPerKwh: number;
+		/** Entgangene Einspeisevergütung für PV-Strom in €/kWh */
+		feedInTariffEurPerKwh: number;
+		/** Gibt an, ob der PV-Eigenverbrauchstarif berücksichtigt wird */
+		pvTariffActive: boolean;
+		/** Berechneter PV-Deckungsanteil (0..1) */
+		currentPvShare: number;
+		/** Zeitgewichteter effektiver Strompreis in €/kWh */
+		effectivePriceEurPerKwh: number;
+		/** Gibt an, ob mangels externer Daten auf den Fallback-Preis zurückgegriffen wurde */
+		usedFallbackPrice: boolean;
+	};
+	/** Kosten- und Energiekennzahlen aufgeteilt nach Kategorie und Zeitraum */
+	categories: Record<CostCategory, Record<CostTimeframe, CostPeriodMetrics>>;
+}
+
+interface CostHistoryEntry {
+	date: string;
+	cost: number;
+	power: number;
+	thermal: number;
+}
+
+const CATEGORIES: CostCategory[] = ['Total', 'Heating', 'HotWater', 'Cooling'];
+const COST_BUCKET_PREFIX = 'hidden.cop_buckets';
+const ensuredObjectsByAdapter = new WeakSet<LuxtronikAdapter>();
+
+function parseNumber(val: unknown, fallback: number): number {
+	if (typeof val === 'number' && Number.isFinite(val)) {
+		return val;
+	}
+	if (typeof val === 'string' && val.trim() !== '') {
+		const parsed = Number(val.trim().replace(',', '.'));
+		if (Number.isFinite(parsed)) {
+			return parsed;
+		}
+	}
+	return fallback;
+}
+
+function roundTo(val: number, digits = 4): number {
+	const factor = Math.pow(10, digits);
+	return Math.round(val * factor) / factor;
+}
+
+function getLocalDateStr(date = new Date()): string {
+	const y = date.getFullYear();
+	const m = String(date.getMonth() + 1).padStart(2, '0');
+	const d = String(date.getDate()).padStart(2, '0');
+	return `${y}-${m}-${d}`;
+}
+
+async function readStateNumber(adapter: LuxtronikAdapter, id: string): Promise<number | null> {
+	const st = await adapter.getStateAsync(id);
+	if (!st || st.val === null || st.val === undefined || st.val === '') {
+		return null;
+	}
+	const num = parseNumber(st.val, NaN);
+	return Number.isFinite(num) ? num : null;
+}
+
+/**
+ * Stellt einmalig pro Adapter-Start sicher, dass alle versteckten Kosten-Bucket-Objekte existieren.
+ *
+ * @param adapter Die laufende Adapter-Instanz.
+ */
+async function ensureCostBucketObjects(adapter: LuxtronikAdapter): Promise<void> {
+	if (ensuredObjectsByAdapter.has(adapter)) {
+		return;
+	}
+
+	await adapter.setObjectNotExistsAsync('hidden', {
+		type: 'folder',
+		common: { name: 'Internal persistent adapter state' },
+		native: {},
+	});
+	await adapter.setObjectNotExistsAsync(COST_BUCKET_PREFIX, {
+		type: 'channel',
+		common: { name: 'COP & Cost buckets' },
+		native: {},
+	});
+	await adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.cost_last_date`, {
+		type: 'state',
+		common: { name: 'Last cost rollover date', type: 'string', role: 'text', read: true, write: false },
+		native: {},
+	});
+
+	for (const cat of CATEGORIES) {
+		const numericIds = [
+			`${cat}_cost_absolute`,
+			`${cat}_cost_last_power`,
+			`${cat}_cost_start_today`,
+			`${cat}_cost_start_month`,
+			`${cat}_cost_start_year`,
+			`${cat}_cost_power_start_today`,
+			`${cat}_cost_power_start_month`,
+			`${cat}_cost_power_start_year`,
+			`${cat}_cost_thermal_start_today`,
+			`${cat}_cost_thermal_start_month`,
+			`${cat}_cost_thermal_start_year`,
+		];
+		for (const suffix of numericIds) {
+			await adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.${suffix}`, {
+				type: 'state',
+				common: { name: suffix, type: 'number', role: 'value', read: true, write: false },
+				native: {},
+			});
+		}
+		await adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`, {
+			type: 'state',
+			common: { name: `${cat} 7d cost history`, type: 'string', role: 'json', read: true, write: false },
+			native: {},
+		});
+	}
+
+	ensuredObjectsByAdapter.add(adapter);
+}
+
+/**
+ * Ermittelt den aktuellen Netzstrompreis (€/kWh), den geschätzten PV-Eigenverbrauchsanteil (0..1)
+ * und den daraus resultierenden effektiven Arbeitspreis (inkl. optionaler entgangener Einspeisevergütung).
+ *
+ * @param adapter Die laufende Adapter-Instanz.
+ * @returns Aktuelle Preis- und PV-Gewichtungsparameter.
+ */
+async function resolveCurrentPricing(adapter: LuxtronikAdapter): Promise<CostSummarySnapshot['pricing']> {
+	const cfg = adapter.config as Record<string, any>;
+	const source: 'fixed' | 'external' = cfg.cop_price_source === 'external' ? 'external' : 'fixed';
+	const fixedPriceEur = Math.max(0, parseNumber(cfg.cop_price_fixed_eur, 0.32));
+	const feedInTariffEur = Math.max(0, parseNumber(cfg.cop_pv_feed_in_tariff_eur, 0.082));
+	const pvTariffActive = cfg.cop_pv_use_feed_in_tariff === true;
+
+	let gridPriceEur = fixedPriceEur;
+	let usedFallbackPrice = false;
+
+	if (source === 'external') {
+		const oid = typeof cfg.cop_price_oid === 'string' ? cfg.cop_price_oid.trim() : '';
+		if (oid) {
+			try {
+				const st = await adapter.getForeignStateAsync(oid);
+				const raw = parseNumber(st?.val, NaN);
+				if (Number.isFinite(raw) && raw >= -2 && raw <= 500) {
+					const unit = cfg.cop_price_unit === 'ct' ? 'ct' : 'eur';
+					const normalizedEur = unit === 'ct' ? raw / 100 : raw;
+					gridPriceEur = Math.max(0, normalizedEur);
+				} else {
+					usedFallbackPrice = true;
+				}
+			} catch {
+				usedFallbackPrice = true;
+			}
+		} else {
+			usedFallbackPrice = true;
+		}
+	}
+
+	let currentPvShare = 0;
+	if (pvTariffActive) {
+		const pvSnap = getPvStatusSnapshot(adapter);
+		if (pvSnap.enabled && pvSnap.sensors.mandatoryFresh) {
+			if (pvSnap.surplus.netGridW >= 0) {
+				// Kein Netzbezug: 100 % der WP-Leistung stammt aus PV / Batterie
+				currentPvShare = 1;
+			} else if (pvSnap.sensors.wpConfigured && pvSnap.surplus.wpPowerW > 50) {
+				// Mischbetrieb: Netzbezug anteilig von der WP-Leistung abziehen
+				const gridImportW = Math.abs(pvSnap.surplus.netGridW);
+				const gridShare = Math.min(1, gridImportW / pvSnap.surplus.wpPowerW);
+				currentPvShare = roundTo(Math.max(0, 1 - gridShare), 3);
+			} else if (isPvBoostActive(adapter)) {
+				currentPvShare = 1;
+			}
+		} else if (isPvBoostActive(adapter)) {
+			currentPvShare = 1;
+		}
+	}
+
+	const effectivePriceEur = pvTariffActive
+		? currentPvShare * feedInTariffEur + (1 - currentPvShare) * gridPriceEur
+		: gridPriceEur;
+
+	return {
+		source,
+		gridPriceEurPerKwh: roundTo(gridPriceEur, 4),
+		feedInTariffEurPerKwh: roundTo(feedInTariffEur, 4),
+		pvTariffActive,
+		currentPvShare: roundTo(currentPvShare, 3),
+		effectivePriceEurPerKwh: roundTo(effectivePriceEur, 4),
+		usedFallbackPrice,
+	};
+}
+
+function buildMetrics(costEur: number, powerKwh: number, thermalKwh: number): CostPeriodMetrics {
+	const safeCost = Math.max(0, roundTo(costEur, 2));
+	const safePower = Math.max(0, roundTo(powerKwh, 2));
+	const safeThermal = Math.max(0, roundTo(thermalKwh, 2));
+
+	return {
+		costEur: safeCost,
+		powerKwh: safePower,
+		thermalKwh: safeThermal,
+		heatCostCtPerKwh: safeThermal > 0.05 ? roundTo((Math.max(0, costEur) / safeThermal) * 100, 2) : null,
+		avgElecPriceCtPerKwh: safePower > 0.01 ? roundTo((Math.max(0, costEur) / safePower) * 100, 2) : null,
+	};
+}
+
+function parseHistory(raw: ioBroker.State | null | undefined): CostHistoryEntry[] {
+	if (!raw || typeof raw.val !== 'string' || raw.val.trim() === '') {
+		return [];
+	}
+	try {
+		const parsed: unknown = JSON.parse(raw.val);
+		if (!Array.isArray(parsed)) {
+			return [];
+		}
+		return parsed.filter(
+			(e): e is CostHistoryEntry =>
+				Boolean(e) &&
+				typeof e === 'object' &&
+				typeof (e as CostHistoryEntry).date === 'string' &&
+				typeof (e as CostHistoryEntry).cost === 'number' &&
+				Number.isFinite((e as CostHistoryEntry).cost) &&
+				typeof (e as CostHistoryEntry).power === 'number' &&
+				Number.isFinite((e as CostHistoryEntry).power) &&
+				typeof (e as CostHistoryEntry).thermal === 'number' &&
+				Number.isFinite((e as CostHistoryEntry).thermal),
+		);
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Berechnet zeitgewichtete Strom- und Wärmekosten anhand der neuen Energie-Deltas
+ * aus `hidden.cop_buckets.<Kategorie>_power_absolute` / `_thermal_absolute` und
+ * publiziert sowohl Einzel-States als auch `cost_summary_json` für `<luxtronik-cop-cockpit>`.
+ *
+ * @param adapter Die laufende Adapter-Instanz.
+ */
+export async function processCostData(adapter: LuxtronikAdapter): Promise<void> {
+	const cfg = adapter.config as Record<string, any>;
+	if (cfg.cop_calculation_active !== true || cfg.cop_cost_active !== true) {
+		return;
+	}
+
+	try {
+		await ensureCostBucketObjects(adapter);
+
+		const pricing = await resolveCurrentPricing(adapter);
+		const now = new Date();
+		const todayStr = getLocalDateStr(now);
+		const lastDateState = await adapter.getStateAsync(`${COST_BUCKET_PREFIX}.cost_last_date`);
+		const lastDateStr = typeof lastDateState?.val === 'string' ? lastDateState.val.trim() : '';
+
+		const isNewDay = Boolean(lastDateStr) && lastDateStr !== todayStr;
+		const isNewMonth = isNewDay && lastDateStr.slice(0, 7) !== todayStr.slice(0, 7);
+		const isNewYear = isNewDay && lastDateStr.slice(0, 4) !== todayStr.slice(0, 4);
+
+		const categoryResults = {} as Record<CostCategory, Record<CostTimeframe, CostPeriodMetrics>>;
+
+		for (const cat of CATEGORIES) {
+			const [
+				absPower,
+				absThermal,
+				prevPower,
+				prevCost,
+				startCostToday,
+				startCostMonth,
+				startCostYear,
+				startPowerToday,
+				startPowerMonth,
+				startPowerYear,
+				startThermalToday,
+				startThermalMonth,
+				startThermalYear,
+				historyState,
+			] = await Promise.all([
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_power_absolute`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_thermal_absolute`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_last_power`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_absolute`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_start_today`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_start_month`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_start_year`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_power_start_today`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_power_start_month`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_power_start_year`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_today`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_month`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_year`),
+				adapter.getStateAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`),
+			]);
+
+			const curPower = absPower ?? 0;
+			const curThermal = absThermal ?? 0;
+			const baseCost = prevCost ?? 0;
+
+			// Beim allerersten Start ohne Referenz kein historisches Riesendelta buchen
+			const deltaPower = prevPower !== null && curPower > prevPower ? curPower - prevPower : 0;
+			const deltaCost = deltaPower * pricing.effectivePriceEurPerKwh;
+			const nextCost = roundTo(baseCost + deltaCost, 6);
+
+			let cStartToday = startCostToday ?? nextCost;
+			let cStartMonth = startCostMonth ?? nextCost;
+			let cStartYear = startCostYear ?? nextCost;
+			let pStartToday = startPowerToday ?? curPower;
+			let pStartMonth = startPowerMonth ?? curPower;
+			let pStartYear = startPowerYear ?? curPower;
+			let tStartToday = startThermalToday ?? curThermal;
+			let tStartMonth = startThermalMonth ?? curThermal;
+			let tStartYear = startThermalYear ?? curThermal;
+
+			let history = parseHistory(historyState);
+			let historyChanged = false;
+
+			if (!lastDateStr) {
+				history = [{ date: todayStr, cost: nextCost, power: curPower, thermal: curThermal }];
+				historyChanged = true;
+			} else if (isNewDay) {
+				// Tageswechsel: aktuelle kumulative Werte als neuen Tagesstart und 7d-Stützpunkt sichern
+				cStartToday = baseCost;
+				pStartToday = prevPower ?? curPower;
+				tStartToday = curThermal;
+
+				if (isNewMonth) {
+					cStartMonth = baseCost;
+					pStartMonth = prevPower ?? curPower;
+					tStartMonth = curThermal;
+				}
+				if (isNewYear) {
+					cStartYear = baseCost;
+					pStartYear = prevPower ?? curPower;
+					tStartYear = curThermal;
+				}
+
+				history.push({
+					date: todayStr,
+					cost: cStartToday,
+					power: pStartToday,
+					thermal: tStartToday,
+				});
+				if (history.length > 7) {
+					history = history.slice(history.length - 7);
+				}
+				historyChanged = true;
+			} else if (history.length === 0) {
+				history = [{ date: todayStr, cost: cStartToday, power: pStartToday, thermal: tStartToday }];
+				historyChanged = true;
+			}
+
+			// Persistente Kosten-Buckets aktualisieren
+			await Promise.all([
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_absolute`, {
+					val: nextCost,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_last_power`, {
+					val: curPower,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_start_today`, {
+					val: cStartToday,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_start_month`, {
+					val: cStartMonth,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_start_year`, {
+					val: cStartYear,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_power_start_today`, {
+					val: pStartToday,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_power_start_month`, {
+					val: pStartMonth,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_power_start_year`, {
+					val: pStartYear,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_today`, {
+					val: tStartToday,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_month`, {
+					val: tStartMonth,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_year`, {
+					val: tStartYear,
+					ack: true,
+				}),
+				...(historyChanged
+					? [
+							adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`, {
+								val: JSON.stringify(history),
+								ack: true,
+							}),
+						]
+					: []),
+			]);
+
+			const oldest7d = history[0] ?? { cost: cStartToday, power: pStartToday, thermal: tStartToday };
+
+			categoryResults[cat] = {
+				today: buildMetrics(nextCost - cStartToday, curPower - pStartToday, curThermal - tStartToday),
+				'7d': buildMetrics(nextCost - oldest7d.cost, curPower - oldest7d.power, curThermal - oldest7d.thermal),
+				month: buildMetrics(nextCost - cStartMonth, curPower - pStartMonth, curThermal - tStartMonth),
+				year: buildMetrics(nextCost - cStartYear, curPower - pStartYear, curThermal - tStartYear),
+			};
+		}
+
+		if (!lastDateStr || isNewDay) {
+			await adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.cost_last_date`, { val: todayStr, ack: true });
+		}
+
+		const summary: CostSummarySnapshot = {
+			enabled: true,
+			updatedAt: Date.now(),
+			currency: '€',
+			pricing,
+			categories: categoryResults,
+		};
+
+		const dpCostToday = getDpPath('cost_total_today');
+		const dpCostMonth = getDpPath('cost_total_month');
+		const dpCostYear = getDpPath('cost_total_year');
+		const dpHeatToday = getDpPath('heat_cost_per_kwh_today');
+		const dpHeatMonth = getDpPath('heat_cost_per_kwh_month');
+		const dpSummary = getDpPath('cost_summary_json');
+
+		const writes: Promise<unknown>[] = [];
+		if (dpCostToday) {
+			writes.push(
+				adapter.setStateChangedAsync(dpCostToday, { val: categoryResults.Total.today.costEur, ack: true }),
+			);
+		}
+		if (dpCostMonth) {
+			writes.push(
+				adapter.setStateChangedAsync(dpCostMonth, { val: categoryResults.Total.month.costEur, ack: true }),
+			);
+		}
+		if (dpCostYear) {
+			writes.push(
+				adapter.setStateChangedAsync(dpCostYear, { val: categoryResults.Total.year.costEur, ack: true }),
+			);
+		}
+		if (dpHeatToday) {
+			writes.push(
+				adapter.setStateChangedAsync(dpHeatToday, {
+					val: categoryResults.Total.today.heatCostCtPerKwh ?? 0,
+					ack: true,
+				}),
+			);
+		}
+		if (dpHeatMonth) {
+			writes.push(
+				adapter.setStateChangedAsync(dpHeatMonth, {
+					val: categoryResults.Total.month.heatCostCtPerKwh ?? 0,
+					ack: true,
+				}),
+			);
+		}
+		if (dpSummary) {
+			writes.push(adapter.setStateChangedAsync(dpSummary, { val: JSON.stringify(summary), ack: true }));
+		}
+		await Promise.all(writes);
+	} catch (err: unknown) {
+		const msg = err instanceof Error ? err.message : String(err);
+		writeLog(`[Cost] Error processing time-weighted energy costs: ${msg}`, 'error', adapter);
+	}
+}

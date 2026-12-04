@@ -1,4 +1,5 @@
 import { timeStringToSeconds } from './convert';
+import { isSimulationMode, recordDecision } from './decisionLogger';
 import { writeLog } from './logger';
 import { queueWrite } from './rawFunctions';
 import { getDpPath, STATE_MAPPING } from './stateMapping';
@@ -600,6 +601,23 @@ async function stopZipAndDeaerationInternal(
 	isShutdown = false,
 	retryAttempt = 0,
 ): Promise<void> {
+	if (isSimulationMode(adapter)) {
+		const isDe = (adapter.config as Record<string, unknown>).language === 'de';
+		writeLog('[SIMULATION] Would stop ZIP / deaeration (no relay/controller command sent).', 'info', adapter);
+		await recordDecision(adapter, {
+			rule: 'ZIP',
+			outcome: 'simulated',
+			channel: 'simulation',
+			target: 'ZIP',
+			requestedValue: false,
+			confirmedValue: null,
+			summary: isDe
+				? 'Würde Zirkulationspumpe / Entlüftung ausschalten (Simulation).'
+				: 'Would stop circulation pump / deaeration (simulation).',
+		});
+		return;
+	}
+
 	const mode = adapter.config.zip_control_mode || 'controller';
 	const actors = adapter.config.actors || [];
 	const validActors = actors.filter((a: any) => a.zip_external_relay_id && a.zip_external_relay_id.trim() !== '');
@@ -828,6 +846,30 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 
 		if (shuttingDownAdapters.has(adapter)) {
 			await safeUpdateDisplayState(adapter, localId, false, false);
+			return;
+		}
+
+		if (isSimulationMode(adapter)) {
+			const isDe = (adapter.config as Record<string, unknown>).language === 'de';
+			const mode = adapter.config.zip_control_mode || 'controller';
+			const durSec = Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 120;
+			await adapter.setState(localId, { val: false, ack: true });
+			writeLog(
+				`[SIMULATION] Would activate ZIP (${mode}) for ${durSec} s (no relay/controller command sent).`,
+				'info',
+				adapter,
+			);
+			await recordDecision(adapter, {
+				rule: 'ZIP',
+				outcome: 'simulated',
+				channel: 'simulation',
+				target: `ZIP (${mode})`,
+				requestedValue: durSec,
+				confirmedValue: null,
+				summary: isDe
+					? `Würde Zirkulationspumpe (Modus: ${mode}) für ${durSec} s einschalten (Simulation).`
+					: `Would activate circulation pump (mode: ${mode}) for ${durSec} s (simulation).`,
+			});
 			return;
 		}
 
@@ -1208,6 +1250,10 @@ export async function checkAndHandleMotionSensor(
  * @param adapter Die aktuelle Adapter-Instanz.
  */
 export async function disableHardwareZipTimer(adapter: LuxtronikAdapter): Promise<void> {
+	if (isSimulationMode(adapter)) {
+		writeLog('[SIMULATION] Skipped disableHardwareZipTimer() on startup.', 'info', adapter);
+		return;
+	}
 	const config = adapter.config;
 
 	// Bei Modbus-Steuerung müssen wir die internen Timer nicht anfassen

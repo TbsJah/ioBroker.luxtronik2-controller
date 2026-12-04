@@ -22,6 +22,7 @@ __export(actionHandlers_exports, {
   handleZwangswarmwasser: () => handleZwangswarmwasser
 });
 module.exports = __toCommonJS(actionHandlers_exports);
+var import_decisionLogger = require("./decisionLogger");
 var import_logger = require("./logger");
 var import_pvManager = require("./pvManager");
 var import_stateMapping = require("./stateMapping");
@@ -54,6 +55,14 @@ async function handleZwangswarmwasser(adapter, id) {
     ]);
     const wwIst = readFiniteNumber(wwIstState);
     if (wwIst === null || wwIst < CONSTANTS.MIN_PLAUSIBLE_WW_TEMP || wwIst > CONSTANTS.MAX_PLAUSIBLE_WW_TEMP) {
+      await (0, import_decisionLogger.recordDecision)(adapter, {
+        rule: "Action",
+        outcome: "blocked",
+        channel: "none",
+        target: "temperature_hot_water_target",
+        summary: "Zwangswarmwasser abgebrochen: Warmwasser-Istwert fehlt oder ist unplausibel.",
+        reason: `wwIst=${String(wwIstState == null ? void 0 : wwIstState.val)}`
+      });
       (0, import_logger.writeLog)(
         `Forced hot water: Aborted - Actual hot water temperature is missing or implausible (${String(wwIstState == null ? void 0 : wwIstState.val)}).`,
         "warn"
@@ -67,6 +76,16 @@ async function handleZwangswarmwasser(adapter, id) {
     const forceSoll = Math.min(CONSTANTS.MAX_WW_TARGET, Math.max(CONSTANTS.MIN_WW_TARGET, rawForceSoll));
     const nextOriginalTarget = adapter.config.idle_defaults_aktiv === true || (0, import_pvManager.isPvBoostActive)(adapter) ? fallbackWw : wwSoll;
     await adapter.syncConfigValue("temperature_hot_water_target", forceSoll);
+    await (0, import_decisionLogger.recordDecision)(adapter, {
+      rule: "Action",
+      outcome: (0, import_decisionLogger.isSimulationMode)(adapter) ? "simulated" : "applied",
+      channel: (0, import_decisionLogger.isSimulationMode)(adapter) ? "simulation" : "tcp",
+      target: "temperature_hot_water_target",
+      requestedValue: forceSoll,
+      confirmedValue: (0, import_decisionLogger.isSimulationMode)(adapter) ? null : forceSoll,
+      summary: (0, import_decisionLogger.isSimulationMode)(adapter) ? `W\xFCrde Zwangswarmwasser ausl\xF6sen: Sollwert auf ${forceSoll} \xB0C.` : `Zwangswarmwasser ausgel\xF6st: Sollwert tempor\xE4r auf ${forceSoll} \xB0C gesetzt.`,
+      metrics: { wwIst, wwHyst }
+    });
     if (adapter.forcedWwOriginalTarget === null || adapter.forcedWwOriginalTarget === void 0) {
       adapter.forcedWwOriginalTarget = nextOriginalTarget;
     }

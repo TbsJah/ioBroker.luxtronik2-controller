@@ -36,6 +36,7 @@ __export(rawFunctions_exports, {
 });
 module.exports = __toCommonJS(rawFunctions_exports);
 var net = __toESM(require("node:net"));
+var import_decisionLogger = require("./decisionLogger");
 var import_logger = require("./logger");
 var import_stateMapping = require("./stateMapping");
 var import_utils = require("./utils");
@@ -106,6 +107,20 @@ function validateWriteArgs(cmd, val) {
 }
 async function writePumpSafe(adapter, cmd, val) {
   const { paramId, value } = validateWriteArgs(cmd, val);
+  if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
+    const isDe = adapter.config.language === "de";
+    (0, import_logger.writeLog)(`[SIMULATION] TCP/EEPROM write blocked: Register ${paramId} -> ${value}`, "info", adapter);
+    await (0, import_decisionLogger.recordDecision)(adapter, {
+      rule: "TCP",
+      outcome: "simulated",
+      channel: "simulation",
+      target: `P${paramId}`,
+      requestedValue: value,
+      confirmedValue: null,
+      summary: isDe ? `W\xFCrde Luxtronik-Parameter P${paramId} auf ${value} setzen (Simulation).` : `Would write Luxtronik parameter P${paramId} to ${value} (simulation).`
+    });
+    return;
+  }
   if (adapter.currentRawParams && adapter.currentRawParams[paramId] === value) {
     if (adapter.isDebugLogActive) {
       (0, import_logger.writeLog)(
@@ -243,6 +258,22 @@ function writeRawParameter(adapter, paramId, value) {
   } catch (err) {
     return Promise.reject(err instanceof Error ? err : new Error(String(err)));
   }
+  if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
+    (0, import_logger.writeLog)(
+      `[SIMULATION] Raw TCP write blocked: Register ${validated.paramId} -> ${validated.value}`,
+      "info",
+      adapter
+    );
+    return (0, import_decisionLogger.recordDecision)(adapter, {
+      rule: "TCP",
+      outcome: "simulated",
+      channel: "simulation",
+      target: `P${validated.paramId}`,
+      requestedValue: validated.value,
+      confirmedValue: null,
+      summary: `Would write raw TCP parameter P${validated.paramId} to ${validated.value} (simulation).`
+    });
+  }
   return enqueueTcpOperation(
     adapter,
     () => new Promise((resolve, reject) => {
@@ -349,6 +380,20 @@ async function dumpAllRawToLog(adapter) {
 }
 async function queueWrite(adapter, cmd, val) {
   const { paramId, value } = validateWriteArgs(cmd, val);
+  if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
+    const isDe = adapter.config.language === "de";
+    (0, import_logger.writeLog)(`[SIMULATION] Queued TCP write blocked: Register ${paramId} -> ${value}`, "info", adapter);
+    await (0, import_decisionLogger.recordDecision)(adapter, {
+      rule: "TCP",
+      outcome: "simulated",
+      channel: "simulation",
+      target: `P${paramId}`,
+      requestedValue: value,
+      confirmedValue: null,
+      summary: isDe ? `W\xFCrde Luxtronik-Parameter P${paramId} auf ${value} schreiben (Simulation).` : `Would write Luxtronik parameter P${paramId} to ${value} (simulation).`
+    });
+    return;
+  }
   let fw = adapter.systemFirmware || "";
   if (!fw) {
     const fwState = await adapter.getStateAsync("Information.12_SystemInfo.firmware");
