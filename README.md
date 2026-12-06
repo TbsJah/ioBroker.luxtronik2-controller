@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.1.4 (2026-12-06)
 
 - Adjusted firmware write protection in `src/rawFunctions.ts`: write commands are now only blocked for buggy `V1.90.0` and `V2.90.0` firmware releases, while patched versions (`>= V1.90.1` and `>= V2.90.1`) are allowed to write again
 
@@ -139,14 +138,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Added time-weighted electricity & heat cost calculation (`src/costManager.ts`, `src/copManager.ts`, `Information.16_Efficiency.Costs.*`) supporting fixed tariffs, dynamic external price datapoints (e.g. Tibber/aWATTar in `€/kWh` or `ct/kWh`), and optional foregone PV feed-in tariff valuation; extended `<luxtronik-cop-cockpit>` with Today/Month/Year electricity costs, `ct/kWh` heat costs, and Heating vs. Hot Water comparison
 - Added Beginner / Expert view toggle (`expert_mode` in `io-package.json` and `src/scripts/generateConfig.ts`) hiding advanced registers, protection timers, factors, and custom values by default while keeping operating mode and safety warnings always visible
 - Expanded the Mocha regression test suite in `src/main.test.ts` to cover `pv_status_json`, configuration validation, PV live SVG preview, decision logging & deduplication, central Simulation Mode hardware write blocking, and time-weighted cost calculation
-
-### 2.0.1 (2026-12-03)
-
-- Hardened ZIP shutoff handling and timer safety in `src/zipManager.ts`: prevented state-change feedback loops on failed stops by always acknowledging `Activate_Zip` (`ack: true`), keeping unconfirmed stops visible via `Virtual_ZIP_Status = true`, and scheduling bounded backoff retries (max. 3 attempts: 5 s / 10 s / 15 s); guaranteed automatic shutoff timers independently of database/display state writes (`Virtual_ZIP_Remaining_Time`) and replaced existing timers only after scheduling the new timer
-- Fixed concurrent PV evaluations and Compact-Mode instance isolation in `src/pvManager.ts`, `src/actionHandlers.ts`, `src/logger.ts`, and `src/main.ts`: concurrent `evaluatePvBoost()` and `deactivateBoost()` calls now await the actual pending hardware operation and propagate its result or error; moved all PV runtime state, timers, and sensor caches into per-instance `WeakMap` storage (`isPvBoostActive(adapter)`, `isPvWaitingForCycleEnd(adapter)`) and refactored `logger.ts` with per-instance `WeakMap` + `AsyncLocalStorage` contexts (`runWithLoggerContext`, `unregisterLogger`)
-- Unified custom datapoint validation in `src/objectManager.ts`, `src/virtualStates.ts`, and `src/main.ts`: introduced shared `getValidatedCustomStates()` across object creation, cleanup, polling (`updateCustomStates`), and write handling so colliding custom names (e.g. `WW Vorlauf` vs. `WW_Vorlauf`) can no longer overwrite the accepted value during polling
-- Added temporal event debouncing (300 ms window, 1000 ms max wait) for rapid foreign heating circuit sensor updates in `src/heatingCircuitManager.ts` with `dispose()` timer cleanup in `onUnload()`, while keeping `init()` and `onHeatpumpPoll()` immediate
-- Expanded the Mocha regression test suite in `src/main.test.ts` (and enabled `"mocha"` types in `tsconfig.json`) to cover ZIP feedback-loop protection, DB-error-resilient shutoff timers, parallel PV evaluation promises, custom collision protection during polling, two-instance Compact-Mode isolation (PV & logger), and heating circuit debouncing
 
 ## License
 
