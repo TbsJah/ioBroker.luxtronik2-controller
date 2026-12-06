@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.1.5 (2026-12-06)
 
 - Fixed `Information.08_OperatingState.opStateHeatingString` to reflect the active Modbus heating parallel shift (`Holding 23` / SHI `10002`) when `sync_modbus_holding_23` is enabled, instead of displaying a stale controller EEPROM offset (`rawParams[1]`) on Legacy Modbus systems (e.g. V2.90.1)
 - Fixed V3.9x SHI Modbus reading for heating parallel shift (`Settings.02_Heating.heating_temperature` / `10002`) to check SHI mode register `10000 === 2` first, preventing an inactive `0 °C` SHI register from overwriting the active controller display offset
@@ -135,15 +134,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Updated `<luxtronik-pv-cockpit>` (`admin/webcomponents/luxtronik-pv-cockpit.js`, `.json`): added optional current PV generation tile, automatically hid unconfigured optional sensors (PV generation, battery, WP power), and made all cockpit tiles/sections individually toggleable in the widget settings
 - Updated `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`): switched card styling to a transparent background matching all other `@iobroker/web-components` widgets across light and dark themes
 - Added dedicated startup log output for `operation_mode: 'simulation'` in `src/main.ts`
-
-### 2.1.0 (2026-12-04)
-
-- Added new `@iobroker/web-components` PV Surplus Cockpit (`<luxtronik-pv-cockpit>`) backed by the new virtual state `Information.17_PV_Surplus.pv_status_json` (`src/pvManager.ts`, `src/mapping/info.ts`), displaying live Grid/Battery/WP power flow, calculated surplus, thresholds with countdown timers, base vs. boost setpoints, sensor freshness, sunset/night lock status, and plain-text explanations
-- Added configuration validator & live PV sign/unit preview (`src/configValidator.ts`, `src/main.ts`, `src/scripts/generateConfig.ts`): new `validateConfig` button checks foreign sensor existence, types, units, freshness, threshold/voltage plausibility, custom naming collisions, and native EEPROM write usage; new `getPvPreview` (`imageSendTo`) renders a live SVG balance preview directly in the PV panel
-- Added decision & simulation log (`src/decisionLogger.ts`, `Information.08_OperatingState.decision_log_json`) and central Simulation / Dry-Run mode (`operation_mode: "simulation"`): evaluates all automation rules on live telemetry while centrally blocking and logging TCP/EEPROM (`src/rawFunctions.ts`), Modbus TCP (`src/modbusManager.ts`), external relay/ZIP (`src/zipManager.ts`), and `syncConfigValue` (`src/main.ts`) hardware writes; integrated an interactive, filterable decision log panel into `<luxtronik-cycle-timeline>`
-- Added time-weighted electricity & heat cost calculation (`src/costManager.ts`, `src/copManager.ts`, `Information.16_Efficiency.Costs.*`) supporting fixed tariffs, dynamic external price datapoints (e.g. Tibber/aWATTar in `€/kWh` or `ct/kWh`), and optional foregone PV feed-in tariff valuation; extended `<luxtronik-cop-cockpit>` with Today/Month/Year electricity costs, `ct/kWh` heat costs, and Heating vs. Hot Water comparison
-- Added Beginner / Expert view toggle (`expert_mode` in `io-package.json` and `src/scripts/generateConfig.ts`) hiding advanced registers, protection timers, factors, and custom values by default while keeping operating mode and safety warnings always visible
-- Expanded the Mocha regression test suite in `src/main.test.ts` to cover `pv_status_json`, configuration validation, PV live SVG preview, decision logging & deduplication, central Simulation Mode hardware write blocking, and time-weighted cost calculation
 
 ## License
 
