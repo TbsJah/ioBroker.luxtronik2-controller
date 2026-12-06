@@ -233,6 +233,15 @@ class ModbusManager {
                   }
                   continue;
                 }
+                if (item.legacyIdx === 23) {
+                  const res2 = await client.readHoldingRegisters(1e4, 3);
+                  const mode = res2.data[0];
+                  const raw2 = res2.data[2];
+                  if (mode === 2 && raw2 !== 32767) {
+                    holdings[23] = raw2 > 32767 ? raw2 - 65536 : raw2;
+                  }
+                  continue;
+                }
                 const res = item.fc === "input" ? await client.readInputRegisters(item.shiReg, 1) : await client.readHoldingRegisters(item.shiReg, 1);
                 const raw = res.data[0];
                 if (raw !== 32767) {

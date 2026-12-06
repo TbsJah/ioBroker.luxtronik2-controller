@@ -1898,7 +1898,20 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			await checkAndSendOutageNotifications(this, oldAbschaltungVal, newAbschaltungVal);
 
 			await calculateTemperatureSpread(this);
-			await updateStatusStrings(this, rawValues, hasRawParams ? rawParams : this.currentRawParams);
+
+			// Aktiven Modbus-Offset (Holding 23 / SHI 10002) für opStateHeatingString berücksichtigen:
+			// Im Legacy-Modbus-Modus ist Holding 23 Master, im SHI-Modus nur bei aktivem Mode === 2 gesetzt.
+			const statusRawParams = hasRawParams ? [...rawParams] : [...this.currentRawParams];
+			if (
+				modbusData &&
+				config.modbus_active &&
+				config.sync_modbus_holding_23 === true &&
+				modbusData.holdings[23] !== undefined
+			) {
+				statusRawParams[1] = modbusData.holdings[23];
+			}
+
+			await updateStatusStrings(this, rawValues, statusRawParams);
 			await updateSystemInfos(this, rawValues);
 
 			const bzState = await this.getStateAsync(getDpPath('WP_BZ_akt'));

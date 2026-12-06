@@ -253,6 +253,17 @@ export class ModbusManager {
 									}
 									continue;
 								}
+								// Bei Parallelverschiebung (10002) zuerst SHI-Mode (10000) mitlesen:
+								// Nur wenn Mode === 2 (Offset aktiv), gilt 10002 -> sonst hat das Display (rawParams[1]) Vorrang!
+								if (item.legacyIdx === 23) {
+									const res = await client.readHoldingRegisters(10000, 3);
+									const mode = res.data[0];
+									const raw = res.data[2];
+									if (mode === 2 && raw !== 0x7fff) {
+										holdings[23] = raw > 32767 ? raw - 65536 : raw;
+									}
+									continue;
+								}
 
 								const res =
 									item.fc === 'input'

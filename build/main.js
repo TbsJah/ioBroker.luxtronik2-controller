@@ -1474,7 +1474,11 @@ class Luxtronik2Controller extends utils.Adapter {
       const newAbschaltungVal = newAbschaltungState == null ? void 0 : newAbschaltungState.val;
       await (0, import_notificationManager.checkAndSendOutageNotifications)(this, oldAbschaltungVal, newAbschaltungVal);
       await (0, import_virtualStates.calculateTemperatureSpread)(this);
-      await (0, import_virtualStates.updateStatusStrings)(this, rawValues, hasRawParams ? rawParams : this.currentRawParams);
+      const statusRawParams = hasRawParams ? [...rawParams] : [...this.currentRawParams];
+      if (modbusData && config.modbus_active && config.sync_modbus_holding_23 === true && modbusData.holdings[23] !== void 0) {
+        statusRawParams[1] = modbusData.holdings[23];
+      }
+      await (0, import_virtualStates.updateStatusStrings)(this, rawValues, statusRawParams);
       await (0, import_virtualStates.updateSystemInfos)(this, rawValues);
       const bzState = await this.getStateAsync((0, import_stateMapping.getDpPath)("WP_BZ_akt"));
       const currentBzVal = rawValues[80] !== void 0 ? String(rawValues[80]) : bzState && bzState.val !== null ? String(bzState.val).trim() : "";
