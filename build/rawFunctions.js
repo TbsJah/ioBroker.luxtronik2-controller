@@ -378,6 +378,14 @@ async function dumpAllRawToLog(adapter) {
     (0, import_logger.writeLog)(`Error executing raw dump: ${msg}`, "error");
   }
 }
+function isBlockedFirmware(fw) {
+  const match = fw.match(/(?:^|[^\d])([12])\.90(?:\.(\d+))?(?:[^\d]|$)/);
+  if (!match) {
+    return false;
+  }
+  const patch = match[2] !== void 0 ? parseInt(match[2], 10) : 0;
+  return patch === 0;
+}
 async function queueWrite(adapter, cmd, val) {
   const { paramId, value } = validateWriteArgs(cmd, val);
   if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
@@ -399,8 +407,8 @@ async function queueWrite(adapter, cmd, val) {
     const fwState = await adapter.getStateAsync("Information.12_SystemInfo.firmware");
     fw = typeof (fwState == null ? void 0 : fwState.val) === "string" ? fwState.val : "";
   }
-  if (fw.includes("1.90") || fw.includes("2.90")) {
-    const protectionMsg = `[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabst\xFCrze. Bitte auf <= V X.89 downgraden.`;
+  if (isBlockedFirmware(fw)) {
+    const protectionMsg = `[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please update to >= V X.90.1 or downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabst\xFCrze. Bitte auf >= V X.90.1 updaten oder auf <= V X.89 downgraden.`;
     adapter.log.warn(protectionMsg);
     throw new Error(protectionMsg);
   }

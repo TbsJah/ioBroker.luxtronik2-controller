@@ -457,6 +457,22 @@ export async function dumpAllRawToLog(adapter: LuxtronikAdapter): Promise<void> 
 }
 
 /**
+ * Prüft, ob die Firmware exakt 1.90.0 oder 2.90.0 (bzw. 1.90 / 2.90 ohne Patch > 0) entspricht.
+ * Bugfix-Versionen wie V1.90.1 oder V2.90.1 bleiben zum Schreiben freigegeben.
+ *
+ * @param fw Der Firmware-String der Wärmepumpe (z. B. "V2.90.0", "V2.90.1", "V1.90.0-1234").
+ * @returns true, wenn Schreibbefehle für diese Version blockiert werden müssen.
+ */
+function isBlockedFirmware(fw: string): boolean {
+	const match = fw.match(/(?:^|[^\d])([12])\.90(?:\.(\d+))?(?:[^\d]|$)/);
+	if (!match) {
+		return false;
+	}
+	const patch = match[2] !== undefined ? parseInt(match[2], 10) : 0;
+	return patch === 0;
+}
+
+/**
  * Pushes a hardware write task into a single-threaded execution queue to guarantee transmission safety.
  * Rejects explicitly if firmware write protection blocks the command so callers never acknowledge unwritten values.
  *
@@ -489,8 +505,8 @@ export async function queueWrite(adapter: LuxtronikAdapter, cmd: string | number
 		const fwState = await adapter.getStateAsync('Information.12_SystemInfo.firmware');
 		fw = typeof fwState?.val === 'string' ? fwState.val : '';
 	}
-	if (fw.includes('1.90') || fw.includes('2.90')) {
-		const protectionMsg = `[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabstürze. Bitte auf <= V X.89 downgraden.`;
+	if (isBlockedFirmware(fw)) {
+		const protectionMsg = `[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please update to >= V X.90.1 or downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabstürze. Bitte auf >= V X.90.1 updaten oder auf <= V X.89 downgraden.`;
 		adapter.log.warn(protectionMsg);
 		throw new Error(protectionMsg);
 	}

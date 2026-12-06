@@ -103,6 +103,11 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- Adjusted firmware write protection in `src/rawFunctions.ts`: write commands are now only blocked for buggy `V1.90.0` and `V2.90.0` firmware releases, while patched versions (`>= V1.90.1` and `>= V2.90.1`) are allowed to write again
+
 ### 2.1.3 (2026-12-04)
 
 - Moved the Beginner/Expert mode toggle (`expert_mode`, default `false`) and `Validate configuration & sensors` button into a top toolbar at the top of the _Connection_ tab, and added a dedicated validation button inside the PV panel
