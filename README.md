@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.1.6 (2026-12-07)
 
 - Fixed recurring `Confirmed energy counter reset` log entries for `thermalenergy_total` (and `energy_total`) caused by `updateData()` overwriting the summed total with a `0` raw value before `calculateTotalThermalEnergy()` / `calculateTotalEnergy()` restored it
 
@@ -129,16 +128,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 ### 2.1.2 (2026-12-04)
 
 - Fix Checkbox, include_zwe_in_heating_energy
-
-### 2.1.1 (2026-12-04)
-
-- Improved Admin UI layout (`src/scripts/generateConfig.ts`, `io-package.json`): moved the Beginner/Expert mode toggle (`expert_mode`, default `false`) and a prominent `Validate configuration & sensors` button into a top toolbar at the top of the _Connection_ tab, and added a dedicated validation button inside the PV panel
-- Improved PV surplus configuration (`src/scripts/generateConfig.ts`, `src/pvManager.ts`): fixed German/English labels for separate grid import (`pv_grid_import_dp`) and battery discharge (`pv_battery_discharge_dp`), gated both fields behind explicit checkboxes (`pv_grid_separate_import`, `pv_battery_separate_discharge`) for cleaner bidirectional meter setups, and added an optional display-only current PV generation datapoint (`pv_production_dp`, `pv_production_unit`)
-- Fixed configuration validator (`src/configValidator.ts`): corrected the false-positive native EEPROM warning for hot water / cycle optimization to check Modbus `Holding 5` (`sync_modbus_holding_5`) instead of non-existent `Holding 10`, suppressed false stale-sensor warnings for `0 W` heat pump power during compressor idle, and added validation/SVG preview support for `pv_production_dp`
-- Fixed Snapshot vs. Live separation in Heating Circuits balancing (`src/heatingCircuitManager.ts`, `admin/webcomponents/luxtronik-heating-circuits.js`): persisted complete frozen snapshot values (WP supply/return, manifold supply/avg return, total flow, circuit averages/max-diff) alongside separate live deviations and statuses so switching between **Snapshot** and **Live** cleanly updates all tiles, manifolds, and circuits, and added explanatory hover tooltips
-- Updated `<luxtronik-pv-cockpit>` (`admin/webcomponents/luxtronik-pv-cockpit.js`, `.json`): added optional current PV generation tile, automatically hid unconfigured optional sensors (PV generation, battery, WP power), and made all cockpit tiles/sections individually toggleable in the widget settings
-- Updated `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`): switched card styling to a transparent background matching all other `@iobroker/web-components` widgets across light and dark themes
-- Added dedicated startup log output for `operation_mode: 'simulation'` in `src/main.ts`
 
 ## License
 
