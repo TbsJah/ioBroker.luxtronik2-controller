@@ -41,12 +41,12 @@ class LuxtronikHealthMonitor extends LuxtronikBaseCard {
 		if (val === null || val === undefined || val === '') {
 			return 0;
 		}
-		if (typeof val === 'number' && !isNaN(val)) {
-			return Math.max(0, val);
+		if (typeof val === 'number') {
+			return Number.isFinite(val) ? Math.max(0, val) : 0;
 		}
 		const s = String(val).trim();
 		const parts = s.split(':').map(p => parseInt(p, 10));
-		if (parts.some(isNaN)) {
+		if (parts.some(n => Number.isNaN(n))) {
 			return 0;
 		}
 		if (parts.length === 3) {
@@ -280,96 +280,129 @@ class LuxtronikHealthMonitor extends LuxtronikBaseCard {
 		const maxMin = Math.max(30, this._toNum(this._settings?.targetMinutes) ?? 60);
 
 		r.title.textContent = this._settings?.title || 'Verdichter & Takte';
-		r.gaugeMaxLbl.textContent = String(Math.round(maxMin));
+		if (r.gaugeMaxLbl) {
+			r.gaugeMaxLbl.textContent = String(Math.round(maxMin));
+		}
 
-		r.vdBadge.textContent = vd1 ? 'VD1 Läuft' : 'VD1 Aus';
-		r.vdBadge.className = `pill ${vd1 ? 'running' : ''}`;
+		if (r.vdBadge) {
+			r.vdBadge.textContent = vd1 ? 'VD1 Läuft' : 'VD1 Aus';
+			r.vdBadge.className = `pill ${vd1 ? 'running' : ''}`;
+		}
 
-		// Ø Minuten pro Takt berechnen
 		if (hours !== null && starts !== null && starts > 0) {
 			const avgMin = (hours * 60) / starts;
 			const ratio = Math.max(0, Math.min(1, avgMin / maxMin));
-			r.avgMinVal.textContent = avgMin.toFixed(1);
-			r.gaugeArc.style.strokeDashoffset = (ARC_LEN * (1 - ratio)).toFixed(2);
+			if (r.avgMinVal) {
+				r.avgMinVal.textContent = avgMin.toFixed(1);
+			}
+			if (r.gaugeArc) {
+				r.gaugeArc.style.strokeDashoffset = (ARC_LEN * (1 - ratio)).toFixed(2);
+			}
 
-			if (avgMin < 20) {
-				r.gaugeArc.style.stroke = 'var(--lux-bad)';
-				r.healthBadge.textContent = 'Kurztakte';
-				r.healthBadge.className = 'pill bad';
-			} else if (avgMin < 40) {
-				r.gaugeArc.style.stroke = 'var(--lux-warn)';
-				r.healthBadge.textContent = 'Mittel';
-				r.healthBadge.className = 'pill warn';
-			} else {
-				r.gaugeArc.style.stroke = 'var(--lux-ok)';
-				r.healthBadge.textContent = 'Gesund';
-				r.healthBadge.className = 'pill ok';
+			if (r.healthBadge) {
+				if (avgMin < 20) {
+					if (r.gaugeArc) {
+						r.gaugeArc.style.stroke = 'var(--lux-bad)';
+					}
+					r.healthBadge.textContent = 'Kurztakte';
+					r.healthBadge.className = 'pill bad';
+				} else if (avgMin < 40) {
+					if (r.gaugeArc) {
+						r.gaugeArc.style.stroke = 'var(--lux-warn)';
+					}
+					r.healthBadge.textContent = 'Mittel';
+					r.healthBadge.className = 'pill warn';
+				} else {
+					if (r.gaugeArc) {
+						r.gaugeArc.style.stroke = 'var(--lux-ok)';
+					}
+					r.healthBadge.textContent = 'Gesund';
+					r.healthBadge.className = 'pill ok';
+				}
 			}
 		} else {
-			r.avgMinVal.textContent = '–';
-			r.gaugeArc.style.strokeDashoffset = ARC_LEN.toFixed(2);
-			r.healthBadge.textContent = '–';
-			r.healthBadge.className = 'pill';
-		}
-
-		const startsStr = starts !== null ? Math.round(starts).toLocaleString('de-DE') : '–';
-		const hoursStr = hours !== null ? `${Math.round(hours).toLocaleString('de-DE')} h` : '–';
-		r.startsHours.textContent = `${startsStr} / ${hoursStr}`;
-
-		const hHz = this._toNum(v.hoursHeating);
-		const hWw = this._toNum(v.hoursWw);
-		r.splitHours.textContent = `${hHz !== null ? Math.round(hHz) : '–'} h / ${hWw !== null ? Math.round(hWw) : '–'} h`;
-
-		const hZwe = this._toNum(v.hoursZwe1);
-		r.zweHours.textContent = hZwe !== null ? `${hZwe.toFixed(1)} h` : '–';
-		r.currentRun.textContent = vd1 && v.timeWpOn ? String(v.timeWpOn) : 'Inaktiv';
-
-		// Aktive Sperr- & Stillstands-Timer rendern
-		const wrap = r.timersWrap;
-		while (wrap.firstChild) {
-			wrap.removeChild(wrap.firstChild);
-		}
-
-		let activeCount = 0;
-		for (const def of TIMER_DEFS) {
-			const raw = v[def.key];
-			const sec = this._parseDurationSec(raw);
-			if (sec > 0) {
-				activeCount++;
-				const chip = document.createElement('div');
-				chip.className = 'timer-chip';
-				chip.style.borderLeftColor = def.color;
-
-				const lblEl = document.createElement('span');
-				lblEl.textContent = def.label;
-				const valEl = document.createElement('span');
-				valEl.className = 't-val';
-				valEl.textContent = String(raw);
-
-				chip.appendChild(lblEl);
-				chip.appendChild(valEl);
-				wrap.appendChild(chip);
+			if (r.avgMinVal) {
+				r.avgMinVal.textContent = '–';
+			}
+			if (r.gaugeArc) {
+				r.gaugeArc.style.strokeDashoffset = ARC_LEN.toFixed(2);
+			}
+			if (r.healthBadge) {
+				r.healthBadge.textContent = '–';
+				r.healthBadge.className = 'pill';
 			}
 		}
 
-		if (activeCount === 0) {
-			const empty = document.createElement('div');
-			empty.className = 'timers-empty';
-			empty.textContent = 'Keine aktiven Sperr- oder Verzögerungstimer';
-			wrap.appendChild(empty);
+		if (r.startsHours) {
+			const startsStr = starts !== null ? Math.round(starts).toLocaleString('de-DE') : '–';
+			const hoursStr = hours !== null ? `${Math.round(hours).toLocaleString('de-DE')} h` : '–';
+			r.startsHours.textContent = `${startsStr} / ${hoursStr}`;
 		}
 
-		// Flash-Wear Anzeige
+		if (r.splitHours) {
+			const hHz = this._toNum(v.hoursHeating);
+			const hWw = this._toNum(v.hoursWw);
+			r.splitHours.textContent = `${hHz !== null ? Math.round(hHz) : '–'} h / ${hWw !== null ? Math.round(hWw) : '–'} h`;
+		}
+
+		if (r.zweHours) {
+			const hZwe = this._toNum(v.hoursZwe1);
+			r.zweHours.textContent = hZwe !== null ? `${hZwe.toFixed(1)} h` : '–';
+		}
+
+		if (r.currentRun) {
+			r.currentRun.textContent = vd1 && v.timeWpOn ? String(v.timeWpOn) : 'Inaktiv';
+		}
+
+		const wrap = r.timersWrap;
+		if (wrap) {
+			const frag = document.createDocumentFragment();
+			let activeCount = 0;
+
+			for (const def of TIMER_DEFS) {
+				const raw = v[def.key];
+				const sec = this._parseDurationSec(raw);
+				if (sec > 0) {
+					activeCount++;
+					const chip = document.createElement('div');
+					chip.className = 'timer-chip';
+					chip.style.borderLeftColor = def.color;
+
+					const lblEl = document.createElement('span');
+					lblEl.textContent = def.label;
+					const valEl = document.createElement('span');
+					valEl.className = 't-val';
+					valEl.textContent = String(raw);
+
+					chip.appendChild(lblEl);
+					chip.appendChild(valEl);
+					frag.appendChild(chip);
+				}
+			}
+
+			if (activeCount === 0) {
+				const empty = document.createElement('div');
+				empty.className = 'timers-empty';
+				empty.textContent = 'Keine aktiven Sperr- oder Verzögerungstimer';
+				frag.appendChild(empty);
+			}
+			wrap.replaceChildren(frag);
+		}
+
 		const wt = this._toNum(v.writesToday);
 		const wtot = this._toNum(v.writesTotal);
-		if (wt !== null) {
-			r.writesToday.textContent = `${Math.round(wt)} Zyklen`;
-			r.writesToday.className = wt === 0 ? 'wear-ok' : wt <= 15 ? 'wear-warn' : 'wear-bad';
-		} else {
-			r.writesToday.textContent = '–';
-			r.writesToday.className = '';
+		if (r.writesToday) {
+			if (wt !== null) {
+				r.writesToday.textContent = `${Math.round(wt)} Zyklen`;
+				r.writesToday.className = wt === 0 ? 'wear-ok' : wt <= 15 ? 'wear-warn' : 'wear-bad';
+			} else {
+				r.writesToday.textContent = '–';
+				r.writesToday.className = '';
+			}
 		}
-		r.writesTotal.textContent = wtot !== null ? Math.round(wtot).toLocaleString('de-DE') : '–';
+		if (r.writesTotal) {
+			r.writesTotal.textContent = wtot !== null ? Math.round(wtot).toLocaleString('de-DE') : '–';
+		}
 	}
 }
 

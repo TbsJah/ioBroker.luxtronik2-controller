@@ -51,6 +51,7 @@ class LuxtronikStatusCard extends HTMLElement {
 		this._subscriptions = [];
 		this._rendered = false;
 		this._connected = false;
+		this._refs = {};
 	}
 
 	set socket(value) {
@@ -148,7 +149,7 @@ class LuxtronikStatusCard extends HTMLElement {
 
 		const prefix = this._getInstancePrefix();
 		if (!this._socket || !prefix) {
-			if (this._rendered) {
+			if (this._rendered && this._connected) {
 				this._updateView();
 			}
 			return;
@@ -157,6 +158,9 @@ class LuxtronikStatusCard extends HTMLElement {
 		for (const [key, relPath] of Object.entries(STATE_MAP)) {
 			const oid = `${prefix}.${relPath}`;
 			const handler = (_id, state) => {
+				if (!this._connected) {
+					return;
+				}
 				this._values[key] = state ? state.val : null;
 				if (this._rendered) {
 					this._updateView();
@@ -174,11 +178,12 @@ class LuxtronikStatusCard extends HTMLElement {
 			if (typeof this._socket.getState === 'function') {
 				Promise.resolve(this._socket.getState(oid))
 					.then(state => {
-						if (state) {
-							this._values[key] = state.val;
-							if (this._rendered) {
-								this._updateView();
-							}
+						if (!this._connected || !state) {
+							return;
+						}
+						this._values[key] = state.val;
+						if (this._rendered) {
+							this._updateView();
 						}
 					})
 					.catch(() => {});
@@ -187,7 +192,7 @@ class LuxtronikStatusCard extends HTMLElement {
 	}
 
 	_triggerAction(actionKey) {
-		if (this._editMode) {
+		if (this._editMode || !this._connected) {
 			return;
 		}
 		const prefix = this._getInstancePrefix();
@@ -198,11 +203,18 @@ class LuxtronikStatusCard extends HTMLElement {
 	}
 
 	_toNum(val) {
-		if (val === null || val === undefined || val === '') {
+		if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
 			return null;
 		}
-		const n = parseFloat(String(val).replace(',', '.'));
-		return isNaN(n) ? null : n;
+		if (typeof val === 'number') {
+			return Number.isFinite(val) ? val : null;
+		}
+		const normalized = String(val).trim().replace(',', '.');
+		if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(normalized)) {
+			return null;
+		}
+		const n = Number(normalized);
+		return Number.isFinite(n) ? n : null;
 	}
 
 	_toBool(val) {
@@ -416,7 +428,7 @@ class LuxtronikStatusCard extends HTMLElement {
 					</div>
 
 					<div class="section">
-						<div class="section-head"><span>Umgebung &amp; COP</span></div>
+						<div class="section-head"><span>Umgebung & COP</span></div>
 						<div class="primary-metric">
 							<span class="big-val" data-ref="outsideTemp">–</span>
 							<span class="target-val">Außen</span>
@@ -447,7 +459,8 @@ class LuxtronikStatusCard extends HTMLElement {
 	}
 
 	_updateView() {
-		if (!this._refs) {
+		const r = this._refs;
+		if (!r?.title) {
 			return;
 		}
 		const prefix = this._getInstancePrefix();
@@ -456,47 +469,85 @@ class LuxtronikStatusCard extends HTMLElement {
 		const modeInfo =
 			modeCode !== null && MODE_META[modeCode] ? MODE_META[modeCode] : { text: '–', cls: 'mode-idle' };
 
-		this._refs.title.textContent = this._settings?.title || 'Wärmepumpe';
-		this._refs.subtitle.textContent = !prefix
-			? 'Bitte Instanz in den Einstellungen wählen'
-			: v.duration
-				? `Seit ${v.duration}`
-				: prefix;
+		r.title.textContent = this._settings?.title || 'Wärmepumpe';
+		if (r.subtitle) {
+			r.subtitle.textContent = !prefix
+				? 'Bitte Instanz in den Einstellungen wählen'
+				: v.duration
+					? `Seit ${v.duration}`
+					: prefix;
+		}
 
-		this._refs.modeText.textContent = modeInfo.text;
-		this._refs.modePill.className = `pill ${modeInfo.cls}`;
-		this._refs.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
+		if (r.modeText) {
+			r.modeText.textContent = modeInfo.text;
+		}
+		if (r.modePill) {
+			r.modePill.className = `pill ${modeInfo.cls}`;
+		}
+		if (r.pvBadge) {
+			r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
+		}
 
 		const supplyNum = this._toNum(v.supplyTemp);
 		const returnNum = this._toNum(v.returnTemp);
 		const spreadNum =
 			this._toNum(v.spread) ?? (supplyNum !== null && returnNum !== null ? supplyNum - returnNum : null);
 
-		this._refs.heatingStatus.textContent = v.heatingStatus || '–';
-		this._refs.returnTemp.textContent = this._fmtTemp(returnNum);
-		this._refs.returnTarget.textContent = this._fmtTemp(v.returnTarget);
-		this._refs.supplyTemp.textContent = this._fmtTemp(supplyNum);
-		this._refs.spread.textContent = spreadNum === null ? '–' : `${spreadNum.toFixed(1)} K`;
-		this._refs.hupVd1.textContent = `${this._fmtNum(v.hupVoltage, 'V', 1)} / ${this._toBool(v.compressor) ? 'Ein' : 'Aus'}`;
+		if (r.heatingStatus) {
+			r.heatingStatus.textContent = v.heatingStatus || '–';
+		}
+		if (r.returnTemp) {
+			r.returnTemp.textContent = this._fmtTemp(returnNum);
+		}
+		if (r.returnTarget) {
+			r.returnTarget.textContent = this._fmtTemp(v.returnTarget);
+		}
+		if (r.supplyTemp) {
+			r.supplyTemp.textContent = this._fmtTemp(supplyNum);
+		}
+		if (r.spread) {
+			r.spread.textContent = spreadNum === null ? '–' : `${spreadNum.toFixed(1)} K`;
+		}
+		if (r.hupVd1) {
+			r.hupVd1.textContent = `${this._fmtNum(v.hupVoltage, 'V', 1)} / ${this._toBool(v.compressor) ? 'Ein' : 'Aus'}`;
+		}
 
 		const wwNum = this._toNum(v.wwTemp);
 		const wwTargetNum = this._toNum(v.wwTarget);
-		this._refs.wwStatus.textContent = v.wwStatus || '–';
-		this._refs.wwTemp.textContent = this._fmtTemp(wwNum);
-		this._refs.wwTarget.textContent = this._fmtTemp(wwTargetNum);
-		this._refs.zipState.textContent = this._toBool(v.zipActive) ? 'Aktiv' : 'Aus';
-
-		if (wwNum !== null && wwTargetNum !== null && wwTargetNum > 20) {
-			const pct = Math.max(0, Math.min(100, ((wwNum - 20) / (wwTargetNum - 20)) * 100));
-			this._refs.wwBar.style.width = `${pct.toFixed(0)}%`;
-		} else {
-			this._refs.wwBar.style.width = '0%';
+		if (r.wwStatus) {
+			r.wwStatus.textContent = v.wwStatus || '–';
+		}
+		if (r.wwTemp) {
+			r.wwTemp.textContent = this._fmtTemp(wwNum);
+		}
+		if (r.wwTarget) {
+			r.wwTarget.textContent = this._fmtTemp(wwTargetNum);
+		}
+		if (r.zipState) {
+			r.zipState.textContent = this._toBool(v.zipActive) ? 'Aktiv' : 'Aus';
 		}
 
-		this._refs.outsideTemp.textContent = this._fmtTemp(v.outsideTemp);
-		this._refs.copToday.textContent = this._fmtNum(v.copToday, '', 2);
-		this._refs.jazYear.textContent = this._fmtNum(v.jazYear, '', 2);
-		this._refs.actionsBar.classList.toggle('hidden', this._settings?.showActions === false);
+		if (r.wwBar) {
+			if (wwNum !== null && wwTargetNum !== null && wwTargetNum > 20) {
+				const pct = Math.max(0, Math.min(100, ((wwNum - 20) / (wwTargetNum - 20)) * 100));
+				r.wwBar.style.width = `${pct.toFixed(0)}%`;
+			} else {
+				r.wwBar.style.width = '0%';
+			}
+		}
+
+		if (r.outsideTemp) {
+			r.outsideTemp.textContent = this._fmtTemp(v.outsideTemp);
+		}
+		if (r.copToday) {
+			r.copToday.textContent = this._fmtNum(v.copToday, '', 2);
+		}
+		if (r.jazYear) {
+			r.jazYear.textContent = this._fmtNum(v.jazYear, '', 2);
+		}
+		if (r.actionsBar) {
+			r.actionsBar.classList.toggle('hidden', this._settings?.showActions === false);
+		}
 	}
 }
 

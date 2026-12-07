@@ -286,18 +286,7 @@ const SETTINGS_MAPPING = {
     luxWriteId: "2",
     factor: 10,
     dataSource: "raw_parameter",
-    required: true,
-    modbus: {
-      type: "holding",
-      register: 5,
-      shiRegister: 10006,
-      // CSV: DHW: setpoint (UINT16, 0.1 °C, 300..750)
-      shiType: "holding",
-      shiModeRegister: 10005,
-      // CSV: DHW: SHI mode (1 = setpoint)
-      shiModeValue: 1,
-      configKey: "sync_modbus_holding_5"
-    }
+    required: true
   },
   temperature_hot_water_target: {
     folder: "Settings.03_HotWater",
@@ -609,17 +598,6 @@ const SETTINGS_MAPPING = {
     dataSource: "raw_parameter",
     visiIndex: 61
   },
-  temperature_hot_water_limit: {
-    folder: "Settings.06_SystemSettings",
-    name: "Max. hot water temperature",
-    role: "level.temperature",
-    type: "number",
-    unit: "\xB0C",
-    write: true,
-    luxWriteId: "47",
-    factor: 10,
-    dataSource: "raw_parameter"
-  },
   thresholdTemperatureSetBack: {
     folder: "Settings.06_SystemSettings",
     name: "Reduction until outside temp",
@@ -666,18 +644,6 @@ const SETTINGS_MAPPING = {
     dataSource: "raw_parameter"
     // P0093
   },
-  flow_in_temp_max_allowed: {
-    folder: "Settings.06_SystemSettings",
-    name: { en: "Max allowed flow temp", de: "Max. erlaubte Vorlauftemperatur" },
-    role: "level.temperature",
-    type: "number",
-    unit: "\xB0C",
-    write: true,
-    luxWriteId: "149",
-    factor: 10,
-    dataSource: "raw_parameter"
-    // P0149
-  },
   release_time_second_heat_generator: {
     folder: "Settings.06_SystemSettings",
     name: { en: "Release time ZWE", de: "Freigabezeit ZWE" },
@@ -706,6 +672,8 @@ const SETTINGS_MAPPING = {
     type: "number",
     unit: "A",
     write: true,
+    factor: 1,
+    // bzw. 10, falls der Raw-Dump Zehntelampere liefert
     luxWriteId: "1159",
     dataSource: "raw_parameter"
     // P1159
@@ -1039,7 +1007,7 @@ const SETTINGS_MAPPING = {
   ventilation_stage_humidity_protection: {
     folder: "Settings.09_Ventilation",
     name: { en: "Ventilation humidity protection", de: "L\xFCftungsstufe Feuchteschutz" },
-    role: "level",
+    role: "value",
     type: "number",
     write: false,
     luxWriteId: "960",
@@ -1048,7 +1016,7 @@ const SETTINGS_MAPPING = {
   ventilation_stage_reduced: {
     folder: "Settings.09_Ventilation",
     name: { en: "Ventilation reduced", de: "L\xFCftungsstufe Reduziert" },
-    role: "level",
+    role: "value",
     type: "number",
     write: false,
     luxWriteId: "961",
@@ -1057,7 +1025,7 @@ const SETTINGS_MAPPING = {
   ventilation_stage_nominal: {
     folder: "Settings.09_Ventilation",
     name: { en: "Ventilation nominal", de: "L\xFCftungsstufe Nennl\xFCftung" },
-    role: "level",
+    role: "value",
     type: "number",
     write: false,
     luxWriteId: "962",
@@ -1066,7 +1034,7 @@ const SETTINGS_MAPPING = {
   ventilation_stage_intensive: {
     folder: "Settings.09_Ventilation",
     name: { en: "Ventilation intensive", de: "L\xFCftungsstufe Intensiv" },
-    role: "level",
+    role: "value",
     type: "number",
     write: false,
     luxWriteId: "963",

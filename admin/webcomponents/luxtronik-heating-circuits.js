@@ -308,21 +308,24 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 	_collectRefs() {
 		super._collectRefs();
 		const r = this._refs;
-		if (!r.btnSnapshot) {
-			return;
+		if (r.btnSnapshot) {
+			r.btnSnapshot.addEventListener('click', () => {
+				this._viewMode = 'snapshot';
+				this._updateView();
+			});
 		}
-		r.btnSnapshot.addEventListener('click', () => {
-			this._viewMode = 'snapshot';
-			this._updateView();
-		});
-		r.btnLive.addEventListener('click', () => {
-			this._viewMode = 'live';
-			this._updateView();
-		});
-		r.btnIssues.addEventListener('click', () => {
-			this._onlyIssues = !this._onlyIssues;
-			this._updateView();
-		});
+		if (r.btnLive) {
+			r.btnLive.addEventListener('click', () => {
+				this._viewMode = 'live';
+				this._updateView();
+			});
+		}
+		if (r.btnIssues) {
+			r.btnIssues.addEventListener('click', () => {
+				this._onlyIssues = !this._onlyIssues;
+				this._updateView();
+			});
+		}
 	}
 
 	_getCircuitStatus(c, isLiveMode) {
@@ -360,16 +363,19 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		if (c.lengthM > 0) {
 			metaParts.push(`${c.lengthM} m`);
 		}
-		if (c.currentFlowLpm !== null) {
-			const recPart = c.recommendedFlowLpm !== null ? ` (Richtw. ${c.recommendedFlowLpm.toFixed(1)})` : '';
-			metaParts.push(`${c.currentFlowLpm.toFixed(1)} l/min${recPart}`);
-		} else if (c.recommendedFlowLpm !== null) {
-			metaParts.push(`Richtw. ${c.recommendedFlowLpm.toFixed(1)} l/min`);
-		} else if (c.hydraulicSharePct !== null) {
-			metaParts.push(`${c.hydraulicSharePct.toFixed(0)} %`);
+		if (c.currentFlowLpm !== null && c.currentFlowLpm !== undefined) {
+			const recPart =
+				c.recommendedFlowLpm !== null && c.recommendedFlowLpm !== undefined
+					? ` (Richtw. ${Number(c.recommendedFlowLpm).toFixed(1)})`
+					: '';
+			metaParts.push(`${Number(c.currentFlowLpm).toFixed(1)} l/min${recPart}`);
+		} else if (c.recommendedFlowLpm !== null && c.recommendedFlowLpm !== undefined) {
+			metaParts.push(`Richtw. ${Number(c.recommendedFlowLpm).toFixed(1)} l/min`);
+		} else if (c.hydraulicSharePct !== null && c.hydraulicSharePct !== undefined) {
+			metaParts.push(`${Number(c.hydraulicSharePct).toFixed(0)} %`);
 		}
-		if (c.transitTimeMin !== null) {
-			metaParts.push(`~${c.transitTimeMin.toFixed(1)} Min.`);
+		if (c.transitTimeMin !== null && c.transitTimeMin !== undefined) {
+			metaParts.push(`~${Number(c.transitTimeMin).toFixed(1)} Min.`);
 		}
 		if (metaParts.length > 0) {
 			const metaEl = document.createElement('span');
@@ -389,15 +395,18 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 			badges.appendChild(frontBadge);
 		}
 
-		if (roomVal !== null) {
+		const roomNum = this._toNum(roomVal);
+		const roomTargetNum = this._toNum(c.roomTarget);
+		const rDiffNum = this._toNum(rDiff);
+		if (roomNum !== null) {
 			const roomBadge = document.createElement('span');
-			const rCls = rDiff !== null ? (rDiff >= 0.5 ? 'hot' : rDiff <= -0.5 ? 'cold' : 'ok') : '';
+			const rCls = rDiffNum !== null ? (rDiffNum >= 0.5 ? 'hot' : rDiffNum <= -0.5 ? 'cold' : 'ok') : '';
 			roomBadge.className = `pill ${rCls}`;
 			roomBadge.title = 'Ist-Raumtemperatur / Soll-Raumtemperatur';
 			roomBadge.textContent =
-				c.roomTarget !== null
-					? `Raum ${roomVal.toFixed(1)}° / ${c.roomTarget.toFixed(1)}°`
-					: `Raum ${roomVal.toFixed(1)}°`;
+				roomTargetNum !== null
+					? `Raum ${roomNum.toFixed(1)}° / ${roomTargetNum.toFixed(1)}°`
+					: `Raum ${roomNum.toFixed(1)}°`;
 			badges.appendChild(roomBadge);
 		}
 
@@ -412,9 +421,10 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		const barRow = document.createElement('div');
 		barRow.className = 'bar-row';
 
+		const spreadNum = this._toNum(spreadVal);
 		const rlText = document.createElement('span');
 		rlText.title = 'Rücklauftemperatur dieses Kreises · Spreizung ΔT (Vorlauf minus Rücklauf)';
-		rlText.textContent = `RL ${this._fmtTemp(retVal)} · ΔT ${spreadVal !== null ? `${spreadVal.toFixed(1)} K` : '–'}`;
+		rlText.textContent = `RL ${this._fmtTemp(retVal)} · ΔT ${spreadNum !== null ? `${spreadNum.toFixed(1)} K` : '–'}`;
 
 		const track = document.createElement('div');
 		track.className = 'bar-track';
@@ -424,22 +434,23 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		center.className = 'bar-center';
 		track.appendChild(center);
 
-		if (dev !== null) {
-			const clamped = Math.max(-3, Math.min(3, dev));
+		const devNum = this._toNum(dev);
+		if (devNum !== null) {
+			const clamped = Math.max(-3, Math.min(3, devNum));
 			const pct = (Math.abs(clamped) / 3) * 50;
 			const fill = document.createElement('div');
 			fill.className = 'bar-dev';
 			fill.style.width = `${Math.max(2, pct).toFixed(1)}%`;
 			fill.style.left = clamped >= 0 ? '50%' : `${(50 - pct).toFixed(1)}%`;
 			fill.style.backgroundColor =
-				Math.abs(dev) < 0.6 ? 'var(--lux-ok)' : dev > 0 ? 'var(--lux-hot)' : 'var(--lux-cold)';
+				Math.abs(devNum) < 0.6 ? 'var(--lux-ok)' : devNum > 0 ? 'var(--lux-hot)' : 'var(--lux-cold)';
 			track.appendChild(fill);
 		}
 
 		const devText = document.createElement('span');
 		devText.style.textAlign = 'right';
 		devText.title = 'Abweichung dieses Rücklaufs zum Durchschnitt aller Heizkreise';
-		devText.textContent = dev !== null ? `${dev >= 0 ? '+' : ''}${dev.toFixed(1)} K Ø` : '–';
+		devText.textContent = devNum !== null ? `${devNum >= 0 ? '+' : ''}${devNum.toFixed(1)} K Ø` : '–';
 
 		barRow.appendChild(rlText);
 		barRow.appendChild(track);
@@ -449,20 +460,22 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		foot.className = 'row-foot';
 
 		const recEl = document.createElement('span');
-		recEl.textContent = recText;
+		recEl.textContent = recText || '–';
 		foot.appendChild(recEl);
 
-		if (c.flowVelocityMs !== null) {
+		const velNum = this._toNum(c.flowVelocityMs);
+		if (velNum !== null) {
 			const velEl = document.createElement('span');
-			const isSlow = c.flowVelocityMs < 0.15;
-			const isFast = c.flowVelocityMs > 0.5;
+			const isSlow = velNum < 0.15;
+			const isFast = velNum > 0.5;
 			if (isSlow || isFast) {
 				velEl.className = 'vel-warn';
 			}
 			velEl.title = 'Wasservolumen im Heizkreis · Fließgeschwindigkeit (optimal 0,15–0,45 m/s)';
-			const volTxt = c.waterVolumeL !== null ? `${c.waterVolumeL.toFixed(1)} l · ` : '';
+			const volNum = this._toNum(c.waterVolumeL);
+			const volTxt = volNum !== null ? `${volNum.toFixed(1)} l · ` : '';
 			const hint = isSlow ? ' (langsam)' : isFast ? ' (Geräusch?)' : '';
-			velEl.textContent = `${volTxt}${c.flowVelocityMs.toFixed(2)} m/s${hint}`;
+			velEl.textContent = `${volTxt}${velNum.toFixed(2)} m/s${hint}`;
 			foot.appendChild(velEl);
 		}
 
@@ -474,7 +487,7 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 
 	_updateView() {
 		const r = this._refs;
-		if (!r.title) {
+		if (!r.title || !r.list) {
 			return;
 		}
 
@@ -484,39 +497,52 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		}
 
 		r.title.textContent = this._settings?.title || 'Heizkreise & Thermischer Abgleich';
-		r.btnSnapshot.classList.toggle('active', this._viewMode === 'snapshot');
-		r.btnLive.classList.toggle('active', this._viewMode === 'live');
-		r.btnIssues.classList.toggle('active', this._onlyIssues);
-
-		let data = null;
-		const raw = this._values.summaryJson;
-		if (typeof raw === 'string' && raw.trim()) {
-			try {
-				data = JSON.parse(raw);
-			} catch {
-				data = null;
-			}
+		if (r.btnSnapshot) {
+			r.btnSnapshot.classList.toggle('active', this._viewMode === 'snapshot');
+		}
+		if (r.btnLive) {
+			r.btnLive.classList.toggle('active', this._viewMode === 'live');
+		}
+		if (r.btnIssues) {
+			r.btnIssues.classList.toggle('active', this._onlyIssues);
 		}
 
+		const data = this._parseJson(this._values.summaryJson, null);
 		const list = r.list;
-		while (list.firstChild) {
-			list.removeChild(list.firstChild);
-		}
 
 		if (!data || !Array.isArray(data.circuits) || data.circuits.length === 0) {
-			r.subtitle.textContent = 'Heizkreis-Überwachung in den Adapter-Einstellungen aktivieren';
-			r.kpiSupply.textContent = '–';
-			r.kpiSupplySub.textContent = '';
-			r.kpiAvg.textContent = '–';
-			r.kpiMaxDiff.textContent = '';
-			r.kpiFlow.textContent = '–';
-			r.kpiFlowSub.textContent = '';
-			r.kpiStable.textContent = 'Inaktiv';
-			r.kpiStableSub.textContent = '';
+			if (r.subtitle) {
+				r.subtitle.textContent = 'Heizkreis-Überwachung in den Adapter-Einstellungen aktivieren';
+			}
+			if (r.kpiSupply) {
+				r.kpiSupply.textContent = '–';
+			}
+			if (r.kpiSupplySub) {
+				r.kpiSupplySub.textContent = '';
+			}
+			if (r.kpiAvg) {
+				r.kpiAvg.textContent = '–';
+			}
+			if (r.kpiMaxDiff) {
+				r.kpiMaxDiff.textContent = '';
+			}
+			if (r.kpiFlow) {
+				r.kpiFlow.textContent = '–';
+			}
+			if (r.kpiFlowSub) {
+				r.kpiFlowSub.textContent = '';
+			}
+			if (r.kpiStable) {
+				r.kpiStable.textContent = 'Inaktiv';
+				r.kpiStable.style.color = '';
+			}
+			if (r.kpiStableSub) {
+				r.kpiStableSub.textContent = '';
+			}
 			const empty = document.createElement('div');
 			empty.className = 'empty';
 			empty.textContent = 'Noch keine Heizkreise konfiguriert oder keine Messwerte vorhanden.';
-			list.appendChild(empty);
+			list.replaceChildren(empty);
 			return;
 		}
 
@@ -528,60 +554,72 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		const snapText = hasSnapshot
 			? `Stabiler Snapshot: ${new Date(data.lastStableSnapshotTs).toLocaleString('de-DE')}`
 			: 'Noch kein stabiler Heiztakt erfasst (zeige Live-Werte)';
-		r.subtitle.textContent = this._viewMode === 'live' ? 'Live-Ansicht (aktuelle Echtzeitwerte)' : snapText;
-
-		// KPI 1: Vorlauf / Rücklauf WP getrennt nach Modus
-		const kpiSupplyVal = isLiveMode ? data.supplyTemp : (data.stableSupplyTemp ?? data.supplyTemp);
-		const kpiWpReturnVal = isLiveMode ? data.wpReturnTemp : (data.stableWpReturnTemp ?? null);
-		r.kpiSupplyLbl.textContent = isLiveMode ? 'Vorlauf WP (Live)' : 'Vorlauf WP (Snap)';
-		r.kpiSupply.textContent = this._fmtTemp(kpiSupplyVal);
-		if (kpiWpReturnVal !== null && kpiWpReturnVal !== undefined) {
-			r.kpiSupplySub.textContent = `RL WP ${this._fmtTemp(kpiWpReturnVal)}`;
-		} else {
-			r.kpiSupplySub.textContent = isLiveMode ? '' : 'aus stabilem Takt';
+		if (r.subtitle) {
+			r.subtitle.textContent = this._viewMode === 'live' ? 'Live-Ansicht (aktuelle Echtzeitwerte)' : snapText;
 		}
 
-		// KPI 2: Ø RL & Max-Diff getrennt nach Modus
+		const kpiSupplyVal = isLiveMode ? data.supplyTemp : (data.stableSupplyTemp ?? data.supplyTemp);
+		const kpiWpReturnVal = isLiveMode ? data.wpReturnTemp : (data.stableWpReturnTemp ?? null);
+		if (r.kpiSupplyLbl) {
+			r.kpiSupplyLbl.textContent = isLiveMode ? 'Vorlauf WP (Live)' : 'Vorlauf WP (Snap)';
+		}
+		if (r.kpiSupply) {
+			r.kpiSupply.textContent = this._fmtTemp(kpiSupplyVal);
+		}
+		if (r.kpiSupplySub) {
+			if (kpiWpReturnVal !== null && kpiWpReturnVal !== undefined) {
+				r.kpiSupplySub.textContent = `RL WP ${this._fmtTemp(kpiWpReturnVal)}`;
+			} else {
+				r.kpiSupplySub.textContent = isLiveMode ? '' : 'aus stabilem Takt';
+			}
+		}
+
 		const kpiAvgVal = isLiveMode
 			? (data.liveAvgCircuitReturn ?? data.avgCircuitReturn)
 			: (data.stableAvgCircuitReturn ?? data.avgCircuitReturn);
 		const kpiMaxDiffVal = isLiveMode
 			? (data.liveMaxReturnSpread ?? data.maxReturnSpread)
 			: (data.stableMaxReturnSpread ?? data.maxReturnSpread);
-		r.kpiAvgLbl.textContent = isLiveMode ? 'Ø RL (Live)' : 'Ø RL (Snapshot)';
-		r.kpiAvg.textContent = this._fmtTemp(kpiAvgVal);
-		r.kpiMaxDiff.textContent =
-			kpiMaxDiffVal !== null && kpiMaxDiffVal !== undefined
-				? `Max-Diff ${Number(kpiMaxDiffVal).toFixed(1)} K`
-				: '';
-
-		// KPI 3: Durchfluss getrennt nach Modus
-		const flowLpm = isLiveMode ? data.totalFlowLpm : (data.stableTotalFlowLpm ?? data.totalFlowLpm);
-		const flowLph = isLiveMode ? data.totalFlowLph : (data.stableTotalFlowLph ?? data.totalFlowLph);
-		if (flowLpm !== null && flowLpm !== undefined) {
-			r.kpiFlow.textContent = `${Number(flowLpm).toFixed(1)} l/min`;
-			const srcHint = data.totalFlowSource === 'calculated' ? ' (ber.)' : '';
-			r.kpiFlowSub.textContent = `${flowLph ?? Math.round(flowLpm * 60)} l/h${srcHint}`;
-		} else {
-			r.kpiFlow.textContent = '–';
-			r.kpiFlowSub.textContent = 'Kein Durchfluss';
+		if (r.kpiAvgLbl) {
+			r.kpiAvgLbl.textContent = isLiveMode ? 'Ø RL (Live)' : 'Ø RL (Snapshot)';
+		}
+		if (r.kpiAvg) {
+			r.kpiAvg.textContent = this._fmtTemp(kpiAvgVal);
+		}
+		if (r.kpiMaxDiff) {
+			const maxDiffNum = this._toNum(kpiMaxDiffVal);
+			r.kpiMaxDiff.textContent = maxDiffNum !== null ? `Max-Diff ${maxDiffNum.toFixed(1)} K` : '';
 		}
 
-		// KPI 4: Messphase (immer Live-Status der Anlage)
-		if (data.isStableHeating) {
-			r.kpiStable.textContent = 'Stabil ●';
-			r.kpiStable.style.color = 'var(--lux-ok)';
-			r.kpiStableSub.textContent = `ab ${data.effectiveStabilizeMin ?? 15} Min.`;
-		} else if (data.heatingStartTs) {
-			r.kpiStable.textContent = `${Math.floor(data.heatingElapsedMin ?? 0)} / ${data.effectiveStabilizeMin ?? 15} Min.`;
-			r.kpiStable.style.color = 'var(--lux-warn)';
-			r.kpiStableSub.textContent =
-				data.maxTransitTimeMin > 0 ? `max. Laufzeit ${data.maxTransitTimeMin} m` : 'Heiztakt läuft';
-		} else {
-			r.kpiStable.textContent = 'Wartet';
-			r.kpiStable.style.color = '';
-			r.kpiStableSub.textContent =
-				data.maxTransitTimeMin > 0 ? `Einschwingz. ${data.effectiveStabilizeMin} m` : 'Kein Heiztakt';
+		const flowLpm = this._toNum(isLiveMode ? data.totalFlowLpm : (data.stableTotalFlowLpm ?? data.totalFlowLpm));
+		const flowLph = this._toNum(isLiveMode ? data.totalFlowLph : (data.stableTotalFlowLph ?? data.totalFlowLph));
+		if (r.kpiFlow && r.kpiFlowSub) {
+			if (flowLpm !== null) {
+				r.kpiFlow.textContent = `${flowLpm.toFixed(1)} l/min`;
+				const srcHint = data.totalFlowSource === 'calculated' ? ' (ber.)' : '';
+				r.kpiFlowSub.textContent = `${flowLph !== null ? Math.round(flowLph) : Math.round(flowLpm * 60)} l/h${srcHint}`;
+			} else {
+				r.kpiFlow.textContent = '–';
+				r.kpiFlowSub.textContent = 'Kein Durchfluss';
+			}
+		}
+
+		if (r.kpiStable && r.kpiStableSub) {
+			if (data.isStableHeating) {
+				r.kpiStable.textContent = 'Stabil ●';
+				r.kpiStable.style.color = 'var(--lux-ok)';
+				r.kpiStableSub.textContent = `ab ${data.effectiveStabilizeMin ?? 15} Min.`;
+			} else if (data.heatingStartTs) {
+				r.kpiStable.textContent = `${Math.floor(this._toNum(data.heatingElapsedMin) ?? 0)} / ${data.effectiveStabilizeMin ?? 15} Min.`;
+				r.kpiStable.style.color = 'var(--lux-warn)';
+				r.kpiStableSub.textContent =
+					data.maxTransitTimeMin > 0 ? `max. Laufzeit ${data.maxTransitTimeMin} m` : 'Heiztakt läuft';
+			} else {
+				r.kpiStable.textContent = 'Wartet';
+				r.kpiStable.style.color = '';
+				r.kpiStableSub.textContent =
+					data.maxTransitTimeMin > 0 ? `Einschwingz. ${data.effectiveStabilizeMin} m` : 'Kein Heiztakt';
+			}
 		}
 
 		const visible = this._onlyIssues
@@ -590,29 +628,42 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 					return st !== 'ok' && st !== 'waiting_cycle';
 				})
 			: data.circuits;
+
 		if (visible.length === 0) {
 			const empty = document.createElement('div');
 			empty.className = 'empty';
 			empty.textContent = 'Alle Heizkreise liegen aktuell im Zielbereich.';
-			list.appendChild(empty);
+			list.replaceChildren(empty);
 			return;
 		}
 
+		const frag = document.createDocumentFragment();
 		const manifolds = Array.isArray(data.manifolds) ? data.manifolds : [];
 		const hasGroups = manifolds.length > 0 && visible.some(c => c.manifold && c.manifold.trim() !== '');
 
 		if (!hasGroups) {
 			for (const c of visible) {
-				list.appendChild(this._buildCircuitRow(c, isLiveMode));
+				frag.appendChild(this._buildCircuitRow(c, isLiveMode));
 			}
+			list.replaceChildren(frag);
 			return;
 		}
 
 		const renderedIds = new Set();
 
 		for (const m of manifolds) {
-			const mKey = m.name.trim().toLowerCase();
-			const mCircuits = visible.filter(c => (c.manifold || '').trim().toLowerCase() === mKey);
+			const mKey = String(m?.name || '')
+				.trim()
+				.toLowerCase();
+			if (!mKey) {
+				continue;
+			}
+			const mCircuits = visible.filter(
+				c =>
+					String(c.manifold || '')
+						.trim()
+						.toLowerCase() === mKey,
+			);
 			if (mCircuits.length === 0) {
 				continue;
 			}
@@ -628,21 +679,19 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 			gTitle.textContent = `Verteiler ${m.name}`;
 
 			const mSupply = isLiveMode ? m.supplyTemp : (m.stableSupplyTemp ?? m.supplyTemp);
-			const mDrop = isLiveMode ? m.supplyDropVsWp : (m.stableSupplyDropVsWp ?? null);
+			const mDrop = this._toNum(isLiveMode ? m.supplyDropVsWp : (m.stableSupplyDropVsWp ?? null));
 			const mAvgRet = isLiveMode
 				? (m.liveAvgReturnTemp ?? m.avgReturnTemp)
 				: (m.stableAvgReturnTemp ?? m.avgReturnTemp);
+			const mFlow = this._toNum(m.effectiveFlowLpm);
 
 			const statsParts = [];
 			if (mSupply !== null && mSupply !== undefined) {
-				const dropTxt =
-					mDrop !== null && mDrop !== undefined
-						? ` (${mDrop >= 0 ? '+' : ''}${mDrop.toFixed(1)} K vs WP)`
-						: '';
+				const dropTxt = mDrop !== null ? ` (${mDrop >= 0 ? '+' : ''}${mDrop.toFixed(1)} K vs WP)` : '';
 				statsParts.push(`VL ${this._fmtTemp(mSupply)}${dropTxt}`);
 			}
-			if (m.effectiveFlowLpm !== null && m.effectiveFlowLpm !== undefined) {
-				statsParts.push(`${m.effectiveFlowLpm.toFixed(1)} l/min (${Math.round(m.effectiveFlowLpm * 60)} l/h)`);
+			if (mFlow !== null) {
+				statsParts.push(`${mFlow.toFixed(1)} l/min (${Math.round(mFlow * 60)} l/h)`);
 			}
 			if (mAvgRet !== null && mAvgRet !== undefined) {
 				statsParts.push(`Ø RL ${this._fmtTemp(mAvgRet)}`);
@@ -660,10 +709,9 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 				renderedIds.add(c.id);
 				group.appendChild(this._buildCircuitRow(c, isLiveMode));
 			}
-			list.appendChild(group);
+			frag.appendChild(group);
 		}
 
-		// Nicht zugeordnete Kreise am Ende anzeigen
 		const unassigned = visible.filter(c => !renderedIds.has(c.id));
 		if (unassigned.length > 0) {
 			const group = document.createElement('div');
@@ -680,8 +728,10 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 			for (const c of unassigned) {
 				group.appendChild(this._buildCircuitRow(c, isLiveMode));
 			}
-			list.appendChild(group);
+			frag.appendChild(group);
 		}
+
+		list.replaceChildren(frag);
 	}
 }
 

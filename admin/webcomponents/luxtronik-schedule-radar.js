@@ -74,8 +74,8 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 	connectedCallback() {
 		super.connectedCallback();
 		if (!this._clockTimer) {
-			this._clockTimer = window.setInterval(() => {
-				if (this._rendered) {
+			this._clockTimer = globalThis.setInterval(() => {
+				if (this._rendered && this._connected) {
 					this._updateView();
 				}
 			}, 60000);
@@ -83,32 +83,31 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 	}
 
 	disconnectedCallback() {
-		super.disconnectedCallback();
 		if (this._clockTimer) {
-			window.clearInterval(this._clockTimer);
+			globalThis.clearInterval(this._clockTimer);
 			this._clockTimer = null;
 		}
+		super.disconnectedCallback();
 	}
 
 	_toMinutes(val) {
-		if (val === null || val === undefined || val === '') {
+		if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
 			return null;
 		}
-		if (typeof val === 'number' && !isNaN(val)) {
-			// Sekunde (0..86400) oder Minute (0..1440) erkennen
-			if (val > 1440) {
-				return Math.round(val / 60);
+		if (typeof val === 'number') {
+			if (!Number.isFinite(val)) {
+				return null;
 			}
-			return Math.round(val);
+			return val > 1440 ? Math.round(val / 60) : Math.round(val);
 		}
 		const s = String(val).trim();
 		const m = s.match(/^(\d{1,2}):(\d{2})/);
 		if (m) {
 			return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
 		}
-		const n = parseFloat(s);
-		if (!isNaN(n)) {
-			return n > 1440 ? Math.round(n / 60) : Math.round(n);
+		const num = this._toNum(s);
+		if (num !== null) {
+			return num > 1440 ? Math.round(num / 60) : Math.round(num);
 		}
 		return null;
 	}
@@ -130,10 +129,10 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 			if (!trimmed) {
 				return [];
 			}
-			try {
-				data = JSON.parse(trimmed);
-			} catch {
-				// Fallback für reine Textlisten wie "06:00-22:00, 23:00-05:00"
+			const parsed = this._parseJson(trimmed, null);
+			if (parsed !== null) {
+				data = parsed;
+			} else {
 				const pairs = [];
 				const re = /(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})/g;
 				let match;
@@ -179,7 +178,6 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 				}
 			}
 		} else if (data && typeof data === 'object') {
-			// z.B. { start1: ..., end1: ... }
 			const keys = Object.keys(data);
 			for (let i = 1; i <= 5; i++) {
 				const sKey = keys.find(k => new RegExp(`(start|on|von).*${i}$`, 'i').test(k));
@@ -199,7 +197,6 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 			if (s < e) {
 				segments.push([s, e]);
 			} else if (s > e) {
-				// Mitternachts-Überlauf (z.B. 22:00 - 05:30)
 				segments.push([s, 1440]);
 				if (e > 0) {
 					segments.push([0, e]);
@@ -403,42 +400,56 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 		const nowPct = (nowMin / 1440) * 100;
 
 		r.title.textContent = this._settings?.title || 'Zeitschaltprogramme (Heute)';
-		r.clock.textContent = `${DAYS_DE[now.getDay()]} · ${this._fmtMin(nowMin)}`;
+		if (r.clock) {
+			r.clock.textContent = `${DAYS_DE[now.getDay()]} · ${this._fmtMin(nowMin)}`;
+		}
 
 		for (const t of TRACKS) {
 			const { mode, raw } = this._selectTableValue(t.id, now);
 			const modeName = TABLE_MODE_LABELS[mode] || 'Woche';
-			r[`meta_${t.id}`].textContent = `(${t.kindLabel} · ${modeName})`;
+
+			const metaEl = r[`meta_${t.id}`];
+			if (metaEl) {
+				metaEl.textContent = `(${t.kindLabel} · ${modeName})`;
+			}
 
 			const pairs = this._parseIntervals(raw);
 			const segments = this._splitWrapped(pairs);
 			const isInBlock = segments.some(([s, e]) => nowMin >= s && nowMin < e);
 
 			const badge = r[`state_${t.id}`];
-			badge.textContent = isInBlock ? t.inBlockText : t.outBlockText;
-			badge.className = `pill ${isInBlock ? t.inBlockCls : t.outBlockCls}`;
+			if (badge) {
+				badge.textContent = isInBlock ? t.inBlockText : t.outBlockText;
+				badge.className = `pill ${isInBlock ? t.inBlockCls : t.outBlockCls}`;
+			}
 
-			r[`now_${t.id}`].style.left = `${nowPct.toFixed(2)}%`;
+			const nowLine = r[`now_${t.id}`];
+			if (nowLine) {
+				nowLine.style.left = `${nowPct.toFixed(2)}%`;
+			}
 
 			const container = r[`blocks_${t.id}`];
-			while (container.firstChild) {
-				container.removeChild(container.firstChild);
+			if (container) {
+				const frag = document.createDocumentFragment();
+				for (const [s, e] of segments) {
+					const el = document.createElement('div');
+					el.className = 'block';
+					el.style.left = `${((s / 1440) * 100).toFixed(2)}%`;
+					el.style.width = `${(((e - s) / 1440) * 100).toFixed(2)}%`;
+					el.style.backgroundColor = t.color;
+					el.title = `${t.kindLabel}: ${this._fmtMin(s)} – ${this._fmtMin(e)}`;
+					frag.appendChild(el);
+				}
+				container.replaceChildren(frag);
 			}
 
-			for (const [s, e] of segments) {
-				const el = document.createElement('div');
-				el.className = 'block';
-				el.style.left = `${((s / 1440) * 100).toFixed(2)}%`;
-				el.style.width = `${(((e - s) / 1440) * 100).toFixed(2)}%`;
-				el.style.backgroundColor = t.color;
-				el.title = `${t.kindLabel}: ${this._fmtMin(s)} – ${this._fmtMin(e)}`;
-				container.appendChild(el);
+			const slotsEl = r[`slots_${t.id}`];
+			if (slotsEl) {
+				slotsEl.textContent =
+					pairs.length > 0
+						? `${t.kindLabel}: ${pairs.map(([s, e]) => `${this._fmtMin(s)}–${this._fmtMin(e)}`).join(' · ')}`
+						: `Keine ${t.kindLabel} aktiv`;
 			}
-
-			r[`slots_${t.id}`].textContent =
-				pairs.length > 0
-					? `${t.kindLabel}: ${pairs.map(([s, e]) => `${this._fmtMin(s)}–${this._fmtMin(e)}`).join(' · ')}`
-					: `Keine ${t.kindLabel} aktiv`;
 		}
 	}
 }

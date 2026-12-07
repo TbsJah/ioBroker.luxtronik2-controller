@@ -1263,28 +1263,6 @@ export const INFO_MAPPING: Record<string, StateDefinition> = {
 	// ==========================================
 	// ZUSATZ: Energie & Twin-Verbräuche
 	// ==========================================
-	energy_pool_input: {
-		folder: 'Information.10_Energy',
-		name: { en: 'Energy pool consumed', de: 'Energieaufnahme Schwimmbad' },
-		role: 'value.energy.consumed',
-		type: 'number',
-		unit: 'kWh',
-		luxWriteId: '1138',
-		factor: 100,
-		dataSource: 'raw_parameter',
-		visiIndex: 250, // P1138
-	},
-	energy_cooling_input: {
-		folder: 'Information.10_Energy',
-		name: { en: 'Energy cooling consumed', de: 'Energieaufnahme Kühlung' },
-		role: 'value.energy.consumed',
-		type: 'number',
-		unit: 'kWh',
-		luxWriteId: '1139',
-		factor: 100,
-		dataSource: 'raw_parameter',
-		visiIndex: 5, // P1139
-	},
 	energy_zwe1_input: {
 		folder: 'Information.10_Energy',
 		name: { en: 'Energy ZWE consumed', de: 'Energieaufnahme Zweiter Wärmeerzeuger' },

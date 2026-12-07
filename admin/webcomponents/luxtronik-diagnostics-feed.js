@@ -13,6 +13,9 @@ const DECISION_OUTCOME_META = {
 	error: { label: 'Fehler', cls: 'type-error' },
 };
 
+const TIME_KEYS = new Set(['date', 'time', 'timestamp', 'datum', 'zeit', 'ts']);
+const CODE_KEYS = new Set(['code', 'id', 'nr', 'number', 'errorcode']);
+
 class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 	static get stateMap() {
 		return {
@@ -74,20 +77,16 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 		if (!raw) {
 			return [];
 		}
-		let parsed = raw;
-		if (typeof raw === 'string') {
-			try {
-				parsed = JSON.parse(raw);
-			} catch {
-				return raw.trim() ? [{ time: '', code: '', text: raw.trim() }] : [];
+		let parsed = this._parseJson(raw, null);
+		if (parsed === null) {
+			if (typeof raw === 'string' && raw.trim()) {
+				return [{ time: '', code: '', text: raw.trim() }];
 			}
+			return [];
 		}
 		if (!Array.isArray(parsed)) {
 			return [];
 		}
-
-		const TIME_KEYS = new Set(['date', 'time', 'timestamp', 'datum', 'zeit', 'ts']);
-		const CODE_KEYS = new Set(['code', 'id', 'nr', 'number', 'errorcode']);
 
 		return parsed
 			.map(item => {
@@ -124,7 +123,6 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 					item.Fehler ??
 					'';
 
-				// Fallback: erstes nicht-leeres String-Feld nehmen, das weder Zeit noch Code ist
 				if (!String(text || '').trim()) {
 					for (const [k, val] of Object.entries(item)) {
 						const lk = k.toLowerCase();
@@ -154,16 +152,12 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 		if (!raw || typeof raw !== 'string' || !raw.trim()) {
 			return [];
 		}
-		try {
-			const parsed = JSON.parse(raw);
-			if (!Array.isArray(parsed)) {
-				return [];
-			}
-			const valid = parsed.filter(item => item && typeof item === 'object' && item.summary);
-			return maxCount > 0 ? valid.slice(0, maxCount) : valid;
-		} catch {
+		const parsed = this._parseJson(raw, []);
+		if (!Array.isArray(parsed)) {
 			return [];
 		}
+		const valid = parsed.filter(item => item && typeof item === 'object' && item.summary);
+		return maxCount > 0 ? valid.slice(0, maxCount) : valid;
 	}
 
 	_renderBase() {
@@ -393,17 +387,18 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 	_collectRefs() {
 		super._collectRefs();
 		const r = this._refs;
-		if (!r.tabErrors) {
-			return;
+		if (r.tabErrors) {
+			r.tabErrors.addEventListener('click', () => {
+				this._activeTab = 'errors';
+				this._updateView();
+			});
 		}
-		r.tabErrors.addEventListener('click', () => {
-			this._activeTab = 'errors';
-			this._updateView();
-		});
-		r.tabOutages.addEventListener('click', () => {
-			this._activeTab = 'outages';
-			this._updateView();
-		});
+		if (r.tabOutages) {
+			r.tabOutages.addEventListener('click', () => {
+				this._activeTab = 'outages';
+				this._updateView();
+			});
+		}
 		if (r.tabDecisions) {
 			r.tabDecisions.addEventListener('click', () => {
 				this._activeTab = 'decisions';
@@ -432,44 +427,61 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 		}
 
 		r.title.textContent = this._settings?.title || 'Diagnose & Meldungen';
-		r.connDot.classList.toggle('online', online);
-		r.connText.textContent = online ? 'Verbunden' : 'Keine Verbindung';
+		if (r.connDot) {
+			r.connDot.classList.toggle('online', online);
+		}
+		if (r.connText) {
+			r.connText.textContent = online ? 'Verbunden' : 'Keine Verbindung';
+		}
 
 		const typeStr = v.hpType ? String(v.hpType) : 'Wärmepumpe';
 		const fwStr = v.firmware ? `FW ${v.firmware}` : 'FW –';
-		r.sysInfo.textContent = `${typeStr} · ${fwStr}`;
-		r.resetBtn.classList.toggle('hidden', this._settings?.showResetButton !== true);
+		if (r.sysInfo) {
+			r.sysInfo.textContent = `${typeStr} · ${fwStr}`;
+		}
+		if (r.resetBtn) {
+			r.resetBtn.classList.toggle('hidden', this._settings?.showResetButton !== true);
+		}
 
-		// Firmware-Update-Banner
 		const hasUpdate = this._toBool(v.fwUpdate);
-		r.fwBanner.classList.toggle('hidden', !hasUpdate);
+		if (r.fwBanner) {
+			r.fwBanner.classList.toggle('hidden', !hasUpdate);
+		}
 		if (hasUpdate) {
-			r.fwSummary.textContent = `Neues Firmware-Update verfügbar: ${v.fwAvailable || 'neu'}`;
-			r.fwChangelog.textContent = v.fwChangelog ? String(v.fwChangelog) : 'Kein Changelog hinterlegt.';
+			if (r.fwSummary) {
+				r.fwSummary.textContent = `Neues Firmware-Update verfügbar: ${v.fwAvailable || 'neu'}`;
+			}
+			if (r.fwChangelog) {
+				r.fwChangelog.textContent = v.fwChangelog ? String(v.fwChangelog) : 'Kein Changelog hinterlegt.';
+			}
 		}
 
-		// Tabs aktualisieren
-		r.tabErrors.textContent = `Fehlerspeicher (${errorList.length})`;
-		r.tabOutages.textContent = `Abschaltungen (${outageList.length})`;
-		r.tabDecisions.textContent = `Entscheidungen (${decisionList.length})`;
-		r.tabDecisions.classList.toggle('hidden', !showDecisions);
+		if (r.tabErrors) {
+			r.tabErrors.textContent = `Fehlerspeicher (${errorList.length})`;
+			r.tabErrors.classList.toggle('active', this._activeTab === 'errors');
+		}
+		if (r.tabOutages) {
+			r.tabOutages.textContent = `Abschaltungen (${outageList.length})`;
+			r.tabOutages.classList.toggle('active', this._activeTab === 'outages');
+		}
+		if (r.tabDecisions) {
+			r.tabDecisions.textContent = `Entscheidungen (${decisionList.length})`;
+			r.tabDecisions.classList.toggle('hidden', !showDecisions);
+			r.tabDecisions.classList.toggle('active', this._activeTab === 'decisions');
+		}
 
-		r.tabErrors.classList.toggle('active', this._activeTab === 'errors');
-		r.tabOutages.classList.toggle('active', this._activeTab === 'outages');
-		r.tabDecisions.classList.toggle('active', this._activeTab === 'decisions');
-
-		// Feed-Einträge sicher über DOM-Nodes aufbauen
 		const feed = r.feed;
-		while (feed.firstChild) {
-			feed.removeChild(feed.firstChild);
+		if (!feed) {
+			return;
 		}
 
+		const frag = document.createDocumentFragment();
 		if (this._activeTab === 'decisions') {
 			if (decisionList.length === 0) {
 				const empty = document.createElement('div');
 				empty.className = 'empty';
 				empty.textContent = 'Noch keine Regel- oder Simulationsentscheidungen vorhanden';
-				feed.appendChild(empty);
+				frag.appendChild(empty);
 			} else {
 				for (const item of decisionList) {
 					const meta = DECISION_OUTCOME_META[item.outcome] || {
@@ -520,7 +532,7 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 						row.appendChild(metaEl);
 					}
 
-					feed.appendChild(row);
+					frag.appendChild(row);
 				}
 			}
 		} else {
@@ -532,7 +544,7 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 				empty.className = 'empty';
 				empty.textContent =
 					this._activeTab === 'errors' ? 'Keine Fehler im Speicher' : 'Keine Abschaltungen gespeichert';
-				feed.appendChild(empty);
+				frag.appendChild(empty);
 			} else {
 				for (const entry of activeList) {
 					const row = document.createElement('div');
@@ -558,15 +570,17 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 
 					row.appendChild(top);
 					row.appendChild(textEl);
-					feed.appendChild(row);
+					frag.appendChild(row);
 				}
 			}
 		}
+		feed.replaceChildren(frag);
 
-		// Letzter Abruf (unterstützt ISO-Strings sowie Unix-Timestamps in s/ms)
-		const ts = this._parseTimestamp(v.lastUpdate);
-		r.lastUpdateText.textContent =
-			ts !== null ? `Abruf: ${new Date(ts).toLocaleTimeString('de-DE')}` : 'Letzter Abruf: –';
+		if (r.lastUpdateText) {
+			const ts = this._parseTimestamp(v.lastUpdate);
+			r.lastUpdateText.textContent =
+				ts !== null ? `Abruf: ${new Date(ts).toLocaleTimeString('de-DE')}` : 'Letzter Abruf: –';
+		}
 	}
 }
 

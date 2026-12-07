@@ -6,6 +6,11 @@
 import { LuxtronikBaseCard } from './luxtronik-base.js';
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 38;
+const TANK_BOTTOM_Y = 160;
+const TANK_SCALE_BOTTOM_Y = 154;
+const TANK_SCALE_TOP_Y = 20;
+const TANK_TEMP_MIN = 20;
+const TANK_TEMP_MAX = 65;
 
 class LuxtronikDhwTank extends LuxtronikBaseCard {
 	static get stateMap() {
@@ -228,7 +233,7 @@ class LuxtronikDhwTank extends LuxtronikBaseCard {
 					opacity: 0.7;
 					line-height: 1.25;
 				}
-					.temp-ctrl {
+				.temp-ctrl {
 					display: flex;
 					align-items: center;
 					gap: 4px;
@@ -271,7 +276,6 @@ class LuxtronikDhwTank extends LuxtronikBaseCard {
 				</div>
 
 				<div class="body">
-					<!-- Grafischer Speicher-Zylinder -->
 					<div class="tank-wrap">
 						<svg class="tank-svg" viewBox="0 0 116 174">
 							<defs>
@@ -285,29 +289,22 @@ class LuxtronikDhwTank extends LuxtronikBaseCard {
 								</clipPath>
 							</defs>
 
-							<!-- Speicherhülle Hintergrund -->
 							<rect x="14" y="14" width="84" height="146" rx="22" fill="rgba(127,127,127,0.14)" />
 
-							<!-- Dynamischer Füllstand -->
 							<g clip-path="url(#tankClip)">
 								<rect x="14" y="160" width="84" height="0" fill="url(#tankGrad)" opacity="0.82" data-ref="tankFill" />
 							</g>
 
-							<!-- Nachlade-Linie (Soll - Hysterese) -->
 							<line x1="12" x2="100" y1="110" y2="110" stroke="#93c5fd" stroke-width="1.6" stroke-dasharray="4 3" data-ref="hystLine" />
-							<!-- Soll-Linie -->
 							<line x1="12" x2="100" y1="44" y2="44" stroke="#ffffff" stroke-width="1.8" opacity="0.85" data-ref="targetLine" />
 
-							<!-- Speicher-Kontur -->
 							<rect x="14" y="14" width="84" height="146" rx="22" fill="none" stroke="currentColor" stroke-opacity="0.32" stroke-width="2" />
 
-							<!-- Große Ist-Temperatur im Speicher -->
 							<text x="56" y="88" text-anchor="middle" font-size="20" font-weight="700" fill="#ffffff" style="text-shadow:0 1px 4px rgba(0,0,0,0.55)" data-ref="wwTemp">–</text>
 							<text x="56" y="106" text-anchor="middle" font-size="10" font-weight="600" fill="#ffffff" opacity="0.9" data-ref="reservePct">–</text>
 						</svg>
 					</div>
 
-					<!-- Rechte Seite: Kennwerte + ZIP-Countdown-Button -->
 					<div class="side">
 						<div class="metrics">
 							<div class="row"><span class="lbl">Sollwert</span><span class="val" data-ref="wwTarget">–</span></div>
@@ -345,15 +342,15 @@ class LuxtronikDhwTank extends LuxtronikBaseCard {
 	}
 
 	_tempToY(temp) {
-		// Skala 20 °C (unten y=154) bis 65 °C (oben y=20)
-		const clamped = Math.max(20, Math.min(65, temp));
-		const ratio = (clamped - 20) / (65 - 20);
-		return 154 - ratio * 134;
+		const clamped = Math.max(TANK_TEMP_MIN, Math.min(TANK_TEMP_MAX, temp));
+		const ratio = (clamped - TANK_TEMP_MIN) / (TANK_TEMP_MAX - TANK_TEMP_MIN);
+		return TANK_SCALE_BOTTOM_Y - ratio * (TANK_SCALE_BOTTOM_Y - TANK_SCALE_TOP_Y);
 	}
+
 	_collectRefs() {
 		super._collectRefs();
 		const r = this._refs;
-		if (!r.tempInput) {
+		if (!r.tempInput || !r.btnTempMinus || !r.btnTempPlus || !r.forceBtn) {
 			return;
 		}
 
@@ -408,94 +405,121 @@ class LuxtronikDhwTank extends LuxtronikBaseCard {
 		const zipActive = this._toBool(v.zipActive);
 		const zipRem = this._toNum(v.zipRemaining) ?? 0;
 		const zipBaseDur = this._toNum(v.zipDurationNormal) ?? 120;
+		const showForce = this._settings?.showForceButton !== false;
 
 		r.title.textContent = this._settings?.title || 'Warmwasser';
-		r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
-		r.forceBtn.classList.toggle('hidden', this._settings?.showForceButton === false);
-
-		const showForce = this._settings?.showForceButton !== false;
-		r.tempCtrl.classList.toggle('hidden', !showForce);
+		if (r.pvBadge) {
+			r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
+		}
+		if (r.forceBtn) {
+			r.forceBtn.classList.toggle('hidden', !showForce);
+		}
+		if (r.tempCtrl) {
+			r.tempCtrl.classList.toggle('hidden', !showForce);
+		}
 
 		const shownTarget = this._pendingTarget ?? wwTarget;
 		const isTargetDirty =
 			this._pendingTarget !== null && (wwTarget === null || Math.abs(this._pendingTarget - wwTarget) >= 0.1);
-		if (document.activeElement !== r.tempInput && shownTarget !== null) {
+		if (r.tempInput && this.shadowRoot?.activeElement !== r.tempInput && shownTarget !== null) {
 			r.tempInput.value = shownTarget.toFixed(1);
 		}
-		r.forceBtn.textContent = isTargetDirty ? `Aufheizen (${shownTarget.toFixed(1)}°)` : '1× Aufheizen';
-		if (isCharging) {
-			r.statusBadge.textContent = 'Lädt aktiv';
-			r.statusBadge.className = 'pill charging';
-		} else {
-			r.statusBadge.textContent = v.wwStatus || 'Bereit';
-			r.statusBadge.className = 'pill ok';
+		if (r.forceBtn) {
+			r.forceBtn.textContent =
+				isTargetDirty && shownTarget !== null ? `Aufheizen (${shownTarget.toFixed(1)}°)` : '1× Aufheizen';
 		}
 
-		r.wwTemp.textContent = wwIst === null ? '–' : `${wwIst.toFixed(1)}°`;
-		r.wwTarget.textContent = this._fmtTemp(wwTarget);
-		r.rechargeAt.textContent = this._fmtTemp(rechargeTemp);
-
-		if (wwIst !== null && rechargeTemp !== null) {
-			const diff = wwIst - rechargeTemp;
-			r.reserveK.textContent = diff >= 0 ? `+${diff.toFixed(1)} K` : `${diff.toFixed(1)} K`;
-		} else {
-			r.reserveK.textContent = '–';
-		}
-
-		// Speicher-Füllstand & Linien im SVG
-		if (wwIst !== null) {
-			const yFill = this._tempToY(wwIst);
-			r.tankFill.setAttribute('y', yFill.toFixed(1));
-			r.tankFill.setAttribute('height', Math.max(0, 160 - yFill).toFixed(1));
-		} else {
-			r.tankFill.setAttribute('y', '160');
-			r.tankFill.setAttribute('height', '0');
-		}
-
-		if (wwTarget !== null) {
-			const yTarget = this._tempToY(wwTarget);
-			r.targetLine.setAttribute('y1', yTarget.toFixed(1));
-			r.targetLine.setAttribute('y2', yTarget.toFixed(1));
-			r.targetLine.style.opacity = '0.85';
-		} else {
-			r.targetLine.style.opacity = '0';
-		}
-
-		if (rechargeTemp !== null) {
-			const yHyst = this._tempToY(rechargeTemp);
-			r.hystLine.setAttribute('y1', yHyst.toFixed(1));
-			r.hystLine.setAttribute('y2', yHyst.toFixed(1));
-			r.hystLine.style.opacity = '0.85';
-		} else {
-			r.hystLine.style.opacity = '0';
-		}
-
-		if (wwIst !== null && wwTarget !== null && rechargeTemp !== null && wwTarget > rechargeTemp) {
-			const pct = Math.max(0, Math.min(100, ((wwIst - rechargeTemp) / (wwTarget - rechargeTemp)) * 100));
-			r.reservePct.textContent = `${pct.toFixed(0)}% Reserve`;
-		} else {
-			r.reservePct.textContent = '';
-		}
-
-		// ZIP-Countdown-Ring
-		if (zipActive && zipRem > 0) {
-			if (zipRem > this._zipPeakSec) {
-				this._zipPeakSec = zipRem;
+		if (r.statusBadge) {
+			if (isCharging) {
+				r.statusBadge.textContent = 'Lädt aktiv';
+				r.statusBadge.className = 'pill charging';
+			} else {
+				r.statusBadge.textContent = v.wwStatus || 'Bereit';
+				r.statusBadge.className = 'pill ok';
 			}
-			const maxSec = Math.max(this._zipPeakSec, zipBaseDur, 1);
-			const frac = Math.max(0, Math.min(1, zipRem / maxSec));
-			r.zipRing.style.strokeDashoffset = (RING_CIRCUMFERENCE * (1 - frac)).toFixed(2);
-			r.zipBtn.classList.add('active');
-			r.zipTitle.textContent = 'ZIP LÄUFT';
-			r.zipTimer.textContent = this._fmtSec(zipRem);
-			r.hintText.textContent = 'Warmes Wasser liegt gleich an';
-		} else {
-			this._zipPeakSec = 0;
-			r.zipRing.style.strokeDashoffset = RING_CIRCUMFERENCE.toFixed(2);
-			r.zipBtn.classList.remove('active');
-			r.zipTitle.textContent = 'ZIP';
-			r.zipTimer.textContent = 'Start';
-			r.hintText.textContent = isCharging ? 'Speicher wird gerade aufgeheizt' : 'Zirkulation bereit';
+		}
+
+		if (r.wwTemp) {
+			r.wwTemp.textContent = wwIst === null ? '–' : `${wwIst.toFixed(1)}°`;
+		}
+		if (r.wwTarget) {
+			r.wwTarget.textContent = this._fmtTemp(wwTarget);
+		}
+		if (r.rechargeAt) {
+			r.rechargeAt.textContent = this._fmtTemp(rechargeTemp);
+		}
+
+		if (r.reserveK) {
+			if (wwIst !== null && rechargeTemp !== null) {
+				const diff = wwIst - rechargeTemp;
+				r.reserveK.textContent = diff >= 0 ? `+${diff.toFixed(1)} K` : `${diff.toFixed(1)} K`;
+			} else {
+				r.reserveK.textContent = '–';
+			}
+		}
+
+		if (r.tankFill) {
+			if (wwIst !== null) {
+				const yFill = this._tempToY(wwIst);
+				r.tankFill.setAttribute('y', yFill.toFixed(1));
+				r.tankFill.setAttribute('height', Math.max(0, TANK_BOTTOM_Y - yFill).toFixed(1));
+			} else {
+				r.tankFill.setAttribute('y', String(TANK_BOTTOM_Y));
+				r.tankFill.setAttribute('height', '0');
+			}
+		}
+
+		if (r.targetLine) {
+			if (wwTarget !== null) {
+				const yTarget = this._tempToY(wwTarget);
+				r.targetLine.setAttribute('y1', yTarget.toFixed(1));
+				r.targetLine.setAttribute('y2', yTarget.toFixed(1));
+				r.targetLine.style.opacity = '0.85';
+			} else {
+				r.targetLine.style.opacity = '0';
+			}
+		}
+
+		if (r.hystLine) {
+			if (rechargeTemp !== null) {
+				const yHyst = this._tempToY(rechargeTemp);
+				r.hystLine.setAttribute('y1', yHyst.toFixed(1));
+				r.hystLine.setAttribute('y2', yHyst.toFixed(1));
+				r.hystLine.style.opacity = '0.85';
+			} else {
+				r.hystLine.style.opacity = '0';
+			}
+		}
+
+		if (r.reservePct) {
+			if (wwIst !== null && wwTarget !== null && rechargeTemp !== null && wwTarget > rechargeTemp) {
+				const pct = Math.max(0, Math.min(100, ((wwIst - rechargeTemp) / (wwTarget - rechargeTemp)) * 100));
+				r.reservePct.textContent = `${pct.toFixed(0)}% Reserve`;
+			} else {
+				r.reservePct.textContent = '';
+			}
+		}
+
+		if (r.zipRing && r.zipBtn && r.zipTitle && r.zipTimer && r.hintText) {
+			if (zipActive && zipRem > 0) {
+				if (zipRem > this._zipPeakSec) {
+					this._zipPeakSec = zipRem;
+				}
+				const maxSec = Math.max(this._zipPeakSec, zipBaseDur, 1);
+				const frac = Math.max(0, Math.min(1, zipRem / maxSec));
+				r.zipRing.style.strokeDashoffset = (RING_CIRCUMFERENCE * (1 - frac)).toFixed(2);
+				r.zipBtn.classList.add('active');
+				r.zipTitle.textContent = 'ZIP LÄUFT';
+				r.zipTimer.textContent = this._fmtSec(zipRem);
+				r.hintText.textContent = 'Warmes Wasser liegt gleich an';
+			} else {
+				this._zipPeakSec = 0;
+				r.zipRing.style.strokeDashoffset = RING_CIRCUMFERENCE.toFixed(2);
+				r.zipBtn.classList.remove('active');
+				r.zipTitle.textContent = 'ZIP';
+				r.zipTimer.textContent = 'Start';
+				r.hintText.textContent = isCharging ? 'Speicher wird gerade aufgeheizt' : 'Zirkulation bereit';
+			}
 		}
 	}
 }

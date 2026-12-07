@@ -103,6 +103,24 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+## What's Changed
+
+### New Features & Refactoring
+
+- **Build-Time Mapping Validator (`src/mappingValidator.ts`):** Automatically checks all state mappings during `generateConfig.ts` for duplicate state keys, colliding `luxWriteId` entries per `dataSource`, duplicate Modbus registers/`configKey` bindings, placeholder IDs (`>= 9000`), read-only `level` roles, missing scaling factors, and missing German translations.
+- **Dedicated `<luxtronik-pv-cockpit>` Widget:** Replaced the accidental `<luxtronik-cop-cockpit>` duplicate with a dedicated PV Surplus Cockpit Web Component (`luxtronik-pv-cockpit.js`).
+- **Interactive Series Selection & Smooth Tooltip in `<luxtronik-history-chart>`:** Added individually toggleable series/bands via the clickable legend and optional `settings.visibleSeries`, plus `requestAnimationFrame`-throttled hover redraws with tooltip.
+- **Timer Table Generator (`src/mapping/tablesSettings.ts`):** Refactored the repetitive 5-slot DHW (`406..505`) and circulation (`507..606`) timer definitions into a type-safe `buildFiveSlotTimerEntries()` helper.
+
+### Bug Fixes & Improvements
+
+- **Mapping Cleanup (`src/mapping/settings.ts`, `src/mapping/info.ts`):** Removed duplicate entries (`flow_in_temp_max_allowed`, `energy_pool_input`, duplicate Modbus Holding 5 binding on `warmwater_temperature`) and changed read-only ventilation stages from `role: 'level'` to `role: 'value'`.
+- **Config Generator & i18n (`src/scripts/generateConfig.ts`, `admin/i18n/`):** Merged datapoint and Modbus generation into a single pass, added full `{ en, de }` labels for `heatingCircuitsPanel`, completed the English `objectsPanel` info text, and added missing i18n keys.
+- **Web Components Hardening (`admin/webcomponents/*.js`):** Added `_connected` guards for async `getState()`/`subscribeState` callbacks, strict finite number parsing (`_toNum`), shared `_parseJson()`, DOM-ref null guards, `DocumentFragment`/`replaceChildren()` updates, proper `ResizeObserver`/timer cleanup, and fixed the duplicate `_renderTimeline()` call and `null`/`""` -> `0` (Heating) misparsing in `<luxtronik-cycle-timeline>`.
+
 ### 2.2.1 (2026-12-07)
 
 **Bug Fixes & Improvements**

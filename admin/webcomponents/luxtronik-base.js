@@ -96,6 +96,9 @@ export class LuxtronikBaseCard extends HTMLElement {
 
 	_collectRefs() {
 		this._refs = {};
+		if (!this.shadowRoot) {
+			return;
+		}
 		this.shadowRoot.querySelectorAll('[data-ref]').forEach(el => {
 			this._refs[el.getAttribute('data-ref')] = el;
 		});
@@ -131,7 +134,7 @@ export class LuxtronikBaseCard extends HTMLElement {
 
 		const prefix = this._getInstancePrefix();
 		if (!this._socket || !prefix) {
-			if (this._rendered) {
+			if (this._rendered && this._connected) {
 				this._updateView();
 			}
 			return;
@@ -141,6 +144,9 @@ export class LuxtronikBaseCard extends HTMLElement {
 		for (const [key, relPath] of Object.entries(map)) {
 			const oid = `${prefix}.${relPath}`;
 			const handler = (_id, state) => {
+				if (!this._connected) {
+					return;
+				}
 				this._values[key] = state ? state.val : null;
 				if (this._rendered) {
 					this._updateView();
@@ -158,11 +164,12 @@ export class LuxtronikBaseCard extends HTMLElement {
 			if (typeof this._socket.getState === 'function') {
 				Promise.resolve(this._socket.getState(oid))
 					.then(state => {
-						if (state) {
-							this._values[key] = state.val;
-							if (this._rendered) {
-								this._updateView();
-							}
+						if (!this._connected || !state) {
+							return;
+						}
+						this._values[key] = state.val;
+						if (this._rendered) {
+							this._updateView();
 						}
 					})
 					.catch(() => {});
@@ -171,7 +178,7 @@ export class LuxtronikBaseCard extends HTMLElement {
 	}
 
 	_writeState(relPath, val) {
-		if (this._editMode) {
+		if (this._editMode || !this._connected) {
 			return;
 		}
 		const prefix = this._getInstancePrefix();
@@ -188,11 +195,18 @@ export class LuxtronikBaseCard extends HTMLElement {
 	}
 
 	_toNum(val) {
-		if (val === null || val === undefined || val === '') {
+		if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
 			return null;
 		}
-		const n = parseFloat(String(val).replace(',', '.'));
-		return isNaN(n) ? null : n;
+		if (typeof val === 'number') {
+			return Number.isFinite(val) ? val : null;
+		}
+		const normalized = String(val).trim().replace(',', '.');
+		if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(normalized)) {
+			return null;
+		}
+		const n = Number(normalized);
+		return Number.isFinite(n) ? n : null;
 	}
 
 	_toBool(val) {
@@ -206,6 +220,23 @@ export class LuxtronikBaseCard extends HTMLElement {
 			.trim()
 			.toLowerCase();
 		return s === 'true' || s === '1' || s === 'ein' || s === 'on';
+	}
+
+	_parseJson(raw, fallback = null) {
+		if (raw === null || raw === undefined) {
+			return fallback;
+		}
+		if (typeof raw === 'object') {
+			return raw;
+		}
+		if (typeof raw !== 'string' || !raw.trim()) {
+			return fallback;
+		}
+		try {
+			return JSON.parse(raw);
+		} catch {
+			return fallback;
+		}
 	}
 
 	_fmtTemp(val, digits = 1) {

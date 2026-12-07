@@ -1,8 +1,8 @@
-/* global ResizeObserver */
+/* global ResizeObserver, requestAnimationFrame, cancelAnimationFrame */
 /**
  * <luxtronik-history-chart>
  * OpenDTA-inspiriertes Verlaufsdiagramm mit Dual-Y-Achse (Temperaturen & HUP-Spannung),
- * Betriebsmodus- & ZIP-Hintergrundbändern, Live-Werten, klickbarer Legende
+ * Betriebsmodus- & ZIP-Hintergrundbändern, Live-Werten, einzeln wählbarer Legende
  * und interaktivem Hover-Tooltip für `@iobroker/web-components`.
  */
 import { LuxtronikBaseCard } from './luxtronik-base.js';
@@ -91,6 +91,8 @@ const BAND_SERIES = [
 	{ key: 'bm_zip', label: 'ZIP', isZip: true, color: '#14b8a6', fill: 'rgba(20, 184, 166, 0.28)' },
 ];
 
+const ALL_SELECTABLE_KEYS = new Set([...LINE_SERIES.map(s => s.key), ...BAND_SERIES.map(b => b.key)]);
+
 const MODE_LABELS = {
 	0: 'Heizen',
 	1: 'Warmwasser',
@@ -120,6 +122,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		super();
 		this._hours = 24;
 		this._hoursInitialized = false;
+		this._selectionInitialized = false;
 		this._lastPrefix = '';
 		this._lastHistorySetting = '';
 		this._isFetching = false;
@@ -130,6 +133,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		this._zipPoints = [];
 		this._hiddenKeys = new Set();
 		this._hoverX = null;
+		this._hoverRaf = null;
 		this._plotRect = null;
 		this._refreshTimer = null;
 		this._resizeObserver = null;
@@ -139,15 +143,26 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		if (super.connectedCallback) {
 			super.connectedCallback();
 		}
-		this._refreshTimer = setInterval(() => {
-			void this._fetchHistory();
+		if (this._refreshTimer) {
+			globalThis.clearInterval(this._refreshTimer);
+		}
+		this._refreshTimer = globalThis.setInterval(() => {
+			if (this._connected) {
+				void this._fetchHistory();
+			}
 		}, 60000);
 
+		if (this._resizeObserver) {
+			this._resizeObserver.disconnect();
+			this._resizeObserver = null;
+		}
 		if (typeof ResizeObserver !== 'undefined') {
 			this._resizeObserver = new ResizeObserver(() => {
-				this._drawChart();
+				if (this._connected) {
+					this._drawChart();
+				}
 			});
-			const wrap = this.shadowRoot?.querySelector('[data-ref="chartWrap"]');
+			const wrap = this._refs?.chartWrap;
 			if (wrap) {
 				this._resizeObserver.observe(wrap);
 			}
@@ -156,15 +171,59 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 
 	disconnectedCallback() {
 		if (this._refreshTimer) {
-			clearInterval(this._refreshTimer);
+			globalThis.clearInterval(this._refreshTimer);
 			this._refreshTimer = null;
 		}
 		if (this._resizeObserver) {
 			this._resizeObserver.disconnect();
 			this._resizeObserver = null;
 		}
+		if (this._hoverRaf && typeof cancelAnimationFrame === 'function') {
+			cancelAnimationFrame(this._hoverRaf);
+			this._hoverRaf = null;
+		}
 		if (super.disconnectedCallback) {
 			super.disconnectedCallback();
+		}
+	}
+
+	_applyInitialSeriesSelection() {
+		if (this._selectionInitialized) {
+			return;
+		}
+		const rawSel = this._settings?.visibleSeries;
+		let allowed = null;
+		if (Array.isArray(rawSel)) {
+			allowed = new Set(rawSel.map(k => String(k).trim()).filter(k => ALL_SELECTABLE_KEYS.has(k)));
+		} else if (typeof rawSel === 'string' && rawSel.trim()) {
+			const parts = rawSel
+				.split(',')
+				.map(k => k.trim())
+				.filter(k => ALL_SELECTABLE_KEYS.has(k));
+			if (parts.length > 0) {
+				allowed = new Set(parts);
+			}
+		}
+
+		this._hiddenKeys.clear();
+		if (allowed && allowed.size > 0) {
+			for (const key of ALL_SELECTABLE_KEYS) {
+				if (!allowed.has(key)) {
+					this._hiddenKeys.add(key);
+				}
+			}
+		}
+		this._selectionInitialized = true;
+		this._syncLegendButtons();
+	}
+
+	_syncLegendButtons() {
+		const buttons = this.shadowRoot?.querySelectorAll('.leg-btn') || [];
+		for (const btn of buttons) {
+			const key = btn.dataset.key;
+			const isHidden = key ? this._hiddenKeys.has(key) : false;
+			btn.classList.toggle('off', isHidden);
+			btn.setAttribute('aria-pressed', String(!isHidden));
 		}
 	}
 
@@ -287,7 +346,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 					flex-wrap: wrap;
 					justify-content: center;
 					align-items: center;
-					gap: 10px 14px;
+					gap: 8px 12px;
 					font-size: 0.73rem;
 					color: #cbd5e1;
 				}
@@ -296,18 +355,21 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 					display: inline-flex;
 					align-items: center;
 					gap: 5px;
-					background: transparent;
-					border: none;
-					padding: 2px 4px;
-					border-radius: 5px;
+					background: rgba(255, 255, 255, 0.03);
+					border: 1px solid rgba(255, 255, 255, 0.08);
+					padding: 2px 7px;
+					border-radius: 6px;
 					color: inherit;
 					font: inherit;
 					cursor: pointer;
-					transition: opacity 0.15s ease, background 0.15s ease;
+					transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 				}
 
-				.leg-btn:hover { background: rgba(255, 255, 255, 0.06); }
-				.leg-btn.off { opacity: 0.34; text-decoration: line-through; }
+				.leg-btn:hover {
+					background: rgba(255, 255, 255, 0.09);
+					border-color: rgba(255, 255, 255, 0.22);
+				}
+				.leg-btn.off { opacity: 0.36; text-decoration: line-through; }
 
 				.leg-line {
 					position: relative;
@@ -355,8 +417,8 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 
 				.tooltip {
 					position: absolute;
-					min-width: 190px;
-					max-width: 250px;
+					min-width: 195px;
+					max-width: 260px;
 					background: rgba(17, 22, 32, 0.96);
 					border: 1px solid rgba(255, 255, 255, 0.18);
 					border-radius: 8px;
@@ -438,42 +500,48 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			</div>
 		`;
 		this.shadowRoot.appendChild(tpl.content.cloneNode(true));
+	}
 
+	_collectRefs() {
+		super._collectRefs();
 		this._buildLegend();
 
-		const tfGroup = this.shadowRoot.querySelector('[data-ref="tfGroup"]');
-		tfGroup.addEventListener('click', ev => {
-			const btn = ev.target.closest('.tf-btn');
-			if (!btn) {
-				return;
-			}
-			const h = parseInt(btn.dataset.hours, 10);
-			if (h && h !== this._hours) {
-				this._hours = h;
-				this._syncTimeframeButtons();
-				void this._fetchHistory();
-			}
-		});
+		const tfGroup = this._refs.tfGroup;
+		if (tfGroup) {
+			tfGroup.addEventListener('click', ev => {
+				const btn = ev.target.closest('.tf-btn');
+				if (!btn) {
+					return;
+				}
+				const h = parseInt(btn.dataset.hours, 10);
+				if (Number.isFinite(h) && h > 0 && h !== this._hours) {
+					this._hours = h;
+					this._syncTimeframeButtons();
+					void this._fetchHistory();
+				}
+			});
+		}
 
-		const wrap = this.shadowRoot.querySelector('[data-ref="chartWrap"]');
-		wrap.addEventListener('mousemove', ev => this._handleHover(ev));
-		wrap.addEventListener('mouseleave', () => this._hideHover());
+		const wrap = this._refs.chartWrap;
+		if (wrap) {
+			wrap.addEventListener('mousemove', ev => this._handleHover(ev));
+			wrap.addEventListener('mouseleave', () => this._hideHover());
+		}
 	}
 
 	_buildLegend() {
-		const legend = this.shadowRoot.querySelector('[data-ref="legend"]');
+		const legend = this._refs.legend;
 		if (!legend) {
 			return;
 		}
-		while (legend.firstChild) {
-			legend.removeChild(legend.firstChild);
-		}
+		const frag = document.createDocumentFragment();
 
 		for (const s of LINE_SERIES) {
 			const btn = document.createElement('button');
 			btn.type = 'button';
 			btn.className = 'leg-btn';
 			btn.dataset.key = s.key;
+			btn.title = `${s.label} ein-/ausblenden`;
 
 			const icon = document.createElement('span');
 			icon.className = 'leg-line';
@@ -486,7 +554,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			btn.appendChild(icon);
 			btn.appendChild(txt);
 			btn.addEventListener('click', () => this._toggleSeries(s.key, btn));
-			legend.appendChild(btn);
+			frag.appendChild(btn);
 		}
 
 		for (const b of BAND_SERIES) {
@@ -494,6 +562,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			btn.type = 'button';
 			btn.className = 'leg-btn';
 			btn.dataset.key = b.key;
+			btn.title = `${b.label} ein-/ausblenden`;
 
 			const icon = document.createElement('span');
 			icon.className = 'leg-band';
@@ -506,17 +575,22 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			btn.appendChild(icon);
 			btn.appendChild(txt);
 			btn.addEventListener('click', () => this._toggleSeries(b.key, btn));
-			legend.appendChild(btn);
+			frag.appendChild(btn);
 		}
+
+		legend.replaceChildren(frag);
+		this._syncLegendButtons();
 	}
 
 	_toggleSeries(key, btn) {
 		if (this._hiddenKeys.has(key)) {
 			this._hiddenKeys.delete(key);
 			btn.classList.remove('off');
+			btn.setAttribute('aria-pressed', 'true');
 		} else {
 			this._hiddenKeys.add(key);
 			btn.classList.add('off');
+			btn.setAttribute('aria-pressed', 'false');
 		}
 		this._drawChart();
 	}
@@ -560,7 +634,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 	async _fetchHistory() {
 		const prefix = this._getInstancePrefix();
 		const r = this._refs;
-		if (!prefix || !this.socket || this._isFetching) {
+		if (!prefix || !this.socket || this._isFetching || !this._connected) {
 			return;
 		}
 
@@ -611,6 +685,10 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			);
 
 			const results = await Promise.all([...linePromises, modePromise, zipPromise]);
+			if (!this._connected) {
+				return;
+			}
+
 			const nextData = {};
 			let totalPoints = 0;
 
@@ -754,7 +832,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			return;
 		}
 
-		const dpr = Math.min(window.devicePixelRatio || 1, 2);
+		const dpr = Math.min(globalThis.devicePixelRatio || 1, 2);
 		r.canvas.width = Math.round(width * dpr);
 		r.canvas.height = Math.round(height * dpr);
 
@@ -794,7 +872,6 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			padTop + plotH - ((val - tempScale.min) / Math.max(0.1, tempScale.max - tempScale.min)) * plotH;
 		const yForVolt = val => padTop + plotH - (Math.max(0, Math.min(10, val)) / 10) * plotH;
 
-		// 1. Rasterlinien & linke Y-Achse (Temperatur)
 		ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
 		ctx.lineWidth = 1;
 		ctx.fillStyle = '#94a3b8';
@@ -812,7 +889,6 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			ctx.fillText(`${t.toFixed(1)} °C`, padLeft - 7, y);
 		}
 
-		// Rahmen oben/unten
 		ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
 		ctx.beginPath();
 		ctx.moveTo(padLeft, padTop + 0.5);
@@ -821,7 +897,6 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		ctx.lineTo(padLeft + plotW, padTop + plotH + 0.5);
 		ctx.stroke();
 
-		// 2. Rechte Y-Achse (HUP 0..10 V)
 		if (showRightAxis) {
 			ctx.fillStyle = '#94a3b8';
 			ctx.textAlign = 'left';
@@ -831,7 +906,6 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			}
 		}
 
-		// 3. X-Achse (Zeitmarken)
 		const targetTicks = Math.max(3, Math.floor(plotW / 110));
 		const niceStepsMin = [5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440, 2880, 4320, 7200];
 		const rawStepMin = span / 60000 / targetTicks;
@@ -861,13 +935,11 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			ctx.fillText(label, x, padTop + plotH + 6);
 		}
 
-		// Clipping-Bereich für Plot
 		ctx.save();
 		ctx.beginPath();
 		ctx.rect(padLeft, padTop, plotW, plotH);
 		ctx.clip();
 
-		// 4. Hintergrund-Bänder: Betriebsmodus (WP_BZ_akt)
 		const liveMode = this._toNum(this._values.modeCode);
 		const modeIntervals = this._buildStepIntervals(this._modePoints, liveMode, this._rangeStart, this._rangeEnd);
 		for (const iv of modeIntervals) {
@@ -881,25 +953,25 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			ctx.fillRect(x1, padTop, Math.max(1, x2 - x1), plotH);
 		}
 
-		// 5. Hintergrund-Bänder: ZIP (Zirkulation)
 		if (!this._hiddenKeys.has('bm_zip')) {
 			const liveZip = this._toBool(this._values.zipActive) ? 1 : 0;
 			const zipIntervals = this._buildStepIntervals(this._zipPoints, liveZip, this._rangeStart, this._rangeEnd);
 			const zipBand = BAND_SERIES.find(b => b.isZip);
-			const zipTop = padTop + plotH * 0.48;
-			const zipH = plotH * 0.52;
-			for (const iv of zipIntervals) {
-				if (iv.val !== 1) {
-					continue;
+			if (zipBand) {
+				const zipTop = padTop + plotH * 0.48;
+				const zipH = plotH * 0.52;
+				for (const iv of zipIntervals) {
+					if (iv.val !== 1) {
+						continue;
+					}
+					const x1 = xForTs(iv.start);
+					const x2 = xForTs(iv.end);
+					ctx.fillStyle = zipBand.fill;
+					ctx.fillRect(x1, zipTop, Math.max(1.5, x2 - x1), zipH);
 				}
-				const x1 = xForTs(iv.start);
-				const x2 = xForTs(iv.end);
-				ctx.fillStyle = zipBand.fill;
-				ctx.fillRect(x1, zipTop, Math.max(1.5, x2 - x1), zipH);
 			}
 		}
 
-		// 6. Kurven zeichnen (Flächen zuerst, dann Linien)
 		for (const s of LINE_SERIES) {
 			if (this._hiddenKeys.has(s.key)) {
 				continue;
@@ -910,7 +982,6 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			}
 			const yFn = s.axis === 'right' ? yForVolt : yForTemp;
 
-			// Optionale dezente Füllung (Warmwasser)
 			if (s.fill && pts.length >= 2) {
 				ctx.beginPath();
 				ctx.moveTo(xForTs(pts[0].ts), padTop + plotH);
@@ -953,7 +1024,6 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			ctx.stroke();
 		}
 
-		// 7. Vertikale Crosshair-Linie beim Hover
 		if (this._hoverX !== null && this._hoverX >= padLeft && this._hoverX <= padLeft + plotW) {
 			ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
 			ctx.lineWidth = 1;
@@ -999,7 +1069,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 
 	_handleHover(ev) {
 		const r = this._refs;
-		if (!this._plotRect || !this._rangeEnd || this._rangeEnd <= this._rangeStart) {
+		if (!r.chartWrap || !r.tooltip || !this._plotRect || !this._rangeEnd || this._rangeEnd <= this._rangeStart) {
 			return;
 		}
 
@@ -1014,15 +1084,22 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		}
 
 		this._hoverX = x;
-		this._drawChart();
+		if (!this._hoverRaf && typeof requestAnimationFrame === 'function') {
+			this._hoverRaf = requestAnimationFrame(() => {
+				this._hoverRaf = null;
+				if (this._connected) {
+					this._drawChart();
+				}
+			});
+		} else {
+			this._drawChart();
+		}
 
 		const ratio = (x - p.left) / p.width;
 		const ts = this._rangeStart + ratio * (this._rangeEnd - this._rangeStart);
 
 		const tt = r.tooltip;
-		while (tt.firstChild) {
-			tt.removeChild(tt.firstChild);
-		}
+		const frag = document.createDocumentFragment();
 
 		const timeDiv = document.createElement('div');
 		timeDiv.className = 'tt-time';
@@ -1033,7 +1110,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			minute: '2-digit',
 			second: '2-digit',
 		});
-		tt.appendChild(timeDiv);
+		frag.appendChild(timeDiv);
 
 		for (const s of LINE_SERIES) {
 			if (this._hiddenKeys.has(s.key)) {
@@ -1044,29 +1121,37 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			if (val === null) {
 				continue;
 			}
-			tt.appendChild(this._makeTooltipRow(s.color, s.label, `${val.toFixed(1)} ${s.unit}`));
+			frag.appendChild(this._makeTooltipRow(s.color, s.label, `${val.toFixed(1)} ${s.unit}`));
 		}
 
 		const modeVal = this._lookupValueAt(this._modePoints, ts, true);
 		if (modeVal !== null) {
 			const band = BAND_SERIES.find(b => !b.isZip && b.modeCode === modeVal);
-			tt.appendChild(
-				this._makeTooltipRow(band ? band.color : '#64748b', 'Modus', MODE_LABELS[modeVal] || String(modeVal)),
-			);
+			const bandKey = band?.key;
+			if (!bandKey || !this._hiddenKeys.has(bandKey)) {
+				frag.appendChild(
+					this._makeTooltipRow(
+						band ? band.color : '#64748b',
+						'Modus',
+						MODE_LABELS[modeVal] || String(modeVal),
+					),
+				);
+			}
 		}
 
 		const zipVal = this._lookupValueAt(this._zipPoints, ts, true);
 		if (zipVal !== null && !this._hiddenKeys.has('bm_zip')) {
-			tt.appendChild(this._makeTooltipRow('#14b8a6', 'ZIP', zipVal === 1 ? 'Aktiv' : 'Aus'));
+			frag.appendChild(this._makeTooltipRow('#14b8a6', 'ZIP', zipVal === 1 ? 'Aktiv' : 'Aus'));
 		}
 
+		tt.replaceChildren(frag);
 		tt.style.display = 'block';
 		const ttRect = tt.getBoundingClientRect();
 		let left = x + 14;
 		if (left + ttRect.width > rect.width - 6) {
 			left = x - ttRect.width - 14;
 		}
-		let top = Math.max(6, Math.min(rect.height - ttRect.height - 6, y - 20));
+		const top = Math.max(6, Math.min(rect.height - ttRect.height - 6, y - 20));
 		tt.style.left = `${Math.max(6, left).toFixed(0)}px`;
 		tt.style.top = `${top.toFixed(0)}px`;
 	}
@@ -1095,6 +1180,10 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 	}
 
 	_hideHover() {
+		if (this._hoverRaf && typeof cancelAnimationFrame === 'function') {
+			cancelAnimationFrame(this._hoverRaf);
+			this._hoverRaf = null;
+		}
 		if (this._hoverX !== null) {
 			this._hoverX = null;
 			this._drawChart();
@@ -1112,12 +1201,24 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			return n === null ? '–' : `${n.toFixed(1)} ${unit}`;
 		};
 
-		r.liveVl.textContent = fmt(v.supplyTemp, '°C');
-		r.liveRl.textContent = fmt(v.returnTemp, '°C');
-		r.liveRlSoll.textContent = fmt(v.returnTarget, '°C');
-		r.liveWw.textContent = fmt(v.wwTemp, '°C');
-		r.liveAt.textContent = fmt(v.outsideTemp, '°C');
-		r.liveHup.textContent = fmt(v.hupVoltage, 'V');
+		if (r.liveVl) {
+			r.liveVl.textContent = fmt(v.supplyTemp, '°C');
+		}
+		if (r.liveRl) {
+			r.liveRl.textContent = fmt(v.returnTemp, '°C');
+		}
+		if (r.liveRlSoll) {
+			r.liveRlSoll.textContent = fmt(v.returnTarget, '°C');
+		}
+		if (r.liveWw) {
+			r.liveWw.textContent = fmt(v.wwTemp, '°C');
+		}
+		if (r.liveAt) {
+			r.liveAt.textContent = fmt(v.outsideTemp, '°C');
+		}
+		if (r.liveHup) {
+			r.liveHup.textContent = fmt(v.hupVoltage, 'V');
+		}
 
 		const mode = this._toNum(v.modeCode);
 		const hzOn = mode === 0;
@@ -1125,17 +1226,22 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		const abOn = mode === 4;
 		const zipOn = this._toBool(v.zipActive);
 
-		r.liveHz.textContent = hzOn ? '(HZ Aktiv)' : '(HZ Aus)';
-		r.liveHz.classList.toggle('active', hzOn);
-
-		r.liveWwMode.textContent = wwOn ? '(WW Aktiv)' : '(WW Aus)';
-		r.liveWwMode.classList.toggle('active', wwOn);
-
-		r.liveAb.textContent = abOn ? '(AB Aktiv)' : '(AB Aus)';
-		r.liveAb.classList.toggle('active', abOn);
-
-		r.liveZip.textContent = zipOn ? '(ZIP Aktiv)' : '(ZIP Aus)';
-		r.liveZip.classList.toggle('active', zipOn);
+		if (r.liveHz) {
+			r.liveHz.textContent = hzOn ? '(HZ Aktiv)' : '(HZ Aus)';
+			r.liveHz.classList.toggle('active', hzOn);
+		}
+		if (r.liveWwMode) {
+			r.liveWwMode.textContent = wwOn ? '(WW Aktiv)' : '(WW Aus)';
+			r.liveWwMode.classList.toggle('active', wwOn);
+		}
+		if (r.liveAb) {
+			r.liveAb.textContent = abOn ? '(AB Aktiv)' : '(AB Aus)';
+			r.liveAb.classList.toggle('active', abOn);
+		}
+		if (r.liveZip) {
+			r.liveZip.textContent = zipOn ? '(ZIP Aktiv)' : '(ZIP Aus)';
+			r.liveZip.classList.toggle('active', zipOn);
+		}
 	}
 
 	_updateView() {
@@ -1144,6 +1250,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			return;
 		}
 
+		this._applyInitialSeriesSelection();
 		r.title.textContent = this._settings?.title || 'Übersicht';
 
 		if (!this._hoursInitialized) {
@@ -1161,7 +1268,9 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		const historySetting = String(this._settings?.historyInstance || '').trim();
 
 		if (!prefix) {
-			r.statusNote.textContent = 'Bitte Adapter-Instanz auswählen';
+			if (r.statusNote) {
+				r.statusNote.textContent = 'Bitte Adapter-Instanz auswählen';
+			}
 			return;
 		}
 

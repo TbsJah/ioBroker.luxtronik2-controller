@@ -5,6 +5,7 @@ import { INFO_MAPPING } from '../mapping/info';
 import { SETTINGS_MAPPING } from '../mapping/settings';
 import { TABLESINFO_MAPPING } from '../mapping/tablesInfo';
 import { TABLESSETTINGS_MAPPING } from '../mapping/tablesSettings';
+import { validateMappings } from '../mappingValidator';
 
 const FULL_WIDTH = { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 };
 
@@ -19,11 +20,51 @@ const allMappings = {
 	...TABLESSETTINGS_MAPPING,
 };
 
-// Hilfsfunktion: Macht aus "Information.01_Temperatures" -> "information_01_temperatures"
+// Mapping-Integrität beim Build prüfen
+const mappingValidation = validateMappings();
+for (const warn of mappingValidation.warnings) {
+	console.warn(`⚠️ ${warn.message}`);
+}
+if (!mappingValidation.ok) {
+	for (const err of mappingValidation.errors) {
+		console.error(`❌ ${err.message}`);
+	}
+	process.exitCode = 1;
+}
+
+/**
+ * Erzeugt eine normalisierte Kategorie-ID aus einem Ordnerpfad (z. B. "Information.01_Temperatures" -> "information_01_temperatures").
+ *
+ * @param folder Ordnerpfad aus der State-Definition.
+ * @returns Normalisierte Kategorie-ID in Kleinbuchstaben.
+ */
 function getCategoryId(folder: string): string {
 	return folder.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase();
 }
 
+/**
+ * Extrahiert ein zweisprachiges Label-Objekt `{ en, de }` aus einem String oder Sprachobjekt.
+ *
+ * @param name Rohname aus der State-Definition.
+ * @returns Objekt mit englischem und deutschem Label.
+ */
+function getLocalizedLabel(name: string | Record<string, string>): { en: string; de: string } {
+	if (typeof name === 'string') {
+		return { en: name, de: name };
+	}
+	const en = name.en || name.de || '';
+	const de = name.de || en;
+	return { en, de };
+}
+
+/**
+ * Erstellt ein einklappbares Panel für die ioBroker jsonConfig-Oberfläche.
+ *
+ * @param label Beschriftung des Panels.
+ * @param items Enthaltene UI-Elemente.
+ * @param extra Optionale Zusatzattribute für das Panel.
+ * @returns Konfiguriertes Panel-Objekt.
+ */
 function makeCollapsablePanel(
 	label: string | Record<string, string>,
 	items: Record<string, any>,
@@ -39,6 +80,11 @@ function makeCollapsablePanel(
 	};
 }
 
+/**
+ * Blendet ein UI-Element außerhalb des Expertenmodus (`data.expert_mode`) aus.
+ *
+ * @param item Ziel-UI-Element.
+ */
 function markExpertOnly(item: Record<string, any> | undefined): void {
 	if (!item || typeof item !== 'object') {
 		return;
@@ -50,6 +96,11 @@ function markExpertOnly(item: Record<string, any> | undefined): void {
 	}
 }
 
+/**
+ * Stellt sicher, dass die Option `simulation` im Betriebsmodus-Dropdown mit allen 11 ioBroker-Sprachen vorhanden ist.
+ *
+ * @param connectionItems Elemente des Connection-Tabs.
+ */
 function ensureSimulationOption(connectionItems: Record<string, any> | undefined): void {
 	const opModeOptions = connectionItems?.operation_mode?.options;
 	if (!Array.isArray(opModeOptions)) {
@@ -121,6 +172,12 @@ const topToolbarDivider = {
 	...FULL_WIDTH,
 };
 
+/**
+ * Platziert Expertenmodus-Checkbox und Validierungs-Button konsistent am oberen Rand des Connection-Tabs.
+ *
+ * @param connectionItems Bisherige Elemente des Connection-Tabs.
+ * @returns Neu geordnete Elemente mit vorangestellter Toolbar.
+ */
 function placeTopToolbar(connectionItems: Record<string, any>): Record<string, any> {
 	const rest: Record<string, any> = {};
 	for (const [k, v] of Object.entries(connectionItems)) {
@@ -248,54 +305,52 @@ const pvValidateButton = {
 };
 
 // =========================================================
-// 1. DATENPUNKTE / OBJEKTE AUTOMATISCH GENERIEREN
+// 1. DATENPUNKTE / OBJEKTE & MODBUS AUTOMATISCH GENERIEREN
 // =========================================================
 const panels: Record<string, any> = {};
+const modbusHoldings: Record<string, any> = {};
+const modbusCoils: Record<string, any> = {};
 
 for (const [key, def] of Object.entries(allMappings)) {
 	const parts = def.folder.split('.');
 	const mainCategory = parts.length > 1 ? `${parts[0]}.${parts[1]}` : parts[0];
 	const catId = getCategoryId(mainCategory);
 	const panelKey = `panel_${catId}`;
+	const displayCategory = mainCategory.replace(/_/g, ' ');
 
 	if (!panels[panelKey]) {
 		panels[panelKey] = {
 			type: 'panel',
-			label: { en: mainCategory.replace(/_/g, ' '), de: mainCategory.replace(/_/g, ' ') },
+			label: { en: displayCategory, de: displayCategory },
 			collapsable: true,
 			...FULL_WIDTH,
-			items: {},
-		};
-
-		panels[panelKey].items[`sync_category_${catId}`] = {
-			type: 'checkbox',
-			label: {
-				en: `🌟 Enable entire category: ${mainCategory.replace(/_/g, ' ')}`,
-				de: `🌟 Komplette Kategorie aktivieren: ${mainCategory.replace(/_/g, ' ')}`,
+			items: {
+				[`sync_category_${catId}`]: {
+					type: 'checkbox',
+					label: {
+						en: `🌟 Enable entire category: ${displayCategory}`,
+						de: `🌟 Komplette Kategorie aktivieren: ${displayCategory}`,
+					},
+					default: true,
+					...FULL_WIDTH,
+				},
+				[`divider_${catId}`]: {
+					type: 'divider',
+					color: 'primary',
+					style: { marginBottom: '15px', marginTop: '5px' },
+					...FULL_WIDTH,
+				},
 			},
-			default: true,
-			...FULL_WIDTH,
-		};
-
-		panels[panelKey].items[`divider_${catId}`] = {
-			type: 'divider',
-			color: 'primary',
-			style: { marginBottom: '15px', marginTop: '5px' },
-			...FULL_WIDTH,
 		};
 	}
 
-	let nameEn = typeof def.name === 'string' ? def.name : def.name.en;
-	let nameDe = typeof def.name === 'string' ? def.name : def.name.de || def.name.en;
-
-	if (def.required) {
-		nameEn += ' (System critical)';
-		nameDe += ' (Systemrelevant)';
-	}
+	const localized = getLocalizedLabel(def.name);
+	const suffixEn = def.required ? ' (System critical)' : '';
+	const suffixDe = def.required ? ' (Systemrelevant)' : '';
 
 	panels[panelKey].items[`sync_${key}`] = {
 		type: 'checkbox',
-		label: { en: nameEn, de: nameDe },
+		label: { en: `${localized.en}${suffixEn}`, de: `${localized.de}${suffixDe}` },
 		default: true,
 		disabled: def.required ? true : `!data.sync_category_${catId}`,
 		xs: 12,
@@ -304,6 +359,32 @@ for (const [key, def] of Object.entries(allMappings)) {
 		lg: 3,
 		xl: 3,
 	};
+
+	if (def.modbus) {
+		const isCoil = def.modbus.type === 'coil';
+		const regType = isCoil ? 'Coil' : 'Holding';
+		const checkboxItem = {
+			type: 'checkbox',
+			label: {
+				en: `${localized.en} (${regType} ${def.modbus.register})`,
+				de: `${localized.de} (${regType} ${def.modbus.register})`,
+			},
+			default: false,
+			disabled: '!data.modbus_active',
+			hidden: '!data.expert_mode',
+			xs: 12,
+			sm: 6,
+			md: 4,
+			lg: 3,
+			xl: 3,
+		};
+
+		if (isCoil) {
+			modbusCoils[def.modbus.configKey] = checkboxItem;
+		} else {
+			modbusHoldings[def.modbus.configKey] = checkboxItem;
+		}
+	}
 }
 
 const objectsPanel = makeCollapsablePanel(
@@ -312,7 +393,7 @@ const objectsPanel = makeCollapsablePanel(
 		info_text: {
 			type: 'staticText',
 			text: {
-				en: 'Select which datapoints should be created and updated...',
+				en: 'Select which datapoints should be created and updated in ioBroker. System-critical datapoints (greyed out) are always created automatically.',
 				de: 'Wähle hier aus, welche Datenpunkte in ioBroker erzeugt und aktualisiert werden sollen. Systemkritische Datenpunkte (ausgegraut) werden automatisch immer erzeugt.',
 			},
 			...FULL_WIDTH,
@@ -349,42 +430,8 @@ const objectsPanel = makeCollapsablePanel(
 );
 
 // =========================================================
-// 2. MODBUS PANEL AUTOMATISCH GENERIEREN
+// 2. MODBUS PANEL
 // =========================================================
-const modbusHoldings: Record<string, any> = {};
-const modbusCoils: Record<string, any> = {};
-
-for (const [, def] of Object.entries(allMappings)) {
-	if (def.modbus) {
-		const nameEn = typeof def.name === 'string' ? def.name : def.name.en;
-		const nameDe = typeof def.name === 'string' ? def.name : def.name.de || def.name.en;
-		const isCoil = def.modbus.type === 'coil';
-		const regType = isCoil ? 'Coil' : 'Holding';
-
-		const checkboxItem = {
-			type: 'checkbox',
-			label: {
-				en: `${nameEn} (${regType} ${def.modbus.register})`,
-				de: `${nameDe} (${regType} ${def.modbus.register})`,
-			},
-			default: false,
-			disabled: '!data.modbus_active',
-			hidden: '!data.expert_mode',
-			xs: 12,
-			sm: 6,
-			md: 4,
-			lg: 3,
-			xl: 3,
-		};
-
-		if (isCoil) {
-			modbusCoils[def.modbus.configKey] = checkboxItem;
-		} else {
-			modbusHoldings[def.modbus.configKey] = checkboxItem;
-		}
-	}
-}
-
 const modbusPanel = makeCollapsablePanel(
 	{ en: 'Modbus (Hybrid)', de: 'Modbus (Hybrid)' },
 	{
@@ -702,253 +749,307 @@ const copPanel = makeCollapsablePanel(
 // =========================================================
 // 4. HEIZKREISE & THERMISCHER ABGLEICH (VERTEILER + ACCORDION)
 // =========================================================
-const heatingCircuitsPanel = makeCollapsablePanel('Heating Circuits (Balancing)', {
-	infoHeatingCircuits: {
-		type: 'staticText',
-		text: 'Optional hydraulic and thermal balancing assistant. Configure optional manifolds (e.g. Ground Floor / Upper Floor) with dedicated supply sensors, assign return sensors per circuit, and enter circuit lengths, flow rates, and optional room sensors. Snapshots are automatically captured during stable heating cycles.',
-		style: { marginBottom: '16px', fontSize: '14px' },
-		...FULL_WIDTH,
+const heatingCircuitsPanel = makeCollapsablePanel(
+	{ en: 'Heating Circuits (Balancing)', de: 'Heizkreise (Thermischer Abgleich)' },
+	{
+		infoHeatingCircuits: {
+			type: 'staticText',
+			text: {
+				en: 'Optional hydraulic and thermal balancing assistant. Configure optional manifolds (e.g. Ground Floor / Upper Floor) with dedicated supply sensors, assign return sensors per circuit, and enter circuit lengths, flow rates, and optional room sensors. Snapshots are automatically captured during stable heating cycles.',
+				de: 'Optionaler Assistent für den hydraulischen und thermischen Abgleich. Konfiguriere optionale Heizkreisverteiler (z. B. EG / OG) mit eigenen Vorlaufsensoren, weise Rücklaufsensoren je Heizkreis zu und hinterlege Kreislängen, Durchflüsse sowie optionale Raumsensoren. Snapshots werden während stabiler Heiztakte automatisch erfasst.',
+			},
+			style: { marginBottom: '16px', fontSize: '14px' },
+			...FULL_WIDTH,
+		},
+		heating_circuits_enabled: {
+			type: 'checkbox',
+			label: {
+				en: 'Enable heating circuit monitoring & balancing',
+				de: 'Heizkreis-Überwachung & thermischen Abgleich aktivieren',
+			},
+			default: false,
+			...FULL_WIDTH,
+		},
+		hc_stabilize_minutes: {
+			type: 'number',
+			label: {
+				en: 'Min. stabilization time (min)',
+				de: 'Min. Stabilisierungszeit (Min.)',
+			},
+			help: {
+				en: 'Automatically extended if the calculated loop transit time is longer.',
+				de: 'Wird automatisch verlängert, falls die berechnete Kreislauf-Durchlaufzeit länger ist.',
+			},
+			default: 15,
+			min: 5,
+			max: 60,
+			hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
+			xs: 12,
+			sm: 6,
+			md: 3,
+			lg: 3,
+			xl: 3,
+		},
+		hc_target_spread: {
+			type: 'number',
+			label: {
+				en: 'Target spread ΔT (K)',
+				de: 'Ziel-Spreizung ΔT (K)',
+			},
+			default: 5,
+			min: 2,
+			max: 12,
+			step: 0.5,
+			hidden: '!data.heating_circuits_enabled',
+			xs: 12,
+			sm: 6,
+			md: 3,
+			lg: 3,
+			xl: 3,
+		},
+		hc_pipe_inner_diameter_mm: {
+			type: 'select',
+			label: {
+				en: 'Standard pipe cross-section',
+				de: 'Standard-Rohrquerschnitt',
+			},
+			help: {
+				en: 'Used with circuit length and flow rate to calculate water volume, transit time, and flow velocity.',
+				de: 'Wird zusammen mit Kreislänge und Durchfluss zur Berechnung von Wasservolumen, Durchlaufzeit und Strömungsgeschwindigkeit verwendet.',
+			},
+			default: 12,
+			options: [
+				{ label: '14 × 2.0 mm (ID 10 mm · 0.079 l/m)', value: 10 },
+				{ label: '16 × 2.0 mm (ID 12 mm · 0.113 l/m)', value: 12 },
+				{ label: '17 × 2.0 mm (ID 13 mm · 0.133 l/m)', value: 13 },
+				{ label: '20 × 2.0 mm (ID 16 mm · 0.201 l/m)', value: 16 },
+			],
+			hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
+			xs: 12,
+			sm: 6,
+			md: 3,
+			lg: 3,
+			xl: 3,
+		},
+		hc_total_flow_lpm: {
+			type: 'number',
+			label: {
+				en: 'Total flow rate (l/min, optional)',
+				de: 'Gesamtdurchfluss (l/min, optional)',
+			},
+			help: {
+				en: 'Leave at 0 to automatically sum the flow rates entered per heating circuit.',
+				de: 'Auf 0 belassen, um die eingetragenen Durchflüsse der einzelnen Heizkreise automatisch zu summieren.',
+			},
+			default: 0,
+			min: 0,
+			max: 80,
+			step: 0.5,
+			hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
+			xs: 12,
+			sm: 6,
+			md: 3,
+			lg: 3,
+			xl: 3,
+		},
+		hc_total_flow_dp: {
+			type: 'objectId',
+			label: {
+				en: 'Live total flow sensor (l/min, optional)',
+				de: 'Live-Gesamtdurchfluss-Sensor (l/min, optional)',
+			},
+			hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
+			xs: 12,
+			sm: 12,
+			md: 6,
+			lg: 6,
+			xl: 6,
+		},
+		headerManifolds: {
+			type: 'header',
+			text: {
+				en: 'Heating Manifolds (e.g. Ground Floor / Upper Floor, optional)',
+				de: 'Heizkreisverteiler (z. B. EG / OG, optional)',
+			},
+			size: 4,
+			hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
+			...FULL_WIDTH,
+		},
+		heating_manifolds: {
+			type: 'table',
+			label: {
+				en: 'Manifolds with dedicated supply sensors',
+				de: 'Verteiler mit eigenen Vorlaufsensoren',
+			},
+			hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
+			...FULL_WIDTH,
+			items: [
+				{
+					type: 'text',
+					attr: 'name',
+					title: { en: 'Manifold name (e.g. EG, OG)', de: 'Verteilername (z. B. EG, OG)' },
+					width: '180px',
+				},
+				{
+					type: 'objectId',
+					attr: 'supplyDp',
+					title: { en: 'Supply sensor (objectId)', de: 'Vorlaufsensor (Object-ID)' },
+					width: '280px',
+				},
+				{
+					type: 'number',
+					attr: 'offset',
+					title: { en: 'Offset (K)', de: 'Offset (K)' },
+					default: 0,
+					step: 0.1,
+					width: '95px',
+				},
+				{
+					type: 'objectId',
+					attr: 'flowDp',
+					title: {
+						en: 'Manifold flow sensor (l/min, optional)',
+						de: 'Verteiler-Durchflusssensor (l/min, optional)',
+					},
+					width: '260px',
+				},
+			],
+		},
+		headerCircuitsList: {
+			type: 'header',
+			text: {
+				en: 'Heating Circuits',
+				de: 'Heizkreise',
+			},
+			size: 4,
+			hidden: '!data.heating_circuits_enabled',
+			...FULL_WIDTH,
+		},
+		heating_circuits: {
+			type: 'accordion',
+			label: {
+				en: 'Heating circuits',
+				de: 'Heizkreise',
+			},
+			titleAttr: 'name',
+			hidden: '!data.heating_circuits_enabled',
+			...FULL_WIDTH,
+			items: [
+				{
+					type: 'checkbox',
+					attr: 'enabled',
+					label: { en: 'Active', de: 'Aktiv' },
+					default: true,
+					xs: 6,
+					sm: 3,
+					md: 2,
+					lg: 2,
+					xl: 2,
+				},
+				{
+					type: 'text',
+					attr: 'manifold',
+					label: { en: 'Manifold (e.g. EG, OG)', de: 'Verteiler (z. B. EG, OG)' },
+					xs: 6,
+					sm: 4,
+					md: 2,
+					lg: 2,
+					xl: 2,
+				},
+				{
+					type: 'text',
+					attr: 'name',
+					label: { en: 'Circuit / Room', de: 'Heizkreis / Raum' },
+					xs: 12,
+					sm: 5,
+					md: 3,
+					lg: 3,
+					xl: 3,
+				},
+				{
+					type: 'objectId',
+					attr: 'returnDp',
+					label: { en: 'Return temperature sensor', de: 'Rücklauftemperatursensor' },
+					xs: 12,
+					sm: 12,
+					md: 5,
+					lg: 5,
+					xl: 5,
+				},
+				{
+					type: 'number',
+					attr: 'offset',
+					label: { en: 'Sensor offset (K)', de: 'Sensor-Offset (K)' },
+					default: 0,
+					step: 0.1,
+					xs: 6,
+					sm: 4,
+					md: 2,
+					lg: 2,
+					xl: 2,
+				},
+				{
+					type: 'number',
+					attr: 'lengthM',
+					label: { en: 'Circuit length (m)', de: 'Kreislänge (m)' },
+					default: 0,
+					min: 0,
+					max: 250,
+					xs: 6,
+					sm: 4,
+					md: 2,
+					lg: 2,
+					xl: 2,
+				},
+				{
+					type: 'number',
+					attr: 'currentFlowLpm',
+					label: { en: 'Flow rate (l/min)', de: 'Durchfluss (l/min)' },
+					default: 0,
+					min: 0,
+					max: 10,
+					step: 0.1,
+					xs: 6,
+					sm: 4,
+					md: 2,
+					lg: 2,
+					xl: 2,
+				},
+				{
+					type: 'objectId',
+					attr: 'roomTempDp',
+					label: { en: 'Room temperature sensor (optional)', de: 'Raumtemperatursensor (optional)' },
+					xs: 12,
+					sm: 8,
+					md: 4,
+					lg: 4,
+					xl: 4,
+				},
+				{
+					type: 'number',
+					attr: 'roomTarget',
+					label: { en: 'Room target (°C)', de: 'Raum-Soll (°C)' },
+					default: 0,
+					min: 0,
+					max: 28,
+					step: 0.5,
+					xs: 6,
+					sm: 4,
+					md: 2,
+					lg: 2,
+					xl: 2,
+				},
+			],
+		},
 	},
-	heating_circuits_enabled: {
-		type: 'checkbox',
-		label: 'Enable heating circuit monitoring & balancing',
-		default: false,
-		...FULL_WIDTH,
-	},
-	hc_stabilize_minutes: {
-		type: 'number',
-		label: 'Min. stabilization time (min)',
-		help: 'Automatically extended if the calculated loop transit time is longer.',
-		default: 15,
-		min: 5,
-		max: 60,
-		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
-		xs: 12,
-		sm: 6,
-		md: 3,
-		lg: 3,
-		xl: 3,
-	},
-	hc_target_spread: {
-		type: 'number',
-		label: 'Target spread ΔT (K)',
-		default: 5,
-		min: 2,
-		max: 12,
-		step: 0.5,
-		hidden: '!data.heating_circuits_enabled',
-		xs: 12,
-		sm: 6,
-		md: 3,
-		lg: 3,
-		xl: 3,
-	},
-	hc_pipe_inner_diameter_mm: {
-		type: 'select',
-		label: 'Standard pipe cross-section',
-		help: 'Used with circuit length and flow rate to calculate water volume, transit time, and flow velocity.',
-		default: 12,
-		options: [
-			{ label: '14 × 2.0 mm (ID 10 mm · 0.079 l/m)', value: 10 },
-			{ label: '16 × 2.0 mm (ID 12 mm · 0.113 l/m)', value: 12 },
-			{ label: '17 × 2.0 mm (ID 13 mm · 0.133 l/m)', value: 13 },
-			{ label: '20 × 2.0 mm (ID 16 mm · 0.201 l/m)', value: 16 },
-		],
-		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
-		xs: 12,
-		sm: 6,
-		md: 3,
-		lg: 3,
-		xl: 3,
-	},
-	hc_total_flow_lpm: {
-		type: 'number',
-		label: 'Total flow rate (l/min, optional)',
-		help: 'Leave at 0 to automatically sum the flow rates entered per heating circuit.',
-		default: 0,
-		min: 0,
-		max: 80,
-		step: 0.5,
-		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
-		xs: 12,
-		sm: 6,
-		md: 3,
-		lg: 3,
-		xl: 3,
-	},
-	hc_total_flow_dp: {
-		type: 'objectId',
-		label: 'Live total flow sensor (l/min, optional)',
-		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
-		xs: 12,
-		sm: 12,
-		md: 6,
-		lg: 6,
-		xl: 6,
-	},
-	headerManifolds: {
-		type: 'header',
-		text: 'Heating Manifolds (e.g. Ground Floor / Upper Floor, optional)',
-		size: 4,
-		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
-		...FULL_WIDTH,
-	},
-	heating_manifolds: {
-		type: 'table',
-		label: 'Manifolds with dedicated supply sensors',
-		hidden: '!data.expert_mode || (!data.heating_circuits_enabled)',
-		...FULL_WIDTH,
-		items: [
-			{
-				type: 'text',
-				attr: 'name',
-				title: 'Manifold name (e.g. EG, OG)',
-				width: '180px',
-			},
-			{
-				type: 'objectId',
-				attr: 'supplyDp',
-				title: 'Supply sensor (objectId)',
-				width: '280px',
-			},
-			{
-				type: 'number',
-				attr: 'offset',
-				title: 'Offset (K)',
-				default: 0,
-				step: 0.1,
-				width: '95px',
-			},
-			{
-				type: 'objectId',
-				attr: 'flowDp',
-				title: 'Manifold flow sensor (l/min, optional)',
-				width: '260px',
-			},
-		],
-	},
-	headerCircuitsList: {
-		type: 'header',
-		text: 'Heating Circuits',
-		size: 4,
-		hidden: '!data.heating_circuits_enabled',
-		...FULL_WIDTH,
-	},
-	heating_circuits: {
-		type: 'accordion',
-		label: 'Heating circuits',
-		titleAttr: 'name',
-		hidden: '!data.heating_circuits_enabled',
-		...FULL_WIDTH,
-		items: [
-			{
-				type: 'checkbox',
-				attr: 'enabled',
-				label: 'Active',
-				default: true,
-				xs: 6,
-				sm: 3,
-				md: 2,
-				lg: 2,
-				xl: 2,
-			},
-			{
-				type: 'text',
-				attr: 'manifold',
-				label: 'Manifold (e.g. EG, OG)',
-				xs: 6,
-				sm: 4,
-				md: 2,
-				lg: 2,
-				xl: 2,
-			},
-			{
-				type: 'text',
-				attr: 'name',
-				label: 'Circuit / Room',
-				xs: 12,
-				sm: 5,
-				md: 3,
-				lg: 3,
-				xl: 3,
-			},
-			{
-				type: 'objectId',
-				attr: 'returnDp',
-				label: 'Return temperature sensor',
-				xs: 12,
-				sm: 12,
-				md: 5,
-				lg: 5,
-				xl: 5,
-			},
-			{
-				type: 'number',
-				attr: 'offset',
-				label: 'Sensor offset (K)',
-				default: 0,
-				step: 0.1,
-				xs: 6,
-				sm: 4,
-				md: 2,
-				lg: 2,
-				xl: 2,
-			},
-			{
-				type: 'number',
-				attr: 'lengthM',
-				label: 'Circuit length (m)',
-				default: 0,
-				min: 0,
-				max: 250,
-				xs: 6,
-				sm: 4,
-				md: 2,
-				lg: 2,
-				xl: 2,
-			},
-			{
-				type: 'number',
-				attr: 'currentFlowLpm',
-				label: 'Flow rate (l/min)',
-				default: 0,
-				min: 0,
-				max: 10,
-				step: 0.1,
-				xs: 6,
-				sm: 4,
-				md: 2,
-				lg: 2,
-				xl: 2,
-			},
-			{
-				type: 'objectId',
-				attr: 'roomTempDp',
-				label: 'Room temperature sensor (optional)',
-				xs: 12,
-				sm: 8,
-				md: 4,
-				lg: 4,
-				xl: 4,
-			},
-			{
-				type: 'number',
-				attr: 'roomTarget',
-				label: 'Room target (°C)',
-				default: 0,
-				min: 0,
-				max: 28,
-				step: 0.5,
-				xs: 6,
-				sm: 4,
-				md: 2,
-				lg: 2,
-				xl: 2,
-			},
-		],
-	},
-});
+);
 
+/**
+ * Aktualisiert und erweitert die UI-Elemente des PV-Panels (getrennter Netzbezug/Entladung, Live-Vorschau, Validierungsbutton).
+ *
+ * @param pvItems Vorhandene UI-Elemente des PV-Panels.
+ * @returns Aktualisierte UI-Elemente für das PV-Panel.
+ */
 function applyPvPanelEnhancements(pvItems: Record<string, any> | undefined): Record<string, any> | undefined {
 	if (!pvItems) {
 		return pvItems;

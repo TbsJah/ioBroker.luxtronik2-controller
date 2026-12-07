@@ -2425,7 +2425,10 @@
 				},
 				"panel_heating_circuits": {
 					"type": "panel",
-					"label": "Heating Circuits (Balancing)",
+					"label": {
+						"en": "Heating Circuits (Balancing)",
+						"de": "Heizkreise (Thermischer Abgleich)"
+					},
 					"collapsable": true,
 					"xs": 12,
 					"sm": 12,
@@ -2435,7 +2438,10 @@
 					"items": {
 						"infoHeatingCircuits": {
 							"type": "staticText",
-							"text": "Optional hydraulic and thermal balancing assistant. Configure optional manifolds (e.g. Ground Floor / Upper Floor) with dedicated supply sensors, assign return sensors per circuit, and enter circuit lengths, flow rates, and optional room sensors. Snapshots are automatically captured during stable heating cycles.",
+							"text": {
+								"en": "Optional hydraulic and thermal balancing assistant. Configure optional manifolds (e.g. Ground Floor / Upper Floor) with dedicated supply sensors, assign return sensors per circuit, and enter circuit lengths, flow rates, and optional room sensors. Snapshots are automatically captured during stable heating cycles.",
+								"de": "Optionaler Assistent für den hydraulischen und thermischen Abgleich. Konfiguriere optionale Heizkreisverteiler (z. B. EG / OG) mit eigenen Vorlaufsensoren, weise Rücklaufsensoren je Heizkreis zu und hinterlege Kreislängen, Durchflüsse sowie optionale Raumsensoren. Snapshots werden während stabiler Heiztakte automatisch erfasst."
+							},
 							"style": {
 								"marginBottom": "16px",
 								"fontSize": "14px"
@@ -2448,7 +2454,10 @@
 						},
 						"heating_circuits_enabled": {
 							"type": "checkbox",
-							"label": "Enable heating circuit monitoring & balancing",
+							"label": {
+								"en": "Enable heating circuit monitoring & balancing",
+								"de": "Heizkreis-Überwachung & thermischen Abgleich aktivieren"
+							},
 							"default": false,
 							"xs": 12,
 							"sm": 12,
@@ -2458,8 +2467,14 @@
 						},
 						"hc_stabilize_minutes": {
 							"type": "number",
-							"label": "Min. stabilization time (min)",
-							"help": "Automatically extended if the calculated loop transit time is longer.",
+							"label": {
+								"en": "Min. stabilization time (min)",
+								"de": "Min. Stabilisierungszeit (Min.)"
+							},
+							"help": {
+								"en": "Automatically extended if the calculated loop transit time is longer.",
+								"de": "Wird automatisch verlängert, falls die berechnete Kreislauf-Durchlaufzeit länger ist."
+							},
 							"default": 15,
 							"min": 5,
 							"max": 60,
@@ -2472,7 +2487,10 @@
 						},
 						"hc_target_spread": {
 							"type": "number",
-							"label": "Target spread ΔT (K)",
+							"label": {
+								"en": "Target spread ΔT (K)",
+								"de": "Ziel-Spreizung ΔT (K)"
+							},
 							"default": 5,
 							"min": 2,
 							"max": 12,
@@ -2486,8 +2504,14 @@
 						},
 						"hc_pipe_inner_diameter_mm": {
 							"type": "select",
-							"label": "Standard pipe cross-section",
-							"help": "Used with circuit length and flow rate to calculate water volume, transit time, and flow velocity.",
+							"label": {
+								"en": "Standard pipe cross-section",
+								"de": "Standard-Rohrquerschnitt"
+							},
+							"help": {
+								"en": "Used with circuit length and flow rate to calculate water volume, transit time, and flow velocity.",
+								"de": "Wird zusammen mit Kreislänge und Durchfluss zur Berechnung von Wasservolumen, Durchlaufzeit und Strömungsgeschwindigkeit verwendet."
+							},
 							"default": 12,
 							"options": [
 								{
@@ -2516,8 +2540,14 @@
 						},
 						"hc_total_flow_lpm": {
 							"type": "number",
-							"label": "Total flow rate (l/min, optional)",
-							"help": "Leave at 0 to automatically sum the flow rates entered per heating circuit.",
+							"label": {
+								"en": "Total flow rate (l/min, optional)",
+								"de": "Gesamtdurchfluss (l/min, optional)"
+							},
+							"help": {
+								"en": "Leave at 0 to automatically sum the flow rates entered per heating circuit.",
+								"de": "Auf 0 belassen, um die eingetragenen Durchflüsse der einzelnen Heizkreise automatisch zu summieren."
+							},
 							"default": 0,
 							"min": 0,
 							"max": 80,
@@ -2531,7 +2561,10 @@
 						},
 						"hc_total_flow_dp": {
 							"type": "objectId",
-							"label": "Live total flow sensor (l/min, optional)",
+							"label": {
+								"en": "Live total flow sensor (l/min, optional)",
+								"de": "Live-Gesamtdurchfluss-Sensor (l/min, optional)"
+							},
 							"hidden": "!data.expert_mode || (!data.heating_circuits_enabled)",
 							"xs": 12,
 							"sm": 12,
@@ -2541,7 +2574,10 @@
 						},
 						"headerManifolds": {
 							"type": "header",
-							"text": "Heating Manifolds (e.g. Ground Floor / Upper Floor, optional)",
+							"text": {
+								"en": "Heating Manifolds (e.g. Ground Floor / Upper Floor, optional)",
+								"de": "Heizkreisverteiler (z. B. EG / OG, optional)"
+							},
 							"size": 4,
 							"hidden": "!data.expert_mode || (!data.heating_circuits_enabled)",
 							"xs": 12,
@@ -2552,7 +2588,10 @@
 						},
 						"heating_manifolds": {
 							"type": "table",
-							"label": "Manifolds with dedicated supply sensors",
+							"label": {
+								"en": "Manifolds with dedicated supply sensors",
+								"de": "Verteiler mit eigenen Vorlaufsensoren"
+							},
 							"hidden": "!data.expert_mode || (!data.heating_circuits_enabled)",
 							"xs": 12,
 							"sm": 12,
@@ -2563,19 +2602,28 @@
 								{
 									"type": "text",
 									"attr": "name",
-									"title": "Manifold name (e.g. EG, OG)",
+									"title": {
+										"en": "Manifold name (e.g. EG, OG)",
+										"de": "Verteilername (z. B. EG, OG)"
+									},
 									"width": "180px"
 								},
 								{
 									"type": "objectId",
 									"attr": "supplyDp",
-									"title": "Supply sensor (objectId)",
+									"title": {
+										"en": "Supply sensor (objectId)",
+										"de": "Vorlaufsensor (Object-ID)"
+									},
 									"width": "280px"
 								},
 								{
 									"type": "number",
 									"attr": "offset",
-									"title": "Offset (K)",
+									"title": {
+										"en": "Offset (K)",
+										"de": "Offset (K)"
+									},
 									"default": 0,
 									"step": 0.1,
 									"width": "95px"
@@ -2583,14 +2631,20 @@
 								{
 									"type": "objectId",
 									"attr": "flowDp",
-									"title": "Manifold flow sensor (l/min, optional)",
+									"title": {
+										"en": "Manifold flow sensor (l/min, optional)",
+										"de": "Verteiler-Durchflusssensor (l/min, optional)"
+									},
 									"width": "260px"
 								}
 							]
 						},
 						"headerCircuitsList": {
 							"type": "header",
-							"text": "Heating Circuits",
+							"text": {
+								"en": "Heating Circuits",
+								"de": "Heizkreise"
+							},
 							"size": 4,
 							"hidden": "!data.heating_circuits_enabled",
 							"xs": 12,
@@ -2601,7 +2655,10 @@
 						},
 						"heating_circuits": {
 							"type": "accordion",
-							"label": "Heating circuits",
+							"label": {
+								"en": "Heating circuits",
+								"de": "Heizkreise"
+							},
 							"titleAttr": "name",
 							"hidden": "!data.heating_circuits_enabled",
 							"xs": 12,
@@ -2613,7 +2670,10 @@
 								{
 									"type": "checkbox",
 									"attr": "enabled",
-									"label": "Active",
+									"label": {
+										"en": "Active",
+										"de": "Aktiv"
+									},
 									"default": true,
 									"xs": 6,
 									"sm": 3,
@@ -2624,7 +2684,10 @@
 								{
 									"type": "text",
 									"attr": "manifold",
-									"label": "Manifold (e.g. EG, OG)",
+									"label": {
+										"en": "Manifold (e.g. EG, OG)",
+										"de": "Verteiler (z. B. EG, OG)"
+									},
 									"xs": 6,
 									"sm": 4,
 									"md": 2,
@@ -2634,7 +2697,10 @@
 								{
 									"type": "text",
 									"attr": "name",
-									"label": "Circuit / Room",
+									"label": {
+										"en": "Circuit / Room",
+										"de": "Heizkreis / Raum"
+									},
 									"xs": 12,
 									"sm": 5,
 									"md": 3,
@@ -2644,7 +2710,10 @@
 								{
 									"type": "objectId",
 									"attr": "returnDp",
-									"label": "Return temperature sensor",
+									"label": {
+										"en": "Return temperature sensor",
+										"de": "Rücklauftemperatursensor"
+									},
 									"xs": 12,
 									"sm": 12,
 									"md": 5,
@@ -2654,7 +2723,10 @@
 								{
 									"type": "number",
 									"attr": "offset",
-									"label": "Sensor offset (K)",
+									"label": {
+										"en": "Sensor offset (K)",
+										"de": "Sensor-Offset (K)"
+									},
 									"default": 0,
 									"step": 0.1,
 									"xs": 6,
@@ -2666,7 +2738,10 @@
 								{
 									"type": "number",
 									"attr": "lengthM",
-									"label": "Circuit length (m)",
+									"label": {
+										"en": "Circuit length (m)",
+										"de": "Kreislänge (m)"
+									},
 									"default": 0,
 									"min": 0,
 									"max": 250,
@@ -2679,7 +2754,10 @@
 								{
 									"type": "number",
 									"attr": "currentFlowLpm",
-									"label": "Flow rate (l/min)",
+									"label": {
+										"en": "Flow rate (l/min)",
+										"de": "Durchfluss (l/min)"
+									},
 									"default": 0,
 									"min": 0,
 									"max": 10,
@@ -2693,7 +2771,10 @@
 								{
 									"type": "objectId",
 									"attr": "roomTempDp",
-									"label": "Room temperature sensor (optional)",
+									"label": {
+										"en": "Room temperature sensor (optional)",
+										"de": "Raumtemperatursensor (optional)"
+									},
 									"xs": 12,
 									"sm": 8,
 									"md": 4,
@@ -2703,7 +2784,10 @@
 								{
 									"type": "number",
 									"attr": "roomTarget",
-									"label": "Room target (°C)",
+									"label": {
+										"en": "Room target (°C)",
+										"de": "Raum-Soll (°C)"
+									},
 									"default": 0,
 									"min": 0,
 									"max": 28,
@@ -3072,7 +3156,7 @@
 						"info_text": {
 							"type": "staticText",
 							"text": {
-								"en": "Select which datapoints should be created and updated...",
+								"en": "Select which datapoints should be created and updated in ioBroker. System-critical datapoints (greyed out) are always created automatically.",
 								"de": "Wähle hier aus, welche Datenpunkte in ioBroker erzeugt und aktualisiert werden sollen. Systemkritische Datenpunkte (ausgegraut) werden automatisch immer erzeugt."
 							},
 							"xs": 12,
@@ -5218,34 +5302,6 @@
 									"lg": 3,
 									"xl": 3
 								},
-								"sync_energy_pool_input": {
-									"type": "checkbox",
-									"label": {
-										"en": "Energy pool consumed",
-										"de": "Energieaufnahme Schwimmbad"
-									},
-									"default": true,
-									"disabled": "!data.sync_category_information_10_energy",
-									"xs": 12,
-									"sm": 6,
-									"md": 3,
-									"lg": 3,
-									"xl": 3
-								},
-								"sync_energy_cooling_input": {
-									"type": "checkbox",
-									"label": {
-										"en": "Energy cooling consumed",
-										"de": "Energieaufnahme Kühlung"
-									},
-									"default": true,
-									"disabled": "!data.sync_category_information_10_energy",
-									"xs": 12,
-									"sm": 6,
-									"md": 3,
-									"lg": 3,
-									"xl": 3
-								},
 								"sync_energy_zwe1_input": {
 									"type": "checkbox",
 									"label": {
@@ -7278,20 +7334,6 @@
 									"lg": 3,
 									"xl": 3
 								},
-								"sync_temperature_hot_water_limit": {
-									"type": "checkbox",
-									"label": {
-										"en": "Max. hot water temperature",
-										"de": "Max. hot water temperature"
-									},
-									"default": true,
-									"disabled": "!data.sync_category_settings_06_systemsettings",
-									"xs": 12,
-									"sm": 6,
-									"md": 3,
-									"lg": 3,
-									"xl": 3
-								},
 								"sync_thresholdTemperatureSetBack": {
 									"type": "checkbox",
 									"label": {
@@ -7339,20 +7381,6 @@
 									"label": {
 										"en": "Min heat source inlet temp",
 										"de": "Min. Wärmequellen-Eintrittstemp."
-									},
-									"default": true,
-									"disabled": "!data.sync_category_settings_06_systemsettings",
-									"xs": 12,
-									"sm": 6,
-									"md": 3,
-									"lg": 3,
-									"xl": 3
-								},
-								"sync_flow_in_temp_max_allowed": {
-									"type": "checkbox",
-									"label": {
-										"en": "Max allowed flow temp",
-										"de": "Max. erlaubte Vorlauftemperatur"
 									},
 									"default": true,
 									"disabled": "!data.sync_category_settings_06_systemsettings",

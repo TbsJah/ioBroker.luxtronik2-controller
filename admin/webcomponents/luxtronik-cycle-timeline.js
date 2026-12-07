@@ -84,10 +84,17 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		if (super.connectedCallback) {
 			super.connectedCallback();
 		}
+		if (this._refreshTimer) {
+			clearInterval(this._refreshTimer);
+		}
 		this._refreshTimer = setInterval(() => {
 			void this._fetchHistory();
 		}, 30000);
 
+		if (this._resizeObserver) {
+			this._resizeObserver.disconnect();
+			this._resizeObserver = null;
+		}
 		if (typeof ResizeObserver !== 'undefined') {
 			this._resizeObserver = new ResizeObserver(() => {
 				this._renderTimeline();
@@ -134,7 +141,6 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		const defaultId = `${prefix}.${DEFAULT_TRACK3_RELATIVE}`;
 		const pvId = `${prefix}.Information.17_PV_Surplus.pv_boost_active`;
 
-		// Standard-States laufen bereits über LuxtronikBaseCard.stateMap
 		if (fullId === defaultId || fullId === pvId) {
 			this._unsubscribeTrack3();
 			return;
@@ -144,6 +150,9 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			this._unsubscribeTrack3();
 			this._subscribedTrack3Id = fullId;
 			this._track3Handler = (_id, state) => {
+				if (!this._connected) {
+					return;
+				}
 				this._track3LiveVal = state ? state.val : null;
 				this._updateLiveSegment();
 				this._renderTimeline();
@@ -152,11 +161,12 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			if (typeof this.socket.getState === 'function') {
 				Promise.resolve(this.socket.getState(fullId))
 					.then(state => {
-						if (state) {
-							this._track3LiveVal = state.val;
-							this._updateLiveSegment();
-							this._renderTimeline();
+						if (!this._connected || !state) {
+							return;
 						}
+						this._track3LiveVal = state.val;
+						this._updateLiveSegment();
+						this._renderTimeline();
 					})
 					.catch(() => {
 						// Ignore initial custom state read error
@@ -696,42 +706,50 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		`;
 		this.shadowRoot.appendChild(tpl.content.cloneNode(true));
 
-		const tfGroup = this.shadowRoot.querySelector('[data-ref="tfGroup"]');
-		tfGroup.addEventListener('click', ev => {
-			const btn = ev.target.closest('.tf-btn');
-			if (!btn) {
-				return;
-			}
-			const h = parseInt(btn.dataset.hours, 10);
-			if (h && h !== this._hours) {
-				this._hours = h;
-				this._syncTimeframeButtons();
-				void this._fetchHistory();
-			}
-		});
+		const tfGroup = this._refs.tfGroup;
+		if (tfGroup) {
+			tfGroup.addEventListener('click', ev => {
+				const btn = ev.target.closest('.tf-btn');
+				if (!btn) {
+					return;
+				}
+				const h = parseInt(btn.dataset.hours, 10);
+				if (h && h !== this._hours) {
+					this._hours = h;
+					this._syncTimeframeButtons();
+					void this._fetchHistory();
+				}
+			});
+		}
 
-		const area = this.shadowRoot.querySelector('[data-ref="timelineArea"]');
-		area.addEventListener('mousemove', ev => this._handleHover(ev));
-		area.addEventListener('mouseleave', () => this._hideTooltip());
+		const area = this._refs.timelineArea;
+		if (area) {
+			area.addEventListener('mousemove', ev => this._handleHover(ev));
+			area.addEventListener('mouseleave', () => this._hideTooltip());
+		}
 
-		const decisionToggle = this.shadowRoot.querySelector('[data-ref="decisionToggle"]');
-		decisionToggle.addEventListener('click', () => {
-			this._decisionLogOpen = !this._decisionLogOpen;
-			this._renderDecisionLog(true);
-		});
-
-		const decisionFilters = this.shadowRoot.querySelector('[data-ref="decisionFilters"]');
-		decisionFilters.addEventListener('click', ev => {
-			const btn = ev.target.closest('[data-dfilter]');
-			if (!btn) {
-				return;
-			}
-			const nextFilter = btn.getAttribute('data-dfilter') || 'all';
-			if (nextFilter !== this._decisionFilter) {
-				this._decisionFilter = nextFilter;
+		const decisionToggle = this._refs.decisionToggle;
+		if (decisionToggle) {
+			decisionToggle.addEventListener('click', () => {
+				this._decisionLogOpen = !this._decisionLogOpen;
 				this._renderDecisionLog(true);
-			}
-		});
+			});
+		}
+
+		const decisionFilters = this._refs.decisionFilters;
+		if (decisionFilters) {
+			decisionFilters.addEventListener('click', ev => {
+				const btn = ev.target.closest('[data-dfilter]');
+				if (!btn) {
+					return;
+				}
+				const nextFilter = btn.getAttribute('data-dfilter') || 'all';
+				if (nextFilter !== this._decisionFilter) {
+					this._decisionFilter = nextFilter;
+					this._renderDecisionLog(true);
+				}
+			});
+		}
 	}
 
 	_syncTimeframeButtons() {
@@ -754,22 +772,22 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 	_mapTrackValue(trackIdx, rawVal) {
 		if (trackIdx === 0) {
-			const active = rawVal === true || rawVal === 1 || rawVal === '1' || rawVal === 'true';
+			const active = this._toBool(rawVal);
 			return active ? { label: 'EIN (Verdichter läuft)', color: '#579455' } : { label: 'AUS', color: IDLE_COLOR };
 		}
 
 		if (trackIdx === 1) {
-			const num = Number(rawVal);
-			if (!Number.isNaN(num) && MODE_MAP[num]) {
+			const num = this._toNum(rawVal);
+			if (num !== null && MODE_MAP[num]) {
 				return MODE_MAP[num];
 			}
-			const text = String(rawVal ?? 'Unbekannt');
+			const text =
+				rawVal === null || rawVal === undefined || String(rawVal).trim() === '' ? 'Unbekannt' : String(rawVal);
 			return { label: text, color: '#64748b' };
 		}
 
-		// Spur 3: Adapter-Eingriff (Boolean, Zahlen & benannte Status-Texte)
 		if (typeof rawVal === 'boolean' || rawVal === 0 || rawVal === 1 || rawVal === '0' || rawVal === '1') {
-			const active = rawVal === true || rawVal === 1 || rawVal === '1';
+			const active = this._toBool(rawVal);
 			return active
 				? { label: 'Adapter-Eingriff aktiv', color: '#e07a22' }
 				: { label: 'Leerlauf / Standard', color: IDLE_COLOR };
@@ -898,7 +916,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 	async _fetchHistory() {
 		const prefix = this._getInstancePrefix();
 		const r = this._refs;
-		if (!prefix || !this.socket || this._isFetching) {
+		if (!prefix || !this.socket || this._isFetching || !this._connected) {
 			return;
 		}
 
@@ -931,6 +949,10 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				this._queryStateHistory(id3, start, end, historyInstance),
 			]);
 
+			if (!this._connected) {
+				return;
+			}
+
 			this._rangeStart = start;
 			this._rangeEnd = end;
 			this._tracks = [
@@ -946,7 +968,6 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			}
 
 			this._renderTimeline();
-			this._renderTimeline();
 			this._renderDecisionLog(true);
 		} finally {
 			this._isFetching = false;
@@ -955,7 +976,15 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 	_renderTimeline() {
 		const r = this._refs;
-		if (!r.lane0 || !this._rangeEnd || this._rangeEnd <= this._rangeStart) {
+		if (
+			!r.lane0 ||
+			!r.lane1 ||
+			!r.lane2 ||
+			!r.axisLane ||
+			!r.legend ||
+			!this._rangeEnd ||
+			this._rangeEnd <= this._rangeStart
+		) {
 			return;
 		}
 
@@ -966,9 +995,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		for (let t = 0; t < 3; t++) {
 			const lane = lanes[t];
 			const laneWidth = lane.clientWidth || 600;
-			while (lane.firstChild) {
-				lane.removeChild(lane.firstChild);
-			}
+			const frag = document.createDocumentFragment();
 
 			const segs = this._tracks[t]?.segments || [];
 			for (let s = 0; s < segs.length; s++) {
@@ -995,13 +1022,12 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 						seg.label.length <= maxChars ? seg.label : maxChars >= 2 ? seg.label.slice(0, maxChars) : '';
 				}
 
-				lane.appendChild(el);
+				frag.appendChild(el);
 			}
+			lane.replaceChildren(frag);
 		}
 
-		while (r.axisLane.firstChild) {
-			r.axisLane.removeChild(r.axisLane.firstChild);
-		}
+		const axisFrag = document.createDocumentFragment();
 		const tfMeta = TIMEFRAMES.find(tf => tf.hours === this._hours) || TIMEFRAMES[1];
 		const stepMs = tfMeta.stepMin * 60 * 1000;
 		const firstTick = Math.ceil(this._rangeStart / stepMs) * stepMs;
@@ -1016,12 +1042,11 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			tick.style.left = `${pct.toFixed(2)}%`;
 			const d = new Date(ts);
 			tick.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-			r.axisLane.appendChild(tick);
+			axisFrag.appendChild(tick);
 		}
+		r.axisLane.replaceChildren(axisFrag);
 
-		while (r.legend.firstChild) {
-			r.legend.removeChild(r.legend.firstChild);
-		}
+		const legFrag = document.createDocumentFragment();
 		for (const [label, color] of legendMap.entries()) {
 			const item = document.createElement('span');
 			item.className = 'leg-item';
@@ -1035,13 +1060,14 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 			item.appendChild(swatch);
 			item.appendChild(txt);
-			r.legend.appendChild(item);
+			legFrag.appendChild(item);
 		}
+		r.legend.replaceChildren(legFrag);
 	}
 
 	_renderDecisionLog(force = false) {
 		const r = this._refs;
-		if (!r?.decisionWrap || !r.decisionList) {
+		if (!r?.decisionWrap || !r.decisionList || !r.decisionPanel || !r.decisionFilters) {
 			return;
 		}
 
@@ -1066,34 +1092,31 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		this._lastDecisionRaw = raw;
 		this._lastDecisionRangeKey = rangeKey;
 
-		let allEntries = [];
-		if (typeof raw === 'string' && raw.trim()) {
-			try {
-				const parsed = JSON.parse(raw);
-				if (Array.isArray(parsed)) {
-					allEntries = parsed;
-				}
-			} catch {
-				allEntries = [];
-			}
-		}
+		const parsed = this._parseJson(raw, []);
+		const allEntries = Array.isArray(parsed) ? parsed : [];
 
 		const entries = allEntries.filter(
 			item => typeof item?.ts === 'number' && item.ts >= rangeStart && item.ts <= rangeEnd,
 		);
 
-		r.decisionChevron.textContent = this._decisionLogOpen ? '▾' : '▸';
-		r.decisionHeaderText.textContent = `Warum macht die Wärmepumpe das? (${entries.length} · ${this._hours}h)`;
+		if (r.decisionChevron) {
+			r.decisionChevron.textContent = this._decisionLogOpen ? '▾' : '▸';
+		}
+		if (r.decisionHeaderText) {
+			r.decisionHeaderText.textContent = `Warum macht die Wärmepumpe das? (${entries.length} · ${this._hours}h)`;
+		}
 		r.decisionPanel.classList.toggle('hidden', !this._decisionLogOpen);
 
-		if (entries.length > 0 && entries[0]?.summary) {
-			const latestTime = new Date(entries[0].ts).toLocaleTimeString('de-DE', {
-				hour: '2-digit',
-				minute: '2-digit',
-			});
-			r.decisionPreview.textContent = `${latestTime} · ${entries[0].summary}`;
-		} else {
-			r.decisionPreview.textContent = `Keine Einträge in den letzten ${this._hours}h`;
+		if (r.decisionPreview) {
+			if (entries.length > 0 && entries[0]?.summary) {
+				const latestTime = new Date(entries[0].ts).toLocaleTimeString('de-DE', {
+					hour: '2-digit',
+					minute: '2-digit',
+				});
+				r.decisionPreview.textContent = `${latestTime} · ${entries[0].summary}`;
+			} else {
+				r.decisionPreview.textContent = `Keine Einträge in den letzten ${this._hours}h`;
+			}
 		}
 
 		if (!this._decisionLogOpen) {
@@ -1115,10 +1138,6 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		});
 
 		const list = r.decisionList;
-		while (list.firstChild) {
-			list.removeChild(list.firstChild);
-		}
-
 		if (filtered.length === 0) {
 			const empty = document.createElement('div');
 			empty.className = 'decision-empty';
@@ -1126,10 +1145,11 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				entries.length === 0
 					? 'Noch keine Regelentscheidungen im Protokoll.'
 					: 'Keine Einträge für den gewählten Filter.';
-			list.appendChild(empty);
+			list.replaceChildren(empty);
 			return;
 		}
 
+		const listFrag = document.createDocumentFragment();
 		for (const item of filtered) {
 			const meta = DECISION_OUTCOME_META[item.outcome] || {
 				label: String(item.outcome || 'Info'),
@@ -1214,8 +1234,9 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				row.appendChild(metaEl);
 			}
 
-			list.appendChild(row);
+			listFrag.appendChild(row);
 		}
+		list.replaceChildren(listFrag);
 	}
 
 	_fmtTimestamp(ts) {
@@ -1240,7 +1261,14 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 	_handleHover(ev) {
 		const r = this._refs;
-		if (!r.lane0 || !this._rangeEnd || this._rangeEnd <= this._rangeStart) {
+		if (
+			!r.lane0 ||
+			!r.timelineArea ||
+			!r.crosshair ||
+			!r.tooltip ||
+			!this._rangeEnd ||
+			this._rangeEnd <= this._rangeStart
+		) {
 			return;
 		}
 
@@ -1280,7 +1308,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			return;
 		}
 
-		r.tooltip.innerHTML = '';
+		const frag = document.createDocumentFragment();
 
 		const rangeDiv = document.createElement('div');
 		rangeDiv.className = 'tt-range';
@@ -1312,9 +1340,10 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		row2.appendChild(k2);
 		row2.appendChild(v2);
 
-		r.tooltip.appendChild(rangeDiv);
-		r.tooltip.appendChild(row1);
-		r.tooltip.appendChild(row2);
+		frag.appendChild(rangeDiv);
+		frag.appendChild(row1);
+		frag.appendChild(row2);
+		r.tooltip.replaceChildren(frag);
 		r.tooltip.style.display = 'block';
 
 		const ttRect = r.tooltip.getBoundingClientRect();
@@ -1362,7 +1391,9 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		const track3Id = prefix ? this._resolveTrack3FullId(prefix) : '';
 
 		if (!prefix) {
-			r.statusNote.textContent = 'Bitte Adapter-Instanz auswählen';
+			if (r.statusNote) {
+				r.statusNote.textContent = 'Bitte Adapter-Instanz auswählen';
+			}
 			this._renderDecisionLog(true);
 			return;
 		}

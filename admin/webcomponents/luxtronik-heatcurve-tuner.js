@@ -5,6 +5,8 @@
  */
 import { LuxtronikBaseCard } from './luxtronik-base.js';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
 const CHART = {
 	left: 40,
 	right: 446,
@@ -216,18 +218,12 @@ class LuxtronikHeatcurveTuner extends LuxtronikBaseCard {
 				<div class="chart-wrap">
 					<svg viewBox="0 0 460 194" preserveAspectRatio="xMidYMid meet">
 						<g data-ref="gridLayer"></g>
-						<!-- Hysterese-Korridor -->
 						<polygon class="hyst-band" data-ref="hystPoly" points="" />
-						<!-- Heizgrenze -->
 						<line class="limit-line hidden" data-ref="limitLine" x1="0" x2="0" y1="${CHART.top}" y2="${CHART.bottom}" />
 						<text class="limit-lbl hidden" data-ref="limitLabel" x="0" y="${CHART.top + 10}" text-anchor="start">Heizgrenze</text>
-						<!-- Aktive Heizkurve -->
 						<line class="curve-main" data-ref="curveLine" x1="0" y1="0" x2="0" y2="0" />
-						<!-- Gestrichelte Vorschau-Kurve bei Slider-Änderung -->
 						<line class="curve-preview hidden" data-ref="previewLine" x1="0" y1="0" x2="0" y2="0" />
-						<!-- Regler Rücklauf-Soll Punkt -->
 						<circle class="hidden" data-ref="targetDot" r="4.2" fill="#3b82f6" stroke="#ffffff" stroke-width="1.2" />
-						<!-- Live-Arbeitspunkt (Außen / Rücklauf-Ist) -->
 						<g class="hidden" data-ref="liveGroup">
 							<circle class="live-pulse" data-ref="livePulse" r="6" />
 							<circle data-ref="liveDot" r="4.8" fill="#22c55e" stroke="#ffffff" stroke-width="1.4" />
@@ -265,25 +261,28 @@ class LuxtronikHeatcurveTuner extends LuxtronikBaseCard {
 	_collectRefs() {
 		super._collectRefs();
 		const r = this._refs;
-		if (!r.offsetSlider) {
+		if (!r.offsetSlider || !r.btnMinus || !r.btnPlus || !r.btnApply || !r.btnCancel) {
 			return;
 		}
 
 		r.offsetSlider.addEventListener('input', () => {
-			this._pendingOffset = parseFloat(r.offsetSlider.value);
-			this._updateView();
+			const parsed = this._toNum(r.offsetSlider.value);
+			if (parsed !== null) {
+				this._pendingOffset = parsed;
+				this._updateView();
+			}
 		});
 
 		r.btnMinus.addEventListener('click', () => {
 			const cur = this._pendingOffset ?? this._toNum(this._values.offset) ?? 0;
-			const minVal = parseFloat(r.offsetSlider.min);
+			const minVal = this._toNum(r.offsetSlider.min) ?? -5;
 			this._pendingOffset = Math.max(minVal, Math.round((cur - 0.5) * 10) / 10);
 			this._updateView();
 		});
 
 		r.btnPlus.addEventListener('click', () => {
 			const cur = this._pendingOffset ?? this._toNum(this._values.offset) ?? 0;
-			const maxVal = parseFloat(r.offsetSlider.max);
+			const maxVal = this._toNum(r.offsetSlider.max) ?? 5;
 			this._pendingOffset = Math.min(maxVal, Math.round((cur + 0.5) * 10) / 10);
 			this._updateView();
 		});
@@ -309,7 +308,6 @@ class LuxtronikHeatcurveTuner extends LuxtronikBaseCard {
 	}
 
 	_xForOutside(tOut) {
-		// +20 °C links, -20 °C rechts (klassische Heizkurven-Ausrichtung)
 		const ratio = (CHART.tOutMax - tOut) / (CHART.tOutMax - CHART.tOutMin);
 		return CHART.left + Math.max(0, Math.min(1, ratio)) * (CHART.right - CHART.left);
 	}
@@ -320,54 +318,54 @@ class LuxtronikHeatcurveTuner extends LuxtronikBaseCard {
 	}
 
 	_drawGrid(yMin, yMax) {
-		const svgNs = 'http://www.w3.org/2000/svg';
 		const layer = this._refs.gridLayer;
-		while (layer.firstChild) {
-			layer.removeChild(layer.firstChild);
+		if (!layer) {
+			return;
 		}
+		const frag = document.createDocumentFragment();
 
-		// Vertikale Gitterlinien (+20, +10, 0, -10, -20 °C)
 		const xTicks = [20, 10, 0, -10, -20];
 		for (const t of xTicks) {
 			const x = this._xForOutside(t);
-			const line = document.createElementNS(svgNs, 'line');
+			const line = document.createElementNS(SVG_NS, 'line');
 			line.setAttribute('class', 'grid-line');
 			line.setAttribute('x1', x.toFixed(1));
 			line.setAttribute('x2', x.toFixed(1));
 			line.setAttribute('y1', String(CHART.top));
 			line.setAttribute('y2', String(CHART.bottom));
-			layer.appendChild(line);
+			frag.appendChild(line);
 
-			const lbl = document.createElementNS(svgNs, 'text');
+			const lbl = document.createElementNS(SVG_NS, 'text');
 			lbl.setAttribute('class', 'axis-lbl');
 			lbl.setAttribute('x', x.toFixed(1));
 			lbl.setAttribute('y', String(CHART.bottom + 14));
 			lbl.setAttribute('text-anchor', 'middle');
 			lbl.textContent = `${t}°`;
-			layer.appendChild(lbl);
+			frag.appendChild(lbl);
 		}
 
-		// Horizontale Gitterlinien (4 gleichmäßige Schritte)
 		const steps = 4;
 		for (let i = 0; i <= steps; i++) {
 			const val = yMin + ((yMax - yMin) * i) / steps;
 			const y = this._yForTemp(val, yMin, yMax);
-			const line = document.createElementNS(svgNs, 'line');
+			const line = document.createElementNS(SVG_NS, 'line');
 			line.setAttribute('class', 'grid-line');
 			line.setAttribute('x1', String(CHART.left));
 			line.setAttribute('x2', String(CHART.right));
 			line.setAttribute('y1', y.toFixed(1));
 			line.setAttribute('y2', y.toFixed(1));
-			layer.appendChild(line);
+			frag.appendChild(line);
 
-			const lbl = document.createElementNS(svgNs, 'text');
+			const lbl = document.createElementNS(SVG_NS, 'text');
 			lbl.setAttribute('class', 'axis-lbl');
 			lbl.setAttribute('x', String(CHART.left - 6));
 			lbl.setAttribute('y', (y + 3).toFixed(1));
 			lbl.setAttribute('text-anchor', 'end');
 			lbl.textContent = `${val.toFixed(0)}°`;
-			layer.appendChild(lbl);
+			frag.appendChild(lbl);
 		}
+
+		layer.replaceChildren(frag);
 	}
 
 	_updateView() {
@@ -389,35 +387,57 @@ class LuxtronikHeatcurveTuner extends LuxtronikBaseCard {
 		const limitTemp = this._toNum(v.heatingLimitTemp);
 
 		r.title.textContent = this._settings?.title || 'Heizkurve';
-		r.subtitle.textContent = `Fußpunkt ${this._fmtTemp(fp)} · Endpunkt ${this._fmtTemp(ep)} · Offset ${liveOffset >= 0 ? '+' : ''}${liveOffset.toFixed(1)} K`;
-		r.statusBadge.textContent = v.heatingStatus || '–';
-		r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
-		r.tunerBar.classList.toggle('hidden', this._settings?.allowEdit === false);
+		if (r.subtitle) {
+			r.subtitle.textContent = `Fußpunkt ${this._fmtTemp(fp)} · Endpunkt ${this._fmtTemp(ep)} · Offset ${liveOffset >= 0 ? '+' : ''}${liveOffset.toFixed(1)} K`;
+		}
+		if (r.statusBadge) {
+			r.statusBadge.textContent = v.heatingStatus || '–';
+		}
+		if (r.pvBadge) {
+			r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
+		}
+		if (r.tunerBar) {
+			r.tunerBar.classList.toggle('hidden', this._settings?.allowEdit === false);
+		}
 
-		r.legIst.textContent = this._fmtTemp(rlIst);
-		r.legSoll.textContent = this._fmtTemp(rlSoll);
-		r.legHyst.textContent = `±${hyst.toFixed(1)} K`;
-		r.legOut.textContent = `Außen: ${this._fmtTemp(tOut)}${tAvg !== null ? ` (Ø ${tAvg.toFixed(1)}°)` : ''}`;
-
-		// Slider & Dirty-Zustand
-		const sliderMin = Math.min(-5, Math.floor(liveOffset - 2));
-		const sliderMax = Math.max(5, Math.ceil(liveOffset + 2));
-		r.offsetSlider.min = String(sliderMin);
-		r.offsetSlider.max = String(sliderMax);
+		if (r.legIst) {
+			r.legIst.textContent = this._fmtTemp(rlIst);
+		}
+		if (r.legSoll) {
+			r.legSoll.textContent = this._fmtTemp(rlSoll);
+		}
+		if (r.legHyst) {
+			r.legHyst.textContent = `±${hyst.toFixed(1)} K`;
+		}
+		if (r.legOut) {
+			r.legOut.textContent = `Außen: ${this._fmtTemp(tOut)}${tAvg !== null ? ` (Ø ${tAvg.toFixed(1)}°)` : ''}`;
+		}
 
 		const shownOffset = this._pendingOffset !== null ? this._pendingOffset : liveOffset;
 		const isDirty = this._pendingOffset !== null && Math.abs(this._pendingOffset - liveOffset) >= 0.05;
-		r.offsetSlider.value = String(shownOffset);
-		r.offsetLabel.textContent = `${shownOffset >= 0 ? '+' : ''}${shownOffset.toFixed(1)} K${isDirty ? ' (Vorschau)' : ''}`;
-		r.offsetLabel.classList.toggle('dirty', isDirty);
-		r.btnApply.disabled = !isDirty || this._editMode;
-		r.btnCancel.classList.toggle('hidden', !isDirty);
+
+		if (r.offsetSlider) {
+			const sliderMin = Math.min(-5, Math.floor(liveOffset - 2));
+			const sliderMax = Math.max(5, Math.ceil(liveOffset + 2));
+			r.offsetSlider.min = String(sliderMin);
+			r.offsetSlider.max = String(sliderMax);
+			r.offsetSlider.value = String(shownOffset);
+		}
+		if (r.offsetLabel) {
+			r.offsetLabel.textContent = `${shownOffset >= 0 ? '+' : ''}${shownOffset.toFixed(1)} K${isDirty ? ' (Vorschau)' : ''}`;
+			r.offsetLabel.classList.toggle('dirty', isDirty);
+		}
+		if (r.btnApply) {
+			r.btnApply.disabled = !isDirty || this._editMode;
+		}
+		if (r.btnCancel) {
+			r.btnCancel.classList.toggle('hidden', !isDirty);
+		}
 
 		if (fp === null || ep === null) {
 			return;
 		}
 
-		// Dynamische Y-Skalierung
 		const cLeft = this._curveTemp(20, fp, ep, liveOffset);
 		const cRight = this._curveTemp(-20, fp, ep, liveOffset);
 		const pLeft = this._curveTemp(20, fp, ep, shownOffset);
@@ -441,71 +461,77 @@ class LuxtronikHeatcurveTuner extends LuxtronikBaseCard {
 		const xL = CHART.left;
 		const xR = CHART.right;
 
-		// Aktive Kurve
-		const yL = this._yForTemp(cLeft, yMin, yMax);
-		const yR = this._yForTemp(cRight, yMin, yMax);
-		r.curveLine.setAttribute('x1', xL.toFixed(1));
-		r.curveLine.setAttribute('y1', yL.toFixed(1));
-		r.curveLine.setAttribute('x2', xR.toFixed(1));
-		r.curveLine.setAttribute('y2', yR.toFixed(1));
-
-		// Hysterese-Band
-		const yLHigh = this._yForTemp(cLeft + hyst, yMin, yMax);
-		const yLLow = this._yForTemp(cLeft - hyst, yMin, yMax);
-		const yRHigh = this._yForTemp(cRight + hyst, yMin, yMax);
-		const yRLow = this._yForTemp(cRight - hyst, yMin, yMax);
-		r.hystPoly.setAttribute(
-			'points',
-			`${xL.toFixed(1)},${yLHigh.toFixed(1)} ${xR.toFixed(1)},${yRHigh.toFixed(1)} ${xR.toFixed(1)},${yRLow.toFixed(1)} ${xL.toFixed(1)},${yLLow.toFixed(1)}`,
-		);
-
-		// Vorschau-Kurve
-		if (isDirty) {
-			r.previewLine.classList.remove('hidden');
-			r.previewLine.setAttribute('x1', xL.toFixed(1));
-			r.previewLine.setAttribute('y1', this._yForTemp(pLeft, yMin, yMax).toFixed(1));
-			r.previewLine.setAttribute('x2', xR.toFixed(1));
-			r.previewLine.setAttribute('y2', this._yForTemp(pRight, yMin, yMax).toFixed(1));
-		} else {
-			r.previewLine.classList.add('hidden');
+		if (r.curveLine) {
+			const yL = this._yForTemp(cLeft, yMin, yMax);
+			const yR = this._yForTemp(cRight, yMin, yMax);
+			r.curveLine.setAttribute('x1', xL.toFixed(1));
+			r.curveLine.setAttribute('y1', yL.toFixed(1));
+			r.curveLine.setAttribute('x2', xR.toFixed(1));
+			r.curveLine.setAttribute('y2', yR.toFixed(1));
 		}
 
-		// Heizgrenze
-		if (limitOn && limitTemp !== null && limitTemp >= CHART.tOutMin && limitTemp <= CHART.tOutMax) {
-			const xLim = this._xForOutside(limitTemp);
-			r.limitLine.classList.remove('hidden');
-			r.limitLine.setAttribute('x1', xLim.toFixed(1));
-			r.limitLine.setAttribute('x2', xLim.toFixed(1));
-			r.limitLabel.classList.remove('hidden');
-			r.limitLabel.setAttribute('x', (xLim + 4).toFixed(1));
-			r.limitLabel.textContent = `HG ${limitTemp.toFixed(1)}°`;
-		} else {
-			r.limitLine.classList.add('hidden');
-			r.limitLabel.classList.add('hidden');
+		if (r.hystPoly) {
+			const yLHigh = this._yForTemp(cLeft + hyst, yMin, yMax);
+			const yLLow = this._yForTemp(cLeft - hyst, yMin, yMax);
+			const yRHigh = this._yForTemp(cRight + hyst, yMin, yMax);
+			const yRLow = this._yForTemp(cRight - hyst, yMin, yMax);
+			r.hystPoly.setAttribute(
+				'points',
+				`${xL.toFixed(1)},${yLHigh.toFixed(1)} ${xR.toFixed(1)},${yRHigh.toFixed(1)} ${xR.toFixed(1)},${yRLow.toFixed(1)} ${xL.toFixed(1)},${yLLow.toFixed(1)}`,
+			);
 		}
 
-		// Regler-Sollpunkt
-		if (tOut !== null && rlSoll !== null) {
-			const xOut = this._xForOutside(tOut);
-			const ySoll = this._yForTemp(rlSoll, yMin, yMax);
-			r.targetDot.classList.remove('hidden');
-			r.targetDot.setAttribute('cx', xOut.toFixed(1));
-			r.targetDot.setAttribute('cy', ySoll.toFixed(1));
-		} else {
-			r.targetDot.classList.add('hidden');
+		if (r.previewLine) {
+			if (isDirty) {
+				r.previewLine.classList.remove('hidden');
+				r.previewLine.setAttribute('x1', xL.toFixed(1));
+				r.previewLine.setAttribute('y1', this._yForTemp(pLeft, yMin, yMax).toFixed(1));
+				r.previewLine.setAttribute('x2', xR.toFixed(1));
+				r.previewLine.setAttribute('y2', this._yForTemp(pRight, yMin, yMax).toFixed(1));
+			} else {
+				r.previewLine.classList.add('hidden');
+			}
 		}
 
-		// Live-Arbeitspunkt
-		if (tOut !== null && rlIst !== null) {
-			const xOut = this._xForOutside(tOut);
-			const yIst = this._yForTemp(rlIst, yMin, yMax);
-			r.liveGroup.classList.remove('hidden');
-			r.liveDot.setAttribute('cx', xOut.toFixed(1));
-			r.liveDot.setAttribute('cy', yIst.toFixed(1));
-			r.livePulse.setAttribute('cx', xOut.toFixed(1));
-			r.livePulse.setAttribute('cy', yIst.toFixed(1));
-		} else {
-			r.liveGroup.classList.add('hidden');
+		if (r.limitLine && r.limitLabel) {
+			if (limitOn && limitTemp !== null && limitTemp >= CHART.tOutMin && limitTemp <= CHART.tOutMax) {
+				const xLim = this._xForOutside(limitTemp);
+				r.limitLine.classList.remove('hidden');
+				r.limitLine.setAttribute('x1', xLim.toFixed(1));
+				r.limitLine.setAttribute('x2', xLim.toFixed(1));
+				r.limitLabel.classList.remove('hidden');
+				r.limitLabel.setAttribute('x', (xLim + 4).toFixed(1));
+				r.limitLabel.textContent = `HG ${limitTemp.toFixed(1)}°`;
+			} else {
+				r.limitLine.classList.add('hidden');
+				r.limitLabel.classList.add('hidden');
+			}
+		}
+
+		if (r.targetDot) {
+			if (tOut !== null && rlSoll !== null) {
+				const xOut = this._xForOutside(tOut);
+				const ySoll = this._yForTemp(rlSoll, yMin, yMax);
+				r.targetDot.classList.remove('hidden');
+				r.targetDot.setAttribute('cx', xOut.toFixed(1));
+				r.targetDot.setAttribute('cy', ySoll.toFixed(1));
+			} else {
+				r.targetDot.classList.add('hidden');
+			}
+		}
+
+		if (r.liveGroup && r.liveDot && r.livePulse) {
+			if (tOut !== null && rlIst !== null) {
+				const xOut = this._xForOutside(tOut);
+				const yIst = this._yForTemp(rlIst, yMin, yMax);
+				r.liveGroup.classList.remove('hidden');
+				r.liveDot.setAttribute('cx', xOut.toFixed(1));
+				r.liveDot.setAttribute('cy', yIst.toFixed(1));
+				r.livePulse.setAttribute('cx', xOut.toFixed(1));
+				r.livePulse.setAttribute('cy', yIst.toFixed(1));
+			} else {
+				r.liveGroup.classList.add('hidden');
+			}
 		}
 	}
 }

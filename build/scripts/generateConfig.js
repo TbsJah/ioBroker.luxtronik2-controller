@@ -28,6 +28,7 @@ var import_info = require("../mapping/info");
 var import_settings = require("../mapping/settings");
 var import_tablesInfo = require("../mapping/tablesInfo");
 var import_tablesSettings = require("../mapping/tablesSettings");
+var import_mappingValidator = require("../mappingValidator");
 var _a, _b, _c, _d, _e, _f;
 const FULL_WIDTH = { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 };
 const SYSTEM_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='currentColor' d='M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z'/%3E%3C/svg%3E";
@@ -38,8 +39,26 @@ const allMappings = {
   ...import_tablesInfo.TABLESINFO_MAPPING,
   ...import_tablesSettings.TABLESSETTINGS_MAPPING
 };
+const mappingValidation = (0, import_mappingValidator.validateMappings)();
+for (const warn of mappingValidation.warnings) {
+  console.warn(`\u26A0\uFE0F ${warn.message}`);
+}
+if (!mappingValidation.ok) {
+  for (const err of mappingValidation.errors) {
+    console.error(`\u274C ${err.message}`);
+  }
+  process.exitCode = 1;
+}
 function getCategoryId(folder) {
   return folder.replace(/[^a-zA-Z0-9]/g, "_").toLowerCase();
+}
+function getLocalizedLabel(name) {
+  if (typeof name === "string") {
+    return { en: name, de: name };
+  }
+  const en = name.en || name.de || "";
+  const de = name.de || en;
+  return { en, de };
 }
 function makeCollapsablePanel(label, items, extra = {}) {
   return {
@@ -246,44 +265,45 @@ const pvValidateButton = {
   xl: 4
 };
 const panels = {};
+const modbusHoldings = {};
+const modbusCoils = {};
 for (const [key, def] of Object.entries(allMappings)) {
   const parts = def.folder.split(".");
   const mainCategory = parts.length > 1 ? `${parts[0]}.${parts[1]}` : parts[0];
   const catId = getCategoryId(mainCategory);
   const panelKey = `panel_${catId}`;
+  const displayCategory = mainCategory.replace(/_/g, " ");
   if (!panels[panelKey]) {
     panels[panelKey] = {
       type: "panel",
-      label: { en: mainCategory.replace(/_/g, " "), de: mainCategory.replace(/_/g, " ") },
+      label: { en: displayCategory, de: displayCategory },
       collapsable: true,
       ...FULL_WIDTH,
-      items: {}
-    };
-    panels[panelKey].items[`sync_category_${catId}`] = {
-      type: "checkbox",
-      label: {
-        en: `\u{1F31F} Enable entire category: ${mainCategory.replace(/_/g, " ")}`,
-        de: `\u{1F31F} Komplette Kategorie aktivieren: ${mainCategory.replace(/_/g, " ")}`
-      },
-      default: true,
-      ...FULL_WIDTH
-    };
-    panels[panelKey].items[`divider_${catId}`] = {
-      type: "divider",
-      color: "primary",
-      style: { marginBottom: "15px", marginTop: "5px" },
-      ...FULL_WIDTH
+      items: {
+        [`sync_category_${catId}`]: {
+          type: "checkbox",
+          label: {
+            en: `\u{1F31F} Enable entire category: ${displayCategory}`,
+            de: `\u{1F31F} Komplette Kategorie aktivieren: ${displayCategory}`
+          },
+          default: true,
+          ...FULL_WIDTH
+        },
+        [`divider_${catId}`]: {
+          type: "divider",
+          color: "primary",
+          style: { marginBottom: "15px", marginTop: "5px" },
+          ...FULL_WIDTH
+        }
+      }
     };
   }
-  let nameEn = typeof def.name === "string" ? def.name : def.name.en;
-  let nameDe = typeof def.name === "string" ? def.name : def.name.de || def.name.en;
-  if (def.required) {
-    nameEn += " (System critical)";
-    nameDe += " (Systemrelevant)";
-  }
+  const localized = getLocalizedLabel(def.name);
+  const suffixEn = def.required ? " (System critical)" : "";
+  const suffixDe = def.required ? " (Systemrelevant)" : "";
   panels[panelKey].items[`sync_${key}`] = {
     type: "checkbox",
-    label: { en: nameEn, de: nameDe },
+    label: { en: `${localized.en}${suffixEn}`, de: `${localized.de}${suffixDe}` },
     default: true,
     disabled: def.required ? true : `!data.sync_category_${catId}`,
     xs: 12,
@@ -292,6 +312,30 @@ for (const [key, def] of Object.entries(allMappings)) {
     lg: 3,
     xl: 3
   };
+  if (def.modbus) {
+    const isCoil = def.modbus.type === "coil";
+    const regType = isCoil ? "Coil" : "Holding";
+    const checkboxItem = {
+      type: "checkbox",
+      label: {
+        en: `${localized.en} (${regType} ${def.modbus.register})`,
+        de: `${localized.de} (${regType} ${def.modbus.register})`
+      },
+      default: false,
+      disabled: "!data.modbus_active",
+      hidden: "!data.expert_mode",
+      xs: 12,
+      sm: 6,
+      md: 4,
+      lg: 3,
+      xl: 3
+    };
+    if (isCoil) {
+      modbusCoils[def.modbus.configKey] = checkboxItem;
+    } else {
+      modbusHoldings[def.modbus.configKey] = checkboxItem;
+    }
+  }
 }
 const objectsPanel = makeCollapsablePanel(
   { en: "Datapoints / Objects", de: "Datenpunkte / Objekte" },
@@ -299,7 +343,7 @@ const objectsPanel = makeCollapsablePanel(
     info_text: {
       type: "staticText",
       text: {
-        en: "Select which datapoints should be created and updated...",
+        en: "Select which datapoints should be created and updated in ioBroker. System-critical datapoints (greyed out) are always created automatically.",
         de: "W\xE4hle hier aus, welche Datenpunkte in ioBroker erzeugt und aktualisiert werden sollen. Systemkritische Datenpunkte (ausgegraut) werden automatisch immer erzeugt."
       },
       ...FULL_WIDTH
@@ -334,36 +378,6 @@ const objectsPanel = makeCollapsablePanel(
     ...panels
   }
 );
-const modbusHoldings = {};
-const modbusCoils = {};
-for (const [, def] of Object.entries(allMappings)) {
-  if (def.modbus) {
-    const nameEn = typeof def.name === "string" ? def.name : def.name.en;
-    const nameDe = typeof def.name === "string" ? def.name : def.name.de || def.name.en;
-    const isCoil = def.modbus.type === "coil";
-    const regType = isCoil ? "Coil" : "Holding";
-    const checkboxItem = {
-      type: "checkbox",
-      label: {
-        en: `${nameEn} (${regType} ${def.modbus.register})`,
-        de: `${nameDe} (${regType} ${def.modbus.register})`
-      },
-      default: false,
-      disabled: "!data.modbus_active",
-      hidden: "!data.expert_mode",
-      xs: 12,
-      sm: 6,
-      md: 4,
-      lg: 3,
-      xl: 3
-    };
-    if (isCoil) {
-      modbusCoils[def.modbus.configKey] = checkboxItem;
-    } else {
-      modbusHoldings[def.modbus.configKey] = checkboxItem;
-    }
-  }
-}
 const modbusPanel = makeCollapsablePanel(
   { en: "Modbus (Hybrid)", de: "Modbus (Hybrid)" },
   {
@@ -673,252 +687,300 @@ const copPanel = makeCollapsablePanel(
     }
   }
 );
-const heatingCircuitsPanel = makeCollapsablePanel("Heating Circuits (Balancing)", {
-  infoHeatingCircuits: {
-    type: "staticText",
-    text: "Optional hydraulic and thermal balancing assistant. Configure optional manifolds (e.g. Ground Floor / Upper Floor) with dedicated supply sensors, assign return sensors per circuit, and enter circuit lengths, flow rates, and optional room sensors. Snapshots are automatically captured during stable heating cycles.",
-    style: { marginBottom: "16px", fontSize: "14px" },
-    ...FULL_WIDTH
-  },
-  heating_circuits_enabled: {
-    type: "checkbox",
-    label: "Enable heating circuit monitoring & balancing",
-    default: false,
-    ...FULL_WIDTH
-  },
-  hc_stabilize_minutes: {
-    type: "number",
-    label: "Min. stabilization time (min)",
-    help: "Automatically extended if the calculated loop transit time is longer.",
-    default: 15,
-    min: 5,
-    max: 60,
-    hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
-    xs: 12,
-    sm: 6,
-    md: 3,
-    lg: 3,
-    xl: 3
-  },
-  hc_target_spread: {
-    type: "number",
-    label: "Target spread \u0394T (K)",
-    default: 5,
-    min: 2,
-    max: 12,
-    step: 0.5,
-    hidden: "!data.heating_circuits_enabled",
-    xs: 12,
-    sm: 6,
-    md: 3,
-    lg: 3,
-    xl: 3
-  },
-  hc_pipe_inner_diameter_mm: {
-    type: "select",
-    label: "Standard pipe cross-section",
-    help: "Used with circuit length and flow rate to calculate water volume, transit time, and flow velocity.",
-    default: 12,
-    options: [
-      { label: "14 \xD7 2.0 mm (ID 10 mm \xB7 0.079 l/m)", value: 10 },
-      { label: "16 \xD7 2.0 mm (ID 12 mm \xB7 0.113 l/m)", value: 12 },
-      { label: "17 \xD7 2.0 mm (ID 13 mm \xB7 0.133 l/m)", value: 13 },
-      { label: "20 \xD7 2.0 mm (ID 16 mm \xB7 0.201 l/m)", value: 16 }
-    ],
-    hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
-    xs: 12,
-    sm: 6,
-    md: 3,
-    lg: 3,
-    xl: 3
-  },
-  hc_total_flow_lpm: {
-    type: "number",
-    label: "Total flow rate (l/min, optional)",
-    help: "Leave at 0 to automatically sum the flow rates entered per heating circuit.",
-    default: 0,
-    min: 0,
-    max: 80,
-    step: 0.5,
-    hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
-    xs: 12,
-    sm: 6,
-    md: 3,
-    lg: 3,
-    xl: 3
-  },
-  hc_total_flow_dp: {
-    type: "objectId",
-    label: "Live total flow sensor (l/min, optional)",
-    hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
-    xs: 12,
-    sm: 12,
-    md: 6,
-    lg: 6,
-    xl: 6
-  },
-  headerManifolds: {
-    type: "header",
-    text: "Heating Manifolds (e.g. Ground Floor / Upper Floor, optional)",
-    size: 4,
-    hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
-    ...FULL_WIDTH
-  },
-  heating_manifolds: {
-    type: "table",
-    label: "Manifolds with dedicated supply sensors",
-    hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
-    ...FULL_WIDTH,
-    items: [
-      {
-        type: "text",
-        attr: "name",
-        title: "Manifold name (e.g. EG, OG)",
-        width: "180px"
+const heatingCircuitsPanel = makeCollapsablePanel(
+  { en: "Heating Circuits (Balancing)", de: "Heizkreise (Thermischer Abgleich)" },
+  {
+    infoHeatingCircuits: {
+      type: "staticText",
+      text: {
+        en: "Optional hydraulic and thermal balancing assistant. Configure optional manifolds (e.g. Ground Floor / Upper Floor) with dedicated supply sensors, assign return sensors per circuit, and enter circuit lengths, flow rates, and optional room sensors. Snapshots are automatically captured during stable heating cycles.",
+        de: "Optionaler Assistent f\xFCr den hydraulischen und thermischen Abgleich. Konfiguriere optionale Heizkreisverteiler (z. B. EG / OG) mit eigenen Vorlaufsensoren, weise R\xFCcklaufsensoren je Heizkreis zu und hinterlege Kreisl\xE4ngen, Durchfl\xFCsse sowie optionale Raumsensoren. Snapshots werden w\xE4hrend stabiler Heiztakte automatisch erfasst."
       },
-      {
-        type: "objectId",
-        attr: "supplyDp",
-        title: "Supply sensor (objectId)",
-        width: "280px"
+      style: { marginBottom: "16px", fontSize: "14px" },
+      ...FULL_WIDTH
+    },
+    heating_circuits_enabled: {
+      type: "checkbox",
+      label: {
+        en: "Enable heating circuit monitoring & balancing",
+        de: "Heizkreis-\xDCberwachung & thermischen Abgleich aktivieren"
       },
-      {
-        type: "number",
-        attr: "offset",
-        title: "Offset (K)",
-        default: 0,
-        step: 0.1,
-        width: "95px"
+      default: false,
+      ...FULL_WIDTH
+    },
+    hc_stabilize_minutes: {
+      type: "number",
+      label: {
+        en: "Min. stabilization time (min)",
+        de: "Min. Stabilisierungszeit (Min.)"
       },
-      {
-        type: "objectId",
-        attr: "flowDp",
-        title: "Manifold flow sensor (l/min, optional)",
-        width: "260px"
-      }
-    ]
-  },
-  headerCircuitsList: {
-    type: "header",
-    text: "Heating Circuits",
-    size: 4,
-    hidden: "!data.heating_circuits_enabled",
-    ...FULL_WIDTH
-  },
-  heating_circuits: {
-    type: "accordion",
-    label: "Heating circuits",
-    titleAttr: "name",
-    hidden: "!data.heating_circuits_enabled",
-    ...FULL_WIDTH,
-    items: [
-      {
-        type: "checkbox",
-        attr: "enabled",
-        label: "Active",
-        default: true,
-        xs: 6,
-        sm: 3,
-        md: 2,
-        lg: 2,
-        xl: 2
+      help: {
+        en: "Automatically extended if the calculated loop transit time is longer.",
+        de: "Wird automatisch verl\xE4ngert, falls die berechnete Kreislauf-Durchlaufzeit l\xE4nger ist."
       },
-      {
-        type: "text",
-        attr: "manifold",
-        label: "Manifold (e.g. EG, OG)",
-        xs: 6,
-        sm: 4,
-        md: 2,
-        lg: 2,
-        xl: 2
+      default: 15,
+      min: 5,
+      max: 60,
+      hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
+      xs: 12,
+      sm: 6,
+      md: 3,
+      lg: 3,
+      xl: 3
+    },
+    hc_target_spread: {
+      type: "number",
+      label: {
+        en: "Target spread \u0394T (K)",
+        de: "Ziel-Spreizung \u0394T (K)"
       },
-      {
-        type: "text",
-        attr: "name",
-        label: "Circuit / Room",
-        xs: 12,
-        sm: 5,
-        md: 3,
-        lg: 3,
-        xl: 3
+      default: 5,
+      min: 2,
+      max: 12,
+      step: 0.5,
+      hidden: "!data.heating_circuits_enabled",
+      xs: 12,
+      sm: 6,
+      md: 3,
+      lg: 3,
+      xl: 3
+    },
+    hc_pipe_inner_diameter_mm: {
+      type: "select",
+      label: {
+        en: "Standard pipe cross-section",
+        de: "Standard-Rohrquerschnitt"
       },
-      {
-        type: "objectId",
-        attr: "returnDp",
-        label: "Return temperature sensor",
-        xs: 12,
-        sm: 12,
-        md: 5,
-        lg: 5,
-        xl: 5
+      help: {
+        en: "Used with circuit length and flow rate to calculate water volume, transit time, and flow velocity.",
+        de: "Wird zusammen mit Kreisl\xE4nge und Durchfluss zur Berechnung von Wasservolumen, Durchlaufzeit und Str\xF6mungsgeschwindigkeit verwendet."
       },
-      {
-        type: "number",
-        attr: "offset",
-        label: "Sensor offset (K)",
-        default: 0,
-        step: 0.1,
-        xs: 6,
-        sm: 4,
-        md: 2,
-        lg: 2,
-        xl: 2
+      default: 12,
+      options: [
+        { label: "14 \xD7 2.0 mm (ID 10 mm \xB7 0.079 l/m)", value: 10 },
+        { label: "16 \xD7 2.0 mm (ID 12 mm \xB7 0.113 l/m)", value: 12 },
+        { label: "17 \xD7 2.0 mm (ID 13 mm \xB7 0.133 l/m)", value: 13 },
+        { label: "20 \xD7 2.0 mm (ID 16 mm \xB7 0.201 l/m)", value: 16 }
+      ],
+      hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
+      xs: 12,
+      sm: 6,
+      md: 3,
+      lg: 3,
+      xl: 3
+    },
+    hc_total_flow_lpm: {
+      type: "number",
+      label: {
+        en: "Total flow rate (l/min, optional)",
+        de: "Gesamtdurchfluss (l/min, optional)"
       },
-      {
-        type: "number",
-        attr: "lengthM",
-        label: "Circuit length (m)",
-        default: 0,
-        min: 0,
-        max: 250,
-        xs: 6,
-        sm: 4,
-        md: 2,
-        lg: 2,
-        xl: 2
+      help: {
+        en: "Leave at 0 to automatically sum the flow rates entered per heating circuit.",
+        de: "Auf 0 belassen, um die eingetragenen Durchfl\xFCsse der einzelnen Heizkreise automatisch zu summieren."
       },
-      {
-        type: "number",
-        attr: "currentFlowLpm",
-        label: "Flow rate (l/min)",
-        default: 0,
-        min: 0,
-        max: 10,
-        step: 0.1,
-        xs: 6,
-        sm: 4,
-        md: 2,
-        lg: 2,
-        xl: 2
+      default: 0,
+      min: 0,
+      max: 80,
+      step: 0.5,
+      hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
+      xs: 12,
+      sm: 6,
+      md: 3,
+      lg: 3,
+      xl: 3
+    },
+    hc_total_flow_dp: {
+      type: "objectId",
+      label: {
+        en: "Live total flow sensor (l/min, optional)",
+        de: "Live-Gesamtdurchfluss-Sensor (l/min, optional)"
       },
-      {
-        type: "objectId",
-        attr: "roomTempDp",
-        label: "Room temperature sensor (optional)",
-        xs: 12,
-        sm: 8,
-        md: 4,
-        lg: 4,
-        xl: 4
+      hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
+      xs: 12,
+      sm: 12,
+      md: 6,
+      lg: 6,
+      xl: 6
+    },
+    headerManifolds: {
+      type: "header",
+      text: {
+        en: "Heating Manifolds (e.g. Ground Floor / Upper Floor, optional)",
+        de: "Heizkreisverteiler (z. B. EG / OG, optional)"
       },
-      {
-        type: "number",
-        attr: "roomTarget",
-        label: "Room target (\xB0C)",
-        default: 0,
-        min: 0,
-        max: 28,
-        step: 0.5,
-        xs: 6,
-        sm: 4,
-        md: 2,
-        lg: 2,
-        xl: 2
-      }
-    ]
+      size: 4,
+      hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
+      ...FULL_WIDTH
+    },
+    heating_manifolds: {
+      type: "table",
+      label: {
+        en: "Manifolds with dedicated supply sensors",
+        de: "Verteiler mit eigenen Vorlaufsensoren"
+      },
+      hidden: "!data.expert_mode || (!data.heating_circuits_enabled)",
+      ...FULL_WIDTH,
+      items: [
+        {
+          type: "text",
+          attr: "name",
+          title: { en: "Manifold name (e.g. EG, OG)", de: "Verteilername (z. B. EG, OG)" },
+          width: "180px"
+        },
+        {
+          type: "objectId",
+          attr: "supplyDp",
+          title: { en: "Supply sensor (objectId)", de: "Vorlaufsensor (Object-ID)" },
+          width: "280px"
+        },
+        {
+          type: "number",
+          attr: "offset",
+          title: { en: "Offset (K)", de: "Offset (K)" },
+          default: 0,
+          step: 0.1,
+          width: "95px"
+        },
+        {
+          type: "objectId",
+          attr: "flowDp",
+          title: {
+            en: "Manifold flow sensor (l/min, optional)",
+            de: "Verteiler-Durchflusssensor (l/min, optional)"
+          },
+          width: "260px"
+        }
+      ]
+    },
+    headerCircuitsList: {
+      type: "header",
+      text: {
+        en: "Heating Circuits",
+        de: "Heizkreise"
+      },
+      size: 4,
+      hidden: "!data.heating_circuits_enabled",
+      ...FULL_WIDTH
+    },
+    heating_circuits: {
+      type: "accordion",
+      label: {
+        en: "Heating circuits",
+        de: "Heizkreise"
+      },
+      titleAttr: "name",
+      hidden: "!data.heating_circuits_enabled",
+      ...FULL_WIDTH,
+      items: [
+        {
+          type: "checkbox",
+          attr: "enabled",
+          label: { en: "Active", de: "Aktiv" },
+          default: true,
+          xs: 6,
+          sm: 3,
+          md: 2,
+          lg: 2,
+          xl: 2
+        },
+        {
+          type: "text",
+          attr: "manifold",
+          label: { en: "Manifold (e.g. EG, OG)", de: "Verteiler (z. B. EG, OG)" },
+          xs: 6,
+          sm: 4,
+          md: 2,
+          lg: 2,
+          xl: 2
+        },
+        {
+          type: "text",
+          attr: "name",
+          label: { en: "Circuit / Room", de: "Heizkreis / Raum" },
+          xs: 12,
+          sm: 5,
+          md: 3,
+          lg: 3,
+          xl: 3
+        },
+        {
+          type: "objectId",
+          attr: "returnDp",
+          label: { en: "Return temperature sensor", de: "R\xFCcklauftemperatursensor" },
+          xs: 12,
+          sm: 12,
+          md: 5,
+          lg: 5,
+          xl: 5
+        },
+        {
+          type: "number",
+          attr: "offset",
+          label: { en: "Sensor offset (K)", de: "Sensor-Offset (K)" },
+          default: 0,
+          step: 0.1,
+          xs: 6,
+          sm: 4,
+          md: 2,
+          lg: 2,
+          xl: 2
+        },
+        {
+          type: "number",
+          attr: "lengthM",
+          label: { en: "Circuit length (m)", de: "Kreisl\xE4nge (m)" },
+          default: 0,
+          min: 0,
+          max: 250,
+          xs: 6,
+          sm: 4,
+          md: 2,
+          lg: 2,
+          xl: 2
+        },
+        {
+          type: "number",
+          attr: "currentFlowLpm",
+          label: { en: "Flow rate (l/min)", de: "Durchfluss (l/min)" },
+          default: 0,
+          min: 0,
+          max: 10,
+          step: 0.1,
+          xs: 6,
+          sm: 4,
+          md: 2,
+          lg: 2,
+          xl: 2
+        },
+        {
+          type: "objectId",
+          attr: "roomTempDp",
+          label: { en: "Room temperature sensor (optional)", de: "Raumtemperatursensor (optional)" },
+          xs: 12,
+          sm: 8,
+          md: 4,
+          lg: 4,
+          xl: 4
+        },
+        {
+          type: "number",
+          attr: "roomTarget",
+          label: { en: "Room target (\xB0C)", de: "Raum-Soll (\xB0C)" },
+          default: 0,
+          min: 0,
+          max: 28,
+          step: 0.5,
+          xs: 6,
+          sm: 4,
+          md: 2,
+          lg: 2,
+          xl: 2
+        }
+      ]
+    }
   }
-});
+);
 function applyPvPanelEnhancements(pvItems) {
   if (!pvItems) {
     return pvItems;

@@ -16,6 +16,11 @@ const MODE_META = {
 	7: { text: 'Kühlbetrieb', cls: 'mode-defrost' },
 };
 
+const TANK_BOTTOM_Y = 208;
+const TANK_TOP_Y = 130;
+const TANK_TEMP_MIN = 20;
+const TANK_TEMP_MAX = 65;
+
 class LuxtronikHydraulicsFlow extends LuxtronikBaseCard {
 	static get stateMap() {
 		return {
@@ -418,10 +423,9 @@ class LuxtronikHydraulicsFlow extends LuxtronikBaseCard {
 	}
 
 	_tempToTankY(temp) {
-		// Mini-Speicher: y=134 (65 °C oben) bis y=204 (20 °C unten)
-		const clamped = Math.max(20, Math.min(65, temp));
-		const ratio = (clamped - 20) / (65 - 20);
-		return 204 - ratio * 70;
+		const clamped = Math.max(TANK_TEMP_MIN, Math.min(TANK_TEMP_MAX, temp));
+		const ratio = (clamped - TANK_TEMP_MIN) / (TANK_TEMP_MAX - TANK_TEMP_MIN);
+		return TANK_BOTTOM_Y - ratio * (TANK_BOTTOM_Y - TANK_TOP_Y);
 	}
 
 	_updateView() {
@@ -437,15 +441,25 @@ class LuxtronikHydraulicsFlow extends LuxtronikBaseCard {
 			modeCode !== null && MODE_META[modeCode] ? MODE_META[modeCode] : { text: '–', cls: 'mode-idle' };
 
 		r.title.textContent = this._settings?.title || 'Hydraulik & Energiefluss';
-		r.subtitle.textContent = !prefix
-			? 'Bitte Instanz in den Einstellungen wählen'
-			: v.duration
-				? `Seit ${v.duration}`
-				: prefix;
-		r.modeText.textContent = modeInfo.text;
-		r.modePill.className = `pill ${modeInfo.cls}`;
-		r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
-		r.controlsBar.classList.toggle('hidden', this._settings?.showControls === false);
+		if (r.subtitle) {
+			r.subtitle.textContent = !prefix
+				? 'Bitte Instanz in den Einstellungen wählen'
+				: v.duration
+					? `Seit ${v.duration}`
+					: prefix;
+		}
+		if (r.modeText) {
+			r.modeText.textContent = modeInfo.text;
+		}
+		if (r.modePill) {
+			r.modePill.className = `pill ${modeInfo.cls}`;
+		}
+		if (r.pvBadge) {
+			r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
+		}
+		if (r.controlsBar) {
+			r.controlsBar.classList.toggle('hidden', this._settings?.showControls === false);
+		}
 
 		const vd1 = this._toBool(v.vd1);
 		const hup = this._toBool(v.hup);
@@ -471,34 +485,52 @@ class LuxtronikHydraulicsFlow extends LuxtronikBaseCard {
 			this.style.setProperty('--lux-rotor-speed', '1.8s');
 		}
 
-		r.rotor.classList.toggle('spinning', vd1);
-		r.zweTag.classList.toggle('hidden', !isZwe);
-
-		r.boxSource.setAttribute('class', `node-box ${vd1 ? (isDefrost ? 'active-defrost' : 'active-source') : ''}`);
-		r.boxHp.setAttribute(
-			'class',
-			`node-box ${isZwe ? 'active-zwe' : isDefrost ? 'active-defrost' : isWw ? 'active-ww' : isHeating ? 'active-heating' : ''}`,
-		);
-		r.boxHeating.setAttribute(
-			'class',
-			`node-box ${isHeating ? 'active-heating' : isDefrost ? 'active-defrost' : ''}`,
-		);
-		r.boxWw.setAttribute('class', `node-box ${isWw ? 'active-ww' : ''}`);
-
-		if (isWw) {
-			r.valveArrow.style.transform = 'rotate(180deg)';
-			r.valveArrow.style.fill = 'var(--lux-ww)';
-		} else if (isDefrost) {
-			r.valveArrow.style.transform = 'rotate(0deg)';
-			r.valveArrow.style.fill = 'var(--lux-defrost)';
-		} else if (isHeating || hup) {
-			r.valveArrow.style.transform = 'rotate(0deg)';
-			r.valveArrow.style.fill = 'var(--lux-heating)';
-		} else {
-			r.valveArrow.style.transform = 'rotate(90deg)';
-			r.valveArrow.style.fill = 'currentColor';
+		if (r.rotor) {
+			r.rotor.classList.toggle('spinning', vd1);
+		}
+		if (r.zweTag) {
+			r.zweTag.classList.toggle('hidden', !isZwe);
 		}
 
+		if (r.boxSource) {
+			r.boxSource.setAttribute(
+				'class',
+				`node-box ${vd1 ? (isDefrost ? 'active-defrost' : 'active-source') : ''}`,
+			);
+		}
+		if (r.boxHp) {
+			r.boxHp.setAttribute(
+				'class',
+				`node-box ${isZwe ? 'active-zwe' : isDefrost ? 'active-defrost' : isWw ? 'active-ww' : isHeating ? 'active-heating' : ''}`,
+			);
+		}
+		if (r.boxHeating) {
+			r.boxHeating.setAttribute(
+				'class',
+				`node-box ${isHeating ? 'active-heating' : isDefrost ? 'active-defrost' : ''}`,
+			);
+		}
+		if (r.boxWw) {
+			r.boxWw.setAttribute('class', `node-box ${isWw ? 'active-ww' : ''}`);
+		}
+
+		if (r.valveArrow) {
+			if (isWw) {
+				r.valveArrow.style.transform = 'rotate(180deg)';
+				r.valveArrow.style.fill = 'var(--lux-ww)';
+			} else if (isDefrost) {
+				r.valveArrow.style.transform = 'rotate(0deg)';
+				r.valveArrow.style.fill = 'var(--lux-defrost)';
+			} else if (isHeating || hup) {
+				r.valveArrow.style.transform = 'rotate(0deg)';
+				r.valveArrow.style.fill = 'var(--lux-heating)';
+			} else {
+				r.valveArrow.style.transform = 'rotate(90deg)';
+				r.valveArrow.style.fill = 'currentColor';
+			}
+		}
+
+		const pipes = [r.pipeSourceIn, r.pipeSourceOut, r.pipeMain, r.pipeHeating, r.pipeWw];
 		if (isDefrost) {
 			this._setPipe(r.pipeSourceIn, 'var(--lux-defrost)', 'reverse');
 			this._setPipe(r.pipeSourceOut, 'var(--lux-defrost)', 'reverse');
@@ -519,11 +551,9 @@ class LuxtronikHydraulicsFlow extends LuxtronikBaseCard {
 			this._setPipe(r.pipeHeating, c, 'forward');
 			this._setPipe(r.pipeWw, '', 'off');
 		} else {
-			this._setPipe(r.pipeSourceIn, '', 'off');
-			this._setPipe(r.pipeSourceOut, '', 'off');
-			this._setPipe(r.pipeMain, '', 'off');
-			this._setPipe(r.pipeHeating, '', 'off');
-			this._setPipe(r.pipeWw, '', 'off');
+			for (const p of pipes) {
+				this._setPipe(p, '', 'off');
+			}
 		}
 
 		// Messwerte
@@ -531,28 +561,50 @@ class LuxtronikHydraulicsFlow extends LuxtronikBaseCard {
 		const rl = this._toNum(v.returnTemp);
 		const spread = vl !== null && rl !== null ? vl - rl : null;
 
-		r.vlLabel.textContent = vl === null ? 'VL –' : `VL ${vl.toFixed(1)}°`;
-		r.rlLabel.textContent = rl === null ? 'RL –' : `RL ${rl.toFixed(1)}°`;
-		r.outsideTemp.textContent = this._fmtTemp(v.outsideTemp);
-		r.sourceIn.textContent = `TWE: ${this._fmtTemp(v.sourceIn)}`;
-		r.sourceOut.textContent = `TWA: ${this._fmtTemp(v.sourceOut)}`;
-
-		r.vdInfo.textContent = vd1 ? (freq && freq > 0 ? `VD1: ${freq.toFixed(0)} Hz` : 'VD1: Ein') : 'VD1: Aus';
-		r.hupInfo.textContent = `HUP: ${this._fmtNum(v.hupVoltage, 'V', 1)}${hup ? ' ●' : ''}`;
-
-		const heatW = this._toNum(v.heatPower);
-		const elecW = this._toNum(v.elecPower);
-		if (heatW !== null && heatW > 0 && elecW !== null && elecW > 0) {
-			r.powerInfo.textContent = `${(heatW / 1000).toFixed(1)} / ${(elecW / 1000).toFixed(2)} kW`;
-		} else if (heatW !== null && heatW > 0) {
-			r.powerInfo.textContent = `${(heatW / 1000).toFixed(1)} kW th.`;
-		} else {
-			r.powerInfo.textContent = vd1 ? 'Aktiv' : 'Standby';
+		if (r.vlLabel) {
+			r.vlLabel.textContent = vl === null ? 'VL –' : `VL ${vl.toFixed(1)}°`;
+		}
+		if (r.rlLabel) {
+			r.rlLabel.textContent = rl === null ? 'RL –' : `RL ${rl.toFixed(1)}°`;
+		}
+		if (r.outsideTemp) {
+			r.outsideTemp.textContent = this._fmtTemp(v.outsideTemp);
+		}
+		if (r.sourceIn) {
+			r.sourceIn.textContent = `TWE: ${this._fmtTemp(v.sourceIn)}`;
+		}
+		if (r.sourceOut) {
+			r.sourceOut.textContent = `TWA: ${this._fmtTemp(v.sourceOut)}`;
 		}
 
-		r.returnTemp.textContent = this._fmtTemp(rl);
-		r.returnTarget.textContent = `Soll: ${this._fmtTemp(v.returnTarget)}`;
-		r.spreadInfo.textContent = `ΔT: ${spread === null ? '–' : `${spread.toFixed(1)} K`}`;
+		if (r.vdInfo) {
+			r.vdInfo.textContent = vd1 ? (freq && freq > 0 ? `VD1: ${freq.toFixed(0)} Hz` : 'VD1: Ein') : 'VD1: Aus';
+		}
+		if (r.hupInfo) {
+			r.hupInfo.textContent = `HUP: ${this._fmtNum(v.hupVoltage, 'V', 1)}${hup ? ' ●' : ''}`;
+		}
+
+		if (r.powerInfo) {
+			const heatW = this._toNum(v.heatPower);
+			const elecW = this._toNum(v.elecPower);
+			if (heatW !== null && heatW > 0 && elecW !== null && elecW > 0) {
+				r.powerInfo.textContent = `${(heatW / 1000).toFixed(1)} / ${(elecW / 1000).toFixed(2)} kW`;
+			} else if (heatW !== null && heatW > 0) {
+				r.powerInfo.textContent = `${(heatW / 1000).toFixed(1)} kW th.`;
+			} else {
+				r.powerInfo.textContent = vd1 ? 'Aktiv' : 'Standby';
+			}
+		}
+
+		if (r.returnTemp) {
+			r.returnTemp.textContent = this._fmtTemp(rl);
+		}
+		if (r.returnTarget) {
+			r.returnTarget.textContent = `Soll: ${this._fmtTemp(v.returnTarget)}`;
+		}
+		if (r.spreadInfo) {
+			r.spreadInfo.textContent = `ΔT: ${spread === null ? '–' : `${spread.toFixed(1)} K`}`;
+		}
 
 		// Integrierter WW-Speicher
 		const wwIst = this._toNum(v.wwTemp);
@@ -560,49 +612,66 @@ class LuxtronikHydraulicsFlow extends LuxtronikBaseCard {
 		const wwHyst = this._toNum(v.wwHyst);
 		const recharge = wwTarget !== null && wwHyst !== null ? wwTarget - wwHyst : null;
 
-		r.wwTemp.textContent = this._fmtTemp(wwIst);
-		r.wwTarget.textContent = `Soll: ${this._fmtTemp(wwTarget)}`;
-
-		if (wwIst !== null) {
-			const yFill = this._tempToTankY(wwIst);
-			r.tankFill.setAttribute('y', yFill.toFixed(1));
-			r.tankFill.setAttribute('height', Math.max(0, 208 - yFill).toFixed(1));
-		} else {
-			r.tankFill.setAttribute('y', '208');
-			r.tankFill.setAttribute('height', '0');
+		if (r.wwTemp) {
+			r.wwTemp.textContent = this._fmtTemp(wwIst);
+		}
+		if (r.wwTarget) {
+			r.wwTarget.textContent = `Soll: ${this._fmtTemp(wwTarget)}`;
 		}
 
-		if (wwTarget !== null) {
-			const yT = this._tempToTankY(wwTarget);
-			r.targetLine.setAttribute('y1', yT.toFixed(1));
-			r.targetLine.setAttribute('y2', yT.toFixed(1));
-			r.targetLine.style.opacity = '0.85';
-		} else {
-			r.targetLine.style.opacity = '0';
+		if (r.tankFill) {
+			if (wwIst !== null) {
+				const yFill = this._tempToTankY(wwIst);
+				r.tankFill.setAttribute('y', yFill.toFixed(1));
+				r.tankFill.setAttribute('height', Math.max(0, TANK_BOTTOM_Y - yFill).toFixed(1));
+			} else {
+				r.tankFill.setAttribute('y', String(TANK_BOTTOM_Y));
+				r.tankFill.setAttribute('height', '0');
+			}
 		}
 
-		if (recharge !== null) {
-			const yH = this._tempToTankY(recharge);
-			r.hystLine.setAttribute('y1', yH.toFixed(1));
-			r.hystLine.setAttribute('y2', yH.toFixed(1));
-			r.hystLine.style.opacity = '0.85';
-		} else {
-			r.hystLine.style.opacity = '0';
+		if (r.targetLine) {
+			if (wwTarget !== null) {
+				const yT = this._tempToTankY(wwTarget);
+				r.targetLine.setAttribute('y1', yT.toFixed(1));
+				r.targetLine.setAttribute('y2', yT.toFixed(1));
+				r.targetLine.style.opacity = '0.85';
+			} else {
+				r.targetLine.style.opacity = '0';
+			}
 		}
 
-		if (wwIst !== null && wwTarget !== null && recharge !== null && wwTarget > recharge) {
-			const pct = Math.max(0, Math.min(100, ((wwIst - recharge) / (wwTarget - recharge)) * 100));
-			const diff = wwIst - recharge;
-			r.tankPct.textContent = `${pct.toFixed(0)}%`;
-			r.wwReserve.textContent = `Res: ${diff >= 0 ? '+' : ''}${diff.toFixed(1)} K`;
-		} else {
-			r.tankPct.textContent = '';
-			r.wwReserve.textContent = 'Res: –';
+		if (r.hystLine) {
+			if (recharge !== null) {
+				const yH = this._tempToTankY(recharge);
+				r.hystLine.setAttribute('y1', yH.toFixed(1));
+				r.hystLine.setAttribute('y2', yH.toFixed(1));
+				r.hystLine.style.opacity = '0.85';
+			} else {
+				r.hystLine.style.opacity = '0';
+			}
 		}
 
-		r.zipInfo.textContent = zip && zipRem > 0 ? `ZIP: ${this._fmtSec(zipRem)}` : `ZIP: ${zip ? 'Aktiv' : 'Aus'}`;
-		r.zipBtn.classList.toggle('zip-running', zip);
-		r.zipBtn.textContent = zip && zipRem > 0 ? `ZIP läuft (${this._fmtSec(zipRem)})` : 'ZIP starten';
+		if (r.tankPct && r.wwReserve) {
+			if (wwIst !== null && wwTarget !== null && recharge !== null && wwTarget > recharge) {
+				const pct = Math.max(0, Math.min(100, ((wwIst - recharge) / (wwTarget - recharge)) * 100));
+				const diff = wwIst - recharge;
+				r.tankPct.textContent = `${pct.toFixed(0)}%`;
+				r.wwReserve.textContent = `Res: ${diff >= 0 ? '+' : ''}${diff.toFixed(1)} K`;
+			} else {
+				r.tankPct.textContent = '';
+				r.wwReserve.textContent = 'Res: –';
+			}
+		}
+
+		if (r.zipInfo) {
+			r.zipInfo.textContent =
+				zip && zipRem > 0 ? `ZIP: ${this._fmtSec(zipRem)}` : `ZIP: ${zip ? 'Aktiv' : 'Aus'}`;
+		}
+		if (r.zipBtn) {
+			r.zipBtn.classList.toggle('zip-running', zip);
+			r.zipBtn.textContent = zip && zipRem > 0 ? `ZIP läuft (${this._fmtSec(zipRem)})` : 'ZIP starten';
+		}
 	}
 }
 

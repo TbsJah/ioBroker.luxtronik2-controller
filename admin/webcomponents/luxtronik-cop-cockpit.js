@@ -446,50 +446,66 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 			return;
 		}
 
-		let data = null;
-		const raw = this._values.costSummaryJson;
-		if (typeof raw === 'string' && raw.trim() && raw.trim() !== '{}') {
-			try {
-				data = JSON.parse(raw);
-			} catch {
-				data = null;
-			}
-		}
-
-		if (!data || !data.enabled || !data.categories?.Total) {
+		const data = this._parseJson(this._values.costSummaryJson, null);
+		if (!data || typeof data !== 'object' || !data.enabled || !data.categories?.Total) {
 			r.costSection.classList.add('hidden');
 			return;
 		}
 
 		r.costSection.classList.remove('hidden');
 
-		const p = data.pricing;
-		const effCt = (p.effectivePriceEurPerKwh * 100).toFixed(1).replace('.', ',');
+		const p = data.pricing && typeof data.pricing === 'object' ? data.pricing : {};
+		const effPrice = this._toNum(p.effectivePriceEurPerKwh);
+		const effCt = effPrice !== null ? (effPrice * 100).toFixed(1).replace('.', ',') : '–';
+		const feedInPrice = this._toNum(p.feedInTariffEurPerKwh);
+		const pvShare = this._toNum(p.currentPvShare);
 		const pvSuffix =
-			p.pvTariffActive && p.currentPvShare > 0
-				? ` (PV ${Math.round(p.currentPvShare * 100)} % @ ${(p.feedInTariffEurPerKwh * 100).toFixed(1).replace('.', ',')} ct)`
+			p.pvTariffActive && pvShare !== null && pvShare > 0 && feedInPrice !== null
+				? ` (PV ${Math.round(pvShare * 100)} % @ ${(feedInPrice * 100).toFixed(1).replace('.', ',')} ct)`
 				: '';
 		const srcLabel = p.source === 'external' ? (p.usedFallbackPrice ? 'Fallback' : 'Dynamisch') : 'Fix';
-		r.costTariff.textContent = `Tarif (${srcLabel}): ${effCt} ct/kWh${pvSuffix}`;
+		if (r.costTariff) {
+			r.costTariff.textContent = `Tarif (${srcLabel}): ${effCt} ct/kWh${pvSuffix}`;
+		}
 
 		const tot = data.categories.Total;
-		r.costToday.textContent = this._fmtEur(tot.today?.costEur);
-		r.costTodayHeat.textContent = `Wärme: ${this._fmtCt(tot.today?.heatCostCtPerKwh)}`;
+		if (r.costToday) {
+			r.costToday.textContent = this._fmtEur(tot.today?.costEur);
+		}
+		if (r.costTodayHeat) {
+			r.costTodayHeat.textContent = `Wärme: ${this._fmtCt(tot.today?.heatCostCtPerKwh)}`;
+		}
 
-		r.costMonth.textContent = this._fmtEur(tot.month?.costEur);
-		r.costMonthHeat.textContent = `Wärme: ${this._fmtCt(tot.month?.heatCostCtPerKwh)}`;
+		if (r.costMonth) {
+			r.costMonth.textContent = this._fmtEur(tot.month?.costEur);
+		}
+		if (r.costMonthHeat) {
+			r.costMonthHeat.textContent = `Wärme: ${this._fmtCt(tot.month?.heatCostCtPerKwh)}`;
+		}
 
-		r.costYear.textContent = this._fmtEur(tot.year?.costEur);
-		r.costYearHeat.textContent = `Wärme: ${this._fmtCt(tot.year?.heatCostCtPerKwh)}`;
+		if (r.costYear) {
+			r.costYear.textContent = this._fmtEur(tot.year?.costEur);
+		}
+		if (r.costYearHeat) {
+			r.costYearHeat.textContent = `Wärme: ${this._fmtCt(tot.year?.heatCostCtPerKwh)}`;
+		}
 
 		const hzMonth = data.categories.Heating?.month;
 		const wwMonth = data.categories.HotWater?.month;
 
-		r.cmpHzEur.textContent = `${this._fmtEur(hzMonth?.costEur)} (Heute ${this._fmtEur(data.categories.Heating?.today?.costEur)})`;
-		r.cmpHzHeat.textContent = `Wärme: ${this._fmtCt(hzMonth?.heatCostCtPerKwh)}`;
+		if (r.cmpHzEur) {
+			r.cmpHzEur.textContent = `${this._fmtEur(hzMonth?.costEur)} (Heute ${this._fmtEur(data.categories.Heating?.today?.costEur)})`;
+		}
+		if (r.cmpHzHeat) {
+			r.cmpHzHeat.textContent = `Wärme: ${this._fmtCt(hzMonth?.heatCostCtPerKwh)}`;
+		}
 
-		r.cmpWwEur.textContent = `${this._fmtEur(wwMonth?.costEur)} (Heute ${this._fmtEur(data.categories.HotWater?.today?.costEur)})`;
-		r.cmpWwHeat.textContent = `Wärme: ${this._fmtCt(wwMonth?.heatCostCtPerKwh)}`;
+		if (r.cmpWwEur) {
+			r.cmpWwEur.textContent = `${this._fmtEur(wwMonth?.costEur)} (Heute ${this._fmtEur(data.categories.HotWater?.today?.costEur)})`;
+		}
+		if (r.cmpWwHeat) {
+			r.cmpWwHeat.textContent = `Wärme: ${this._fmtCt(wwMonth?.heatCostCtPerKwh)}`;
+		}
 	}
 
 	_updateView() {
@@ -504,31 +520,35 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 		const isCoolingMode = this._toNum(v.mode) === 7;
 
 		r.title.textContent = this._settings?.title || 'Effizienz / COP';
-		r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
+		if (r.pvBadge) {
+			r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
+		}
 
 		const heatW = this._toNum(v.heatPower);
 		const elecW = this._toNum(v.elecPower);
 		const vd1 = this._toBool(v.vd1);
 
-		if (vd1 && heatW !== null && heatW > 0 && elecW !== null && elecW > 50) {
-			const liveRatio = heatW / elecW;
-			if (isCoolingMode) {
-				r.liveCopBadge.textContent = `Live EER ${liveRatio.toFixed(2)}`;
+		if (r.liveCopBadge && r.subtitle) {
+			if (vd1 && heatW !== null && heatW > 0 && elecW !== null && elecW > 50) {
+				const liveRatio = heatW / elecW;
+				if (isCoolingMode) {
+					r.liveCopBadge.textContent = `Live EER ${liveRatio.toFixed(2)}`;
+					r.liveCopBadge.className = 'pill cool';
+					r.subtitle.textContent = `${(heatW / 1000).toFixed(2)} kW Kälte / ${(elecW / 1000).toFixed(2)} kW el.`;
+				} else {
+					r.liveCopBadge.textContent = `Live COP ${liveRatio.toFixed(2)}`;
+					r.liveCopBadge.className = 'pill live';
+					r.subtitle.textContent = `${(heatW / 1000).toFixed(2)} kW th. / ${(elecW / 1000).toFixed(2)} kW el.`;
+				}
+			} else if (isCoolingMode) {
+				r.liveCopBadge.textContent = 'Kühlbetrieb aktiv';
 				r.liveCopBadge.className = 'pill cool';
-				r.subtitle.textContent = `${(heatW / 1000).toFixed(2)} kW Kälte / ${(elecW / 1000).toFixed(2)} kW el.`;
+				r.subtitle.textContent = 'Arbeitszahlen nach Zeitraum (Kühlen / EER)';
 			} else {
-				r.liveCopBadge.textContent = `Live COP ${liveRatio.toFixed(2)}`;
-				r.liveCopBadge.className = 'pill live';
-				r.subtitle.textContent = `${(heatW / 1000).toFixed(2)} kW th. / ${(elecW / 1000).toFixed(2)} kW el.`;
+				r.liveCopBadge.textContent = vd1 ? 'Verdichter aktiv' : 'Standby';
+				r.liveCopBadge.className = 'pill';
+				r.subtitle.textContent = 'Arbeitszahlen nach Zeitraum';
 			}
-		} else if (isCoolingMode) {
-			r.liveCopBadge.textContent = 'Kühlbetrieb aktiv';
-			r.liveCopBadge.className = 'pill cool';
-			r.subtitle.textContent = 'Arbeitszahlen nach Zeitraum (Kühlen / EER)';
-		} else {
-			r.liveCopBadge.textContent = vd1 ? 'Verdichter aktiv' : 'Standby';
-			r.liveCopBadge.className = 'pill';
-			r.subtitle.textContent = 'Arbeitszahlen nach Zeitraum';
 		}
 
 		const hasCoolingData =
@@ -554,25 +574,33 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 				const valEl = r[`val_${id}`];
 				const barEl = r[`bar_${id}`];
 
-				if (num !== null && num > 0) {
-					valEl.textContent = num.toFixed(2);
-					const scale = row.isWater ? Math.min(maxScale, 4.2) : maxScale;
-					const pct = Math.max(5, Math.min(100, (num / scale) * 100));
-					barEl.style.width = `${pct.toFixed(0)}%`;
-					barEl.style.backgroundColor = this._copColor(num, row.isWater);
-				} else {
-					valEl.textContent = '–';
-					barEl.style.width = '0%';
-					barEl.style.backgroundColor = 'transparent';
+				if (valEl && barEl) {
+					if (num !== null && num > 0) {
+						valEl.textContent = num.toFixed(2);
+						const scale = row.isWater ? Math.min(maxScale, 4.2) : maxScale;
+						const pct = Math.max(5, Math.min(100, (num / scale) * 100));
+						barEl.style.width = `${pct.toFixed(0)}%`;
+						barEl.style.backgroundColor = this._copColor(num, row.isWater);
+					} else {
+						valEl.textContent = '–';
+						barEl.style.width = '0%';
+						barEl.style.backgroundColor = 'transparent';
+					}
 				}
 			}
 		}
 
 		const th = this._toNum(v.thermalTotal);
 		const el = this._toNum(v.energyTotal);
-		r.thermalTotal.textContent = th !== null ? `${Math.round(th).toLocaleString('de-DE')} kWh` : '–';
-		r.energyTotal.textContent = el !== null ? `${Math.round(el).toLocaleString('de-DE')} kWh` : '–';
-		r.lifetimeJaz.textContent = th !== null && el !== null && el > 0 ? (th / el).toFixed(2) : '–';
+		if (r.thermalTotal) {
+			r.thermalTotal.textContent = th !== null ? `${Math.round(th).toLocaleString('de-DE')} kWh` : '–';
+		}
+		if (r.energyTotal) {
+			r.energyTotal.textContent = el !== null ? `${Math.round(el).toLocaleString('de-DE')} kWh` : '–';
+		}
+		if (r.lifetimeJaz) {
+			r.lifetimeJaz.textContent = th !== null && el !== null && el > 0 ? (th / el).toFixed(2) : '–';
+		}
 
 		this._updateCosts();
 	}
