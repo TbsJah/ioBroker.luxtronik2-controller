@@ -106,15 +106,13 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 ### **WORK IN PROGRESS**
 
-## What's Changed
-
-### New Features
+## New Features
 
 - **New Web Component `<luxtronik-history-chart>`:** Added an OpenDTA-inspired dual-Y-axis history chart for Aura, VIS-2, and WebUI showing core temperatures (Supply, Return, Return Target, DHW, Outside) and stepped HUP voltage alongside operating mode (`Heizen`, `Warmwasser`, `Abtauen`) and `ZIP` background bands, selectable timeframes (`1h`–`30d`), live header readout, clickable legend, auto-detected History/InfluxDB/SQL instance, and hover tooltip.
 - **Configurable Decision Log Retention:** Added `decision_log_max_entries` (default `100`, range `10–500`) and `decision_log_retention_hours` (default `48`, range `0–720`) under **System & Maintenance → Decision & Simulation Log** to automatically prune `Information.08_OperatingState.decision_log_json` on startup and on each new entry.
 - **Configurable Decisions Limit in Diagnostics Feed:** Added `maxDecisions` (default `15`, range `5–100`) to `<luxtronik-diagnostics-feed>` to keep the Decisions tab compact.
 
-### Bug Fixes & Improvements
+## Bug Fixes & Improvements
 
 - **V3.9x SHI Modbus Write Fallback:** Added `ModbusManager.supportsWrite()` and updated `main.ts` (`syncConfigValue` & `onStateChange`) so classic operating modes (`heating_operation_mode`, `warmwater_operation_mode`) and heating curve settings (`heating_curve_end_point`, `heating_curve_parallel_offset`) without a writable SHI register automatically fall back to native TCP port `8889`.
 - **Timeline Decision Log Filtering:** `<luxtronik-cycle-timeline>` now filters the collapsible decision log dynamically to match the active timeframe (`1h`–`24h`).
