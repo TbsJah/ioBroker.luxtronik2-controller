@@ -1096,6 +1096,7 @@ export const INFO_MAPPING: Record<string, StateDefinition> = {
 		luxWriteId: '154',
 		factor: 10,
 		dataSource: 'raw_value',
+		isVirtual: true,
 	},
 	heat_amount_counter_since: {
 		folder: 'Information.09_ThermalEnergy',

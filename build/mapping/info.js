@@ -1121,7 +1121,8 @@ const INFO_MAPPING = {
     unit: "kWh",
     luxWriteId: "154",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    isVirtual: true
   },
   heat_amount_counter_since: {
     folder: "Information.09_ThermalEnergy",

@@ -1302,7 +1302,7 @@ class Luxtronik2Controller extends utils.Adapter {
       }
       const statePromises = [];
       for (const [key, definition] of Object.entries(import_stateMapping.STATE_MAPPING)) {
-        if (definition.isVirtual) {
+        if (definition.isVirtual || key === "thermalenergy_total" || key === "energy_total") {
           continue;
         }
         if (!(0, import_objectManager.isStateEnabled)(key, definition, config, this.currentVisibilities)) {

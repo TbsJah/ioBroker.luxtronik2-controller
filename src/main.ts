@@ -1661,7 +1661,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			const statePromises: Promise<any>[] = [];
 
 			for (const [key, definition] of Object.entries(STATE_MAPPING)) {
-				if (definition.isVirtual) {
+				if (definition.isVirtual || key === 'thermalenergy_total' || key === 'energy_total') {
 					continue;
 				}
 
