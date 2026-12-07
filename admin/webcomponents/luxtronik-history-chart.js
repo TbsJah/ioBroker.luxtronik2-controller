@@ -9,10 +9,10 @@ import { LuxtronikBaseCard } from './luxtronik-base.js';
 
 const TIMEFRAMES = [
 	{ hours: 1, label: '1 Std', agg: 'onchange', count: 0 },
-	{ hours: 6, label: '6 Std', agg: 'minmax', count: 360 },
-	{ hours: 24, label: '24 Std', agg: 'minmax', count: 420 },
-	{ hours: 168, label: '7 Tage', agg: 'minmax', count: 450 },
-	{ hours: 720, label: '30 Tage', agg: 'minmax', count: 480 },
+	{ hours: 6, label: '6 Std', agg: 'minmax', count: 160 },
+	{ hours: 24, label: '24 Std', agg: 'minmax', count: 200 },
+	{ hours: 168, label: '7 Tage', agg: 'minmax', count: 220 },
+	{ hours: 720, label: '30 Tage', agg: 'minmax', count: 240 },
 ];
 
 const LINE_SERIES = [
@@ -125,7 +125,9 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		this._selectionInitialized = false;
 		this._lastPrefix = '';
 		this._lastHistorySetting = '';
-		this._isFetching = false;
+		this._fetchSeq = 0;
+		this._cachedHistoryInstance = null;
+		this._cachedHistoryPrefix = '';
 		this._rangeStart = 0;
 		this._rangeEnd = 0;
 		this._seriesData = {};
@@ -587,6 +589,16 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			this._hiddenKeys.delete(key);
 			btn.classList.remove('off');
 			btn.setAttribute('aria-pressed', 'true');
+			const isBand = BAND_SERIES.some(b => b.key === key);
+			const missing = isBand
+				? key === 'bm_zip'
+					? this._zipPoints.length === 0
+					: this._modePoints.length === 0
+				: !this._seriesData[key];
+			if (missing) {
+				void this._fetchHistory();
+				return;
+			}
 		} else {
 			this._hiddenKeys.add(key);
 			btn.classList.add('off');
@@ -610,6 +622,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			start,
 			end,
 			aggregate: aggregate || 'onchange',
+			limit: 2000,
 			from: false,
 			ack: false,
 			q: false,
@@ -634,93 +647,112 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 	async _fetchHistory() {
 		const prefix = this._getInstancePrefix();
 		const r = this._refs;
-		if (!prefix || !this.socket || this._isFetching || !this._connected) {
+		if (!prefix || !this.socket || !this._connected) {
 			return;
 		}
 
-		this._isFetching = true;
+		const seq = ++this._fetchSeq;
 		const end = Date.now();
 		const start = end - this._hours * 3600 * 1000;
 		const tf = TIMEFRAMES.find(t => t.hours === this._hours) || TIMEFRAMES[2];
 
+		if (r.statusNote) {
+			r.statusNote.textContent = 'Lade Verlaufsdaten…';
+		}
+
 		let historyInstance = String(this._settings?.historyInstance || '').trim();
-		if (!historyInstance && typeof this.socket.getObject === 'function') {
-			try {
-				const adapterObj = await this.socket.getObject(`system.adapter.${prefix}`);
-				if (adapterObj?.native?.history_auto_config && adapterObj?.native?.history_instance) {
-					historyInstance = String(adapterObj.native.history_instance).trim();
+		if (!historyInstance) {
+			if (this._cachedHistoryPrefix === prefix && this._cachedHistoryInstance !== null) {
+				historyInstance = this._cachedHistoryInstance;
+			} else if (typeof this.socket.getObject === 'function') {
+				try {
+					const adapterObj = await this.socket.getObject(`system.adapter.${prefix}`);
+					historyInstance =
+						adapterObj?.native?.history_auto_config && adapterObj?.native?.history_instance
+							? String(adapterObj.native.history_instance).trim()
+							: '';
+				} catch {
+					historyInstance = '';
 				}
-			} catch {
-				// System-Standard-History nutzen
+				this._cachedHistoryPrefix = prefix;
+				this._cachedHistoryInstance = historyInstance;
 			}
 		}
 
-		try {
-			const linePromises = LINE_SERIES.map(s =>
-				this._queryHistory(
-					`${prefix}.${s.relId}`,
+		const activeLines = LINE_SERIES.filter(s => !this._hiddenKeys.has(s.key));
+		const needMode = BAND_SERIES.some(b => !b.isZip && !this._hiddenKeys.has(b.key));
+		const needZip = !this._hiddenKeys.has('bm_zip');
+
+		const linePromises = activeLines.map(s =>
+			this._queryHistory(
+				`${prefix}.${s.relId}`,
+				start,
+				end,
+				historyInstance,
+				s.stepped ? 'onchange' : tf.agg,
+				s.stepped ? 0 : tf.count,
+			),
+		);
+		const modePromise = needMode
+			? this._queryHistory(
+					`${prefix}.Information.08_OperatingState.WP_BZ_akt`,
 					start,
 					end,
 					historyInstance,
-					s.stepped ? 'onchange' : tf.agg,
-					s.stepped ? 0 : tf.count,
-				),
-			);
+					'onchange',
+					0,
+				)
+			: Promise.resolve([]);
+		const zipPromise = needZip
+			? this._queryHistory(
+					`${prefix}.Information.03_Outputs.Virtual_ZIP_Status`,
+					start,
+					end,
+					historyInstance,
+					'onchange',
+					0,
+				)
+			: Promise.resolve([]);
 
-			const modePromise = this._queryHistory(
-				`${prefix}.Information.08_OperatingState.WP_BZ_akt`,
-				start,
-				end,
-				historyInstance,
-				'onchange',
-				0,
-			);
-			const zipPromise = this._queryHistory(
-				`${prefix}.Information.03_Outputs.Virtual_ZIP_Status`,
-				start,
-				end,
-				historyInstance,
-				'onchange',
-				0,
-			);
+		const results = await Promise.all([...linePromises, modePromise, zipPromise]);
+		if (!this._connected || seq !== this._fetchSeq) {
+			return;
+		}
 
-			const results = await Promise.all([...linePromises, modePromise, zipPromise]);
-			if (!this._connected) {
-				return;
-			}
+		const nextData = { ...this._seriesData };
+		let totalPoints = 0;
 
-			const nextData = {};
-			let totalPoints = 0;
+		for (let i = 0; i < activeLines.length; i++) {
+			const s = activeLines[i];
+			const pts = results[i].map(p => ({ ts: p.ts, val: this._toNum(p.val) })).filter(p => p.val !== null);
+			nextData[s.key] = pts;
+			totalPoints += pts.length;
+		}
 
-			for (let i = 0; i < LINE_SERIES.length; i++) {
-				const s = LINE_SERIES[i];
-				const pts = results[i].map(p => ({ ts: p.ts, val: this._toNum(p.val) })).filter(p => p.val !== null);
-				nextData[s.key] = pts;
-				totalPoints += pts.length;
-			}
-
-			this._seriesData = nextData;
-			this._modePoints = results[LINE_SERIES.length]
+		this._seriesData = nextData;
+		if (needMode) {
+			this._modePoints = results[activeLines.length]
 				.map(p => ({ ts: p.ts, val: this._toNum(p.val) }))
 				.filter(p => p.val !== null);
-			this._zipPoints = results[LINE_SERIES.length + 1].map(p => ({
+			totalPoints += this._modePoints.length;
+		}
+		if (needZip) {
+			this._zipPoints = results[activeLines.length + 1].map(p => ({
 				ts: p.ts,
 				val: this._toBool(p.val) ? 1 : 0,
 			}));
-			totalPoints += this._modePoints.length + this._zipPoints.length;
-
-			this._rangeStart = start;
-			this._rangeEnd = end;
-
-			if (r.statusNote) {
-				r.statusNote.textContent =
-					totalPoints === 0 ? 'Keine History-Daten gefunden (Logging im History-Tab aktivieren)' : '';
-			}
-
-			this._drawChart();
-		} finally {
-			this._isFetching = false;
+			totalPoints += this._zipPoints.length;
 		}
+
+		this._rangeStart = start;
+		this._rangeEnd = end;
+
+		if (r.statusNote) {
+			r.statusNote.textContent =
+				totalPoints === 0 ? 'Keine History-Daten gefunden (Logging im History-Tab aktivieren)' : '';
+		}
+
+		this._drawChart();
 	}
 
 	_buildStepIntervals(points, liveVal, start, end) {

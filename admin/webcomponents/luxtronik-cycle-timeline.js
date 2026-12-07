@@ -73,7 +73,9 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		this._track3LiveVal = null;
 		this._refreshTimer = null;
 		this._resizeObserver = null;
-		this._isFetching = false;
+		this._fetchSeq = 0;
+		this._cachedHistoryInstance = null;
+		this._cachedHistoryPrefix = '';
 		this._decisionLogOpen = null;
 		this._decisionFilter = 'all';
 		this._lastDecisionRaw = null;
@@ -85,10 +87,12 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			super.connectedCallback();
 		}
 		if (this._refreshTimer) {
-			clearInterval(this._refreshTimer);
+			globalThis.clearInterval(this._refreshTimer);
 		}
-		this._refreshTimer = setInterval(() => {
-			void this._fetchHistory();
+		this._refreshTimer = globalThis.setInterval(() => {
+			if (this._connected) {
+				void this._fetchHistory();
+			}
 		}, 30000);
 
 		if (this._resizeObserver) {
@@ -97,7 +101,9 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		}
 		if (typeof ResizeObserver !== 'undefined') {
 			this._resizeObserver = new ResizeObserver(() => {
-				this._renderTimeline();
+				if (this._connected) {
+					this._renderTimeline();
+				}
 			});
 			const hostCard = this.shadowRoot?.querySelector('.card');
 			if (hostCard) {
@@ -108,7 +114,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 	disconnectedCallback() {
 		if (this._refreshTimer) {
-			clearInterval(this._refreshTimer);
+			globalThis.clearInterval(this._refreshTimer);
 			this._refreshTimer = null;
 		}
 		if (this._resizeObserver) {
@@ -705,16 +711,20 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			</div>
 		`;
 		this.shadowRoot.appendChild(tpl.content.cloneNode(true));
+	}
 
-		const tfGroup = this._refs.tfGroup;
-		if (tfGroup) {
-			tfGroup.addEventListener('click', ev => {
+	_collectRefs() {
+		super._collectRefs();
+		const r = this._refs;
+
+		if (r.tfGroup) {
+			r.tfGroup.addEventListener('click', ev => {
 				const btn = ev.target.closest('.tf-btn');
 				if (!btn) {
 					return;
 				}
 				const h = parseInt(btn.dataset.hours, 10);
-				if (h && h !== this._hours) {
+				if (Number.isFinite(h) && h > 0 && h !== this._hours) {
 					this._hours = h;
 					this._syncTimeframeButtons();
 					void this._fetchHistory();
@@ -722,23 +732,20 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			});
 		}
 
-		const area = this._refs.timelineArea;
-		if (area) {
-			area.addEventListener('mousemove', ev => this._handleHover(ev));
-			area.addEventListener('mouseleave', () => this._hideTooltip());
+		if (r.timelineArea) {
+			r.timelineArea.addEventListener('mousemove', ev => this._handleHover(ev));
+			r.timelineArea.addEventListener('mouseleave', () => this._hideTooltip());
 		}
 
-		const decisionToggle = this._refs.decisionToggle;
-		if (decisionToggle) {
-			decisionToggle.addEventListener('click', () => {
+		if (r.decisionToggle) {
+			r.decisionToggle.addEventListener('click', () => {
 				this._decisionLogOpen = !this._decisionLogOpen;
 				this._renderDecisionLog(true);
 			});
 		}
 
-		const decisionFilters = this._refs.decisionFilters;
-		if (decisionFilters) {
-			decisionFilters.addEventListener('click', ev => {
+		if (r.decisionFilters) {
+			r.decisionFilters.addEventListener('click', ev => {
 				const btn = ev.target.closest('[data-dfilter]');
 				if (!btn) {
 					return;
@@ -832,6 +839,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			start,
 			end,
 			aggregate: 'onchange',
+			limit: 2000,
 			from: false,
 			ack: false,
 			q: false,
@@ -916,62 +924,68 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 	async _fetchHistory() {
 		const prefix = this._getInstancePrefix();
 		const r = this._refs;
-		if (!prefix || !this.socket || this._isFetching || !this._connected) {
+		if (!prefix || !this.socket || !this._connected) {
 			return;
 		}
 
-		this._isFetching = true;
+		const seq = ++this._fetchSeq;
 		const end = Date.now();
 		const start = end - this._hours * 3600 * 1000;
 
+		if (r.statusNote) {
+			r.statusNote.textContent = 'Lade Verlauf…';
+		}
+
 		let historyInstance = String(this._settings?.historyInstance || '').trim();
-		if (!historyInstance && typeof this.socket.getObject === 'function') {
-			try {
-				const adapterObj = await this.socket.getObject(`system.adapter.${prefix}`);
-				if (adapterObj?.native?.history_auto_config && adapterObj?.native?.history_instance) {
-					historyInstance = String(adapterObj.native.history_instance).trim();
+		if (!historyInstance) {
+			if (this._cachedHistoryPrefix === prefix && this._cachedHistoryInstance !== null) {
+				historyInstance = this._cachedHistoryInstance;
+			} else if (typeof this.socket.getObject === 'function') {
+				try {
+					const adapterObj = await this.socket.getObject(`system.adapter.${prefix}`);
+					historyInstance =
+						adapterObj?.native?.history_auto_config && adapterObj?.native?.history_instance
+							? String(adapterObj.native.history_instance).trim()
+							: '';
+				} catch {
+					historyInstance = '';
 				}
-			} catch {
-				// Fallback auf System-Standard-History
+				this._cachedHistoryPrefix = prefix;
+				this._cachedHistoryInstance = historyInstance;
 			}
 		}
 
 		const id1 = `${prefix}.Information.03_Outputs.VD1out`;
 		const id2 = `${prefix}.Information.08_OperatingState.WP_BZ_akt`;
 		const id3 = this._resolveTrack3FullId(prefix);
+		const live3 = this._getLiveTrack3Value(prefix);
 
-		try {
-			const live3 = this._getLiveTrack3Value(prefix);
+		const [h1, h2, h3] = await Promise.all([
+			this._queryStateHistory(id1, start, end, historyInstance),
+			this._queryStateHistory(id2, start, end, historyInstance),
+			this._queryStateHistory(id3, start, end, historyInstance),
+		]);
 
-			const [h1, h2, h3] = await Promise.all([
-				this._queryStateHistory(id1, start, end, historyInstance),
-				this._queryStateHistory(id2, start, end, historyInstance),
-				this._queryStateHistory(id3, start, end, historyInstance),
-			]);
-
-			if (!this._connected) {
-				return;
-			}
-
-			this._rangeStart = start;
-			this._rangeEnd = end;
-			this._tracks = [
-				{ name: '1. Verdichter', segments: this._buildSegments(0, h1, this._values.vd1, start, end) },
-				{ name: '2. Anlagen-Modus', segments: this._buildSegments(1, h2, this._values.modeCode, start, end) },
-				{ name: '3. Adapter-Eingriff', segments: this._buildSegments(2, h3, live3, start, end) },
-			];
-
-			const totalPoints = h1.length + h2.length + h3.length;
-			if (r.statusNote) {
-				r.statusNote.textContent =
-					totalPoints === 0 ? 'Keine History-Daten (History-Logging für WP_BZ_akt / VD1out aktivieren)' : '';
-			}
-
-			this._renderTimeline();
-			this._renderDecisionLog(true);
-		} finally {
-			this._isFetching = false;
+		if (!this._connected || seq !== this._fetchSeq) {
+			return;
 		}
+
+		this._rangeStart = start;
+		this._rangeEnd = end;
+		this._tracks = [
+			{ name: '1. Verdichter', segments: this._buildSegments(0, h1, this._values.vd1, start, end) },
+			{ name: '2. Anlagen-Modus', segments: this._buildSegments(1, h2, this._values.modeCode, start, end) },
+			{ name: '3. Adapter-Eingriff', segments: this._buildSegments(2, h3, live3, start, end) },
+		];
+
+		const totalPoints = h1.length + h2.length + h3.length;
+		if (r.statusNote) {
+			r.statusNote.textContent =
+				totalPoints === 0 ? 'Keine History-Daten (History-Logging für WP_BZ_akt / VD1out aktivieren)' : '';
+		}
+
+		this._renderTimeline();
+		this._renderDecisionLog(true);
 	}
 
 	_renderTimeline() {
