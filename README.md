@@ -110,10 +110,12 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 ### New Features & Refactoring
 
-- **Build-Time Mapping Validator (`src/mappingValidator.ts`):** Automatically checks all state mappings during `generateConfig.ts` for duplicate state keys, colliding `luxWriteId` entries per `dataSource`, duplicate Modbus registers/`configKey` bindings, placeholder IDs (`>= 9000`), read-only `level` roles, missing scaling factors, and missing German translations.
-- **Dedicated `<luxtronik-pv-cockpit>` Widget:** Replaced the accidental `<luxtronik-cop-cockpit>` duplicate with a dedicated PV Surplus Cockpit Web Component (`luxtronik-pv-cockpit.js`).
-- **Interactive Series Selection & Smooth Tooltip in `<luxtronik-history-chart>`:** Added individually toggleable series/bands via the clickable legend and optional `settings.visibleSeries`, plus `requestAnimationFrame`-throttled hover redraws with tooltip.
-- **Timer Table Generator (`src/mapping/tablesSettings.ts`):** Refactored the repetitive 5-slot DHW (`406..505`) and circulation (`507..606`) timer definitions into a type-safe `buildFiveSlotTimerEntries()` helper.
+- Added **ioBroker MCP `sendTo('help')` support** (`src/help.ts`, `src/main.ts`, `io-package.json` `common.supportedMessages.help: true`) returning structured `{ help, commands }` metadata with read/write flags and unit tests (`src/help.test.ts`), plus an explicit error response for unknown `sendTo` commands
+
+* **Build-Time Mapping Validator (`src/mappingValidator.ts`):** Automatically checks all state mappings during `generateConfig.ts` for duplicate state keys, colliding `luxWriteId` entries per `dataSource`, duplicate Modbus registers/`configKey` bindings, placeholder IDs (`>= 9000`), read-only `level` roles, missing scaling factors, and missing German translations.
+* **Dedicated `<luxtronik-pv-cockpit>` Widget:** Replaced the accidental `<luxtronik-cop-cockpit>` duplicate with a dedicated PV Surplus Cockpit Web Component (`luxtronik-pv-cockpit.js`).
+* **Interactive Series Selection & Smooth Tooltip in `<luxtronik-history-chart>`:** Added individually toggleable series/bands via the clickable legend and optional `settings.visibleSeries`, plus `requestAnimationFrame`-throttled hover redraws with tooltip.
+* **Timer Table Generator (`src/mapping/tablesSettings.ts`):** Refactored the repetitive 5-slot DHW (`406..505`) and circulation (`507..606`) timer definitions into a type-safe `buildFiveSlotTimerEntries()` helper.
 
 ### Bug Fixes & Improvements
 

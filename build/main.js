@@ -30,6 +30,7 @@ var import_convert = require("./convert");
 var import_copManager = require("./copManager");
 var import_decisionLogger = require("./decisionLogger");
 var import_heatingCircuitManager = require("./heatingCircuitManager");
+var import_help = require("./help");
 var import_historyConfigurator = require("./historyConfigurator");
 var import_hupManager = require("./hupManager");
 var import_logger = require("./logger");
@@ -125,6 +126,15 @@ class Luxtronik2Controller extends utils.Adapter {
     this.on("message", (obj) => (0, import_logger.runWithLoggerContext)(this, () => this.onMessage(obj)));
   }
   async onMessage(obj) {
+    if (!obj || !obj.command) {
+      return;
+    }
+    if (obj.command === "help") {
+      if (obj.callback) {
+        this.sendTo(obj.from, obj.command, (0, import_help.getAdapterHelpResponse)(), obj.callback);
+      }
+      return;
+    }
     if (obj.command === "testTelegram") {
       await (0, import_notificationManager.handleTestMessage)(this, obj);
     } else if (obj.command === "getHeatCurve") {
@@ -184,6 +194,8 @@ class Luxtronik2Controller extends utils.Adapter {
         const msg = err instanceof Error ? err.message : String(err);
         this.log.error(`Error generating PV preview SVG: ${msg}`);
       }
+    } else if (obj.callback) {
+      this.sendTo(obj.from, obj.command, { error: `Unknown command: ${obj.command}` }, obj.callback);
     }
   }
   /**

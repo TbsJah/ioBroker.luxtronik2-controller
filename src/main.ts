@@ -10,6 +10,7 @@ import { dateStringToUnixSeconds, formatTimerSecondsToTime, timeStringToSeconds 
 import { processCopData } from './copManager';
 import { clearDecisionLog, initDecisionLog, isSimulationMode, recordDecision } from './decisionLogger';
 import { HeatingCircuitManager } from './heatingCircuitManager';
+import { getAdapterHelpResponse } from './help';
 import { syncHistoryLogging } from './historyConfigurator';
 import { handleHupOptimization } from './hupManager';
 import { initLogger, runWithLoggerContext, setCustomDebug, unregisterLogger, writeLog } from './logger';
@@ -157,6 +158,17 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	}
 
 	private async onMessage(obj: ioBroker.Message): Promise<void> {
+		if (!obj || !obj.command) {
+			return;
+		}
+
+		if (obj.command === 'help') {
+			if (obj.callback) {
+				this.sendTo(obj.from, obj.command, getAdapterHelpResponse(), obj.callback);
+			}
+			return;
+		}
+
 		if (obj.command === 'testTelegram') {
 			await handleTestMessage(this, obj);
 		} else if (obj.command === 'getHeatCurve') {
@@ -224,6 +236,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				const msg = err instanceof Error ? err.message : String(err);
 				this.log.error(`Error generating PV preview SVG: ${msg}`);
 			}
+		} else if (obj.callback) {
+			this.sendTo(obj.from, obj.command, { error: `Unknown command: ${obj.command}` }, obj.callback);
 		}
 	}
 
