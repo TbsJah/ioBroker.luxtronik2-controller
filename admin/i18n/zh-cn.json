@@ -753,6 +753,7 @@
 	"Notifications": "通知",
 	"Number": "Number",
 	"Objekt-ID auswählen": "选择对象 ID",
+	"Offset (K)": "偏移量（K）",
 	"Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.": "仅当您的电池数据点在放电期间保持为 0 而不是显示负值时才需要。",
 	"Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).": "仅当网格数据点在导入期间保持为 0 而不是显示负值时才需要（例如单独的导出/导入寄存器）。",
 	"Operating Mode & Hardware Write Access": "操作模式和硬件写访问",

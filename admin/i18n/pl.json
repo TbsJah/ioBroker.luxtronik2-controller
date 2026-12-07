@@ -753,6 +753,7 @@
 	"Notifications": "Powiadomienia",
 	"Number": "Number",
 	"Objekt-ID auswählen": "Wybierz Identyfikator obiektu",
+	"Offset (K)": "Przesunięcie (K)",
 	"Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.": "Potrzebne tylko wtedy, gdy punkt danych baterii pozostaje na poziomie 0 podczas rozładowywania, zamiast pokazywać wartości ujemne.",
 	"Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).": "Potrzebne tylko wtedy, gdy punkt danych siatki pozostaje na poziomie 0 podczas importu zamiast pokazywać wartości ujemne (np. oddzielne rejestry eksportu/importu).",
 	"Operating Mode & Hardware Write Access": "Tryb pracy i dostęp do zapisu sprzętowego",

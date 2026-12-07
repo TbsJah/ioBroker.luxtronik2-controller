@@ -753,6 +753,7 @@
 	"Notifications": "Benachrichtigungen",
 	"Number": "Zahl",
 	"Objekt-ID auswählen": "Wählen Sie Objekt-ID aus",
+	"Offset (K)": "Versatz (K)",
 	"Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.": "Wird nur benötigt, wenn Ihr Batteriedatenpunkt während der Entladung auf 0 bleibt, anstatt negative Werte anzuzeigen.",
 	"Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).": "Wird nur benötigt, wenn Ihr Rasterdatenpunkt während des Imports auf 0 bleibt, anstatt negative Werte anzuzeigen (z. B. separate Export-/Importregister).",
 	"Operating Mode & Hardware Write Access": "Betriebsmodus & Hardware-Schreibzugriff",

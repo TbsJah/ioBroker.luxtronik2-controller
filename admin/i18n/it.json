@@ -753,6 +753,7 @@
 	"Notifications": "Notifiche",
 	"Number": "Number",
 	"Objekt-ID auswählen": "Seleziona ID oggetto",
+	"Offset (K)": "Scostamento (K)",
 	"Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.": "Necessario solo se il punto dati della batteria rimane a 0 durante la scarica invece di mostrare valori negativi.",
 	"Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).": "Necessario solo se il punto dati della griglia rimane a 0 durante l'importazione invece di mostrare valori negativi (ad esempio registri di esportazione/importazione separati).",
 	"Operating Mode & Hardware Write Access": "Modalità operativa e accesso in scrittura hardware",

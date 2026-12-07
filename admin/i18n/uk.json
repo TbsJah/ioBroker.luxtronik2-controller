@@ -753,6 +753,7 @@
 	"Notifications": "Сповіщення",
 	"Number": "Number",
 	"Objekt-ID auswählen": "Виберіть Object ID",
+	"Offset (K)": "Зсув (K)",
 	"Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.": "Потрібний лише в тому випадку, якщо батарея залишається на 0 під час розряду, а не показує від’ємні значення.",
 	"Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).": "Необхідно, лише якщо ваша точка даних сітки залишається на 0 під час імпорту замість від’ємних значень (наприклад, окремі регістри експорту/імпорту).",
 	"Operating Mode & Hardware Write Access": "Режим роботи та доступ до апаратного забезпечення для запису",

@@ -753,6 +753,7 @@
 	"Notifications": "Уведомления",
 	"Number": "Number",
 	"Objekt-ID auswählen": "Выберите идентификатор объекта",
+	"Offset (K)": "Смещение (К)",
 	"Only needed if your battery datapoint stays at 0 during discharge instead of showing negative values.": "Требуется только в том случае, если точка данных вашей батареи остается на уровне 0 во время разрядки, а не показывает отрицательные значения.",
 	"Only needed if your grid datapoint stays at 0 during import instead of showing negative values (e.g. separate Export/Import registers).": "Требуется только в том случае, если ваша точка данных сетки остается равной 0 во время импорта вместо отображения отрицательных значений (например, отдельные регистры экспорта/импорта).",
 	"Operating Mode & Hardware Write Access": "Режим работы и доступ к аппаратной записи",
