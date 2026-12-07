@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.3.1 (2026-12-07)
 
 - **Hardened `<luxtronik-schedule-radar>` (`admin/webcomponents/luxtronik-schedule-radar.js`):** Added null/undefined guards on DOM element references (`clock`, `meta_*`, `state_*`, `now_*`, `blocks_*`, `slots_*`), replaced `parseFloat()`/`isNaN()` in `_toMinutes()` with strict finite number validation, and switched timeline block updates to `DocumentFragment` + `replaceChildren()` with `globalThis` timer management.
 - **Hardened `<luxtronik-status-card>` (`admin/webcomponents/luxtronik-status-card.js`):** Added `this._connected` guards on asynchronous `getState()` and `subscribeState` callbacks so detached components cannot trigger late UI updates, added null guards on `this._refs.*` elements, and enforced strict finite number parsing in `_toNum()`.
@@ -155,11 +154,6 @@ _Bug Fixes & Improvements_
 ### 2.1.6 (2026-12-07)
 
 - Fixed recurring `Confirmed energy counter reset` log entries for `thermalenergy_total` (and `energy_total`) caused by `updateData()` overwriting the summed total with a `0` raw value before `calculateTotalThermalEnergy()` / `calculateTotalEnergy()` restored it
-
-### 2.1.5 (2026-12-06)
-
-- Fixed `Information.08_OperatingState.opStateHeatingString` to reflect the active Modbus heating parallel shift (`Holding 23` / SHI `10002`) when `sync_modbus_holding_23` is enabled, instead of displaying a stale controller EEPROM offset (`rawParams[1]`) on Legacy Modbus systems (e.g. V2.90.1)
-- Fixed V3.9x SHI Modbus reading for heating parallel shift (`Settings.02_Heating.heating_temperature` / `10002`) to check SHI mode register `10000 === 2` first, preventing an inactive `0 °C` SHI register from overwriting the active controller display offset
 
 ## License
 

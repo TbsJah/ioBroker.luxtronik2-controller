@@ -23,6 +23,11 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.1.5 (2026-12-06)
+
+- Fixed `Information.08_OperatingState.opStateHeatingString` to reflect the active Modbus heating parallel shift (`Holding 23` / SHI `10002`) when `sync_modbus_holding_23` is enabled, instead of displaying a stale controller EEPROM offset (`rawParams[1]`) on Legacy Modbus systems (e.g. V2.90.1)
+- Fixed V3.9x SHI Modbus reading for heating parallel shift (`Settings.02_Heating.heating_temperature` / `10002`) to check SHI mode register `10000 === 2` first, preventing an inactive `0 °C` SHI register from overwriting the active controller display offset
+
 ## 2.1.4 (2026-12-06)
 
 - Adjusted firmware write protection in `src/rawFunctions.ts`: write commands are now only blocked for buggy `V1.90.0` and `V2.90.0` firmware releases, while patched versions (`>= V1.90.1` and `>= V2.90.1`) are allowed to write again
