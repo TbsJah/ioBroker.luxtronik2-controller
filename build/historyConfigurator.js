@@ -95,13 +95,20 @@ const HISTORY_RULES = [
       "Information.16_Efficiency.Total.cop_total_today",
       "Information.16_Efficiency.Heating.cop_heating_today",
       "Information.16_Efficiency.HotWater.cop_water_today",
-      "Information.16_Efficiency.Total.cop_total_year"
+      "Information.16_Efficiency.Cooling.cop_cooling_today",
+      "Information.16_Efficiency.Total.cop_total_year",
+      "Information.16_Efficiency.Costs.cost_total_today"
     ],
     changesOnly: true
   },
   {
     configKey: "hist_log_energy",
-    states: ["Information.09_ThermalEnergy.thermalenergy_total", "Information.10_Energy.energy_total"],
+    states: [
+      "Information.09_ThermalEnergy.thermalenergy_total",
+      "Information.10_Energy.energy_total",
+      "Information.13_Cooling.thermalenergy_cooling",
+      "Information.13_Cooling.energy_cooling"
+    ],
     changesOnly: true
   },
   {
@@ -111,7 +118,6 @@ const HISTORY_RULES = [
   }
 ];
 async function syncHistoryLogging(adapter) {
-  var _a, _b;
   const cfg = adapter.config;
   if (cfg.history_auto_config !== true) {
     return;
@@ -123,47 +129,68 @@ async function syncHistoryLogging(adapter) {
     );
     return;
   }
+  if (typeof adapter.getForeignObjectAsync === "function") {
+    try {
+      const instObj = await adapter.getForeignObjectAsync(`system.adapter.${historyInstance}`);
+      if (!instObj || String(instObj.type) !== "instance") {
+        adapter.log.warn(
+          `[History] Configured target instance '${historyInstance}' does not exist (system.adapter.${historyInstance} not found). Skipping auto-configuration.`
+        );
+        return;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      adapter.log.debug(`[History] Could not verify target instance '${historyInstance}': ${msg}`);
+    }
+  }
   const logAllTelemetry = cfg.hist_log_all_telemetry === true;
   let enabledCount = 0;
   let disabledCount = 0;
+  const tasks = [];
   for (const rule of HISTORY_RULES) {
     const shouldEnable = logAllTelemetry || cfg[rule.configKey] === true;
     for (const relId of rule.states) {
-      try {
-        const obj = await adapter.getObjectAsync(relId);
-        if (!obj || obj.type !== "state") {
-          continue;
-        }
-        const currentCustom = ((_b = (_a = obj.common) == null ? void 0 : _a.custom) == null ? void 0 : _b[historyInstance]) || {};
-        const currentlyEnabled = currentCustom.enabled === true;
-        if (currentlyEnabled === shouldEnable) {
-          continue;
-        }
-        const nextCustom = {
-          ...currentCustom,
-          enabled: shouldEnable
-        };
-        if (shouldEnable && currentCustom.changesOnly === void 0) {
-          nextCustom.changesOnly = rule.changesOnly;
-        }
-        await adapter.extendObjectAsync(relId, {
-          common: {
-            custom: {
-              [historyInstance]: nextCustom
+      tasks.push(
+        (async () => {
+          var _a, _b;
+          try {
+            const obj = await adapter.getObjectAsync(relId);
+            if (!obj || obj.type !== "state") {
+              return;
             }
+            const currentCustom = ((_b = (_a = obj.common) == null ? void 0 : _a.custom) == null ? void 0 : _b[historyInstance]) || {};
+            const currentlyEnabled = currentCustom.enabled === true;
+            if (currentlyEnabled === shouldEnable) {
+              return;
+            }
+            const nextCustom = {
+              ...currentCustom,
+              enabled: shouldEnable
+            };
+            if (shouldEnable && currentCustom.changesOnly === void 0) {
+              nextCustom.changesOnly = rule.changesOnly;
+            }
+            await adapter.extendObjectAsync(relId, {
+              common: {
+                custom: {
+                  [historyInstance]: nextCustom
+                }
+              }
+            });
+            if (shouldEnable) {
+              enabledCount++;
+            } else {
+              disabledCount++;
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            adapter.log.debug(`[History] Could not update custom config for ${relId}: ${msg}`);
           }
-        });
-        if (shouldEnable) {
-          enabledCount++;
-        } else {
-          disabledCount++;
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        adapter.log.debug(`[History] Could not update custom config for ${relId}: ${msg}`);
-      }
+        })()
+      );
     }
   }
+  await Promise.all(tasks);
   if (enabledCount > 0 || disabledCount > 0) {
     adapter.log.info(
       `[History] Updated ${historyInstance} logging settings (${enabledCount} enabled, ${disabledCount} disabled).`

@@ -236,6 +236,17 @@ function fetchUrl(
 }
 
 /**
+ * Dekodiert einen numerischen Unicode-Codepoint sicher (verhindert RangeError bei ungültigen Werten).
+ *
+ * @param cp Der numerische Codepoint.
+ * @param fallback Ursprünglicher Match-String bei ungültigem Codepoint.
+ * @returns Dekodiertes Zeichen oder Fallback.
+ */
+function safeFromCodePoint(cp: number, fallback: string): string {
+	return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : fallback;
+}
+
+/**
  * Wandelt HTML-Formatierungen aus dem Luxtronik-Firmware-Changelog in sauberen Mehrzeilen-Klartext um.
  *
  * @param raw - Roher Changelog-String (ggf. mit HTML-Tags und Entities).
@@ -270,9 +281,9 @@ function sanitizeChangelogText(raw: string): string {
 		.replace(/<li[^>]*>/gi, '- ')
 		.replace(/<\/li>/gi, '\n')
 		.replace(/<[^>]*>/g, '')
-		.replace(/&#(\d+);/g, (_, dec: string) => String.fromCharCode(Number(dec)))
-		.replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-		.replace(/&[a-z0-9#]+;/gi, match => namedEntities[match] ?? match)
+		.replace(/&#(\d+);/g, (match, dec: string) => safeFromCodePoint(Number(dec), match))
+		.replace(/&#x([0-9a-f]+);/gi, (match, hex: string) => safeFromCodePoint(parseInt(hex, 16), match))
+		.replace(/&[a-z0-9#]+;/gi, match => namedEntities[match] ?? namedEntities[match.toLowerCase()] ?? match)
 		.split('\n')
 		.map(line => line.trimEnd())
 		.join('\n')
@@ -303,13 +314,13 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<vo
 			firmwareState && typeof firmwareState.val === 'string' ? firmwareState.val.trim() : null;
 
 		if (!currentFirmware) {
-			writeLog('Update-Prüfung abgebrochen: Aktuelle Firmware-Version ist noch nicht bekannt.', 'debug');
+			writeLog('Update-Prüfung abgebrochen: Aktuelle Firmware-Version ist noch nicht bekannt.', 'debug', adapter);
 			return;
 		}
 
 		const downloadId = getFirmwareDownloadId(currentFirmware);
 		if (downloadId === null) {
-			writeLog(`Update-Prüfung abgebrochen: Unbekannter Firmware-Typ (${currentFirmware}).`, 'debug');
+			writeLog(`Update-Prüfung abgebrochen: Unbekannter Firmware-Typ (${currentFirmware}).`, 'debug', adapter);
 			return;
 		}
 
@@ -320,7 +331,7 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<vo
 
 		const filenameMatch = contentDisposition.match(/filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?/i);
 		if (!filenameMatch) {
-			writeLog('Update-Prüfung: Konnte keinen Dateinamen im Download-Portal finden.', 'debug');
+			writeLog('Update-Prüfung: Konnte keinen Dateinamen im Download-Portal finden.', 'debug', adapter);
 			return;
 		}
 
@@ -367,10 +378,14 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<vo
 				}
 			} catch (clErr: unknown) {
 				const clMsg = clErr instanceof Error ? clErr.message : String(clErr);
-				writeLog(`Update-Prüfung: Changelog konnte nicht geladen werden (${clMsg}).`, 'warn');
+				writeLog(`Update-Prüfung: Changelog konnte nicht geladen werden (${clMsg}).`, 'warn', adapter);
 			}
 
-			writeLog(`Neues Firmware-Update verfügbar: ${availableVersion} (Aktuell: ${currentFirmware})`, 'info');
+			writeLog(
+				`Neues Firmware-Update verfügbar: ${availableVersion} (Aktuell: ${currentFirmware})`,
+				'info',
+				adapter,
+			);
 
 			// Versionsbasierter Vergleich: neues Release (z. B. V2.90 nach V2.89) löst immer eine neue Meldung aus.
 			// Migrations-Fallback verhindert doppelte Meldung beim ersten Lauf nach Update, wenn exakt dieselbe Version schon gemeldet war.
@@ -381,7 +396,11 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<vo
 					oldAvailableVersion === availableVersion);
 
 			if (!alreadyNotified) {
-				writeLog(`Sende Benachrichtigungen über neues Firmware-Update (${availableVersion})...`, 'info');
+				writeLog(
+					`Sende Benachrichtigungen über neues Firmware-Update (${availableVersion})...`,
+					'info',
+					adapter,
+				);
 
 				await sendUpdateNotification(
 					adapter,
@@ -391,13 +410,17 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<vo
 				// Erst nach erfolgreichem Versand als gemeldet markieren
 				await adapter.setState(LAST_NOTIFIED_VERSION_ID, { val: availableVersion, ack: true });
 			} else {
-				writeLog(`Benachrichtigung übersprungen (Version ${availableVersion} bereits gemeldet).`, 'debug');
+				writeLog(
+					`Benachrichtigung übersprungen (Version ${availableVersion} bereits gemeldet).`,
+					'debug',
+					adapter,
+				);
 			}
 		} else {
-			writeLog(`Firmware ist auf dem neuesten Stand (${currentFirmware}).`, 'debug');
+			writeLog(`Firmware ist auf dem neuesten Stand (${currentFirmware}).`, 'debug', adapter);
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Fehler bei der Firmware-Update-Prüfung: ${msg}`, 'error');
+		writeLog(`Fehler bei der Firmware-Update-Prüfung: ${msg}`, 'error', adapter);
 	}
 }

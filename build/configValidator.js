@@ -200,7 +200,7 @@ async function validateAdapterConfig(adapter, incomingConfig) {
   const opMode = cleanStr(cfg.operation_mode) || "readonly";
   const isReadOnly = opMode === "readonly";
   const isSimulation = opMode === "simulation";
-  const isModbusMode = opMode === "modbus" || cfg.modbus_active === true;
+  const isModbusMode = opMode === "modbus";
   let isCompressorRunning = true;
   try {
     const vdState = await adapter.getStateAsync((0, import_stateMapping.getDpPath)("VD1out"));
@@ -226,6 +226,40 @@ async function validateAdapterConfig(adapter, incomingConfig) {
         severity: "error",
         category: "HUP",
         message: isDe ? `HUP Warmwasser: Minimalspannung (${minWw} V) muss kleiner als Nominalspannung (${maxWw} V) sein.` : `HUP Hot Water: Minimal voltage (${minWw} V) must be smaller than nominal voltage (${maxWw} V).`
+      });
+    }
+    const spreadMin = cleanNum(cfg.hup_spreizung_min, 6.5);
+    const spreadMax = cleanNum(cfg.hup_spreizung_max, 7.5);
+    if (spreadMin >= spreadMax) {
+      findings.push({
+        severity: "error",
+        category: "HUP",
+        message: isDe ? `HUP Spreizung: Minimum (${spreadMin} K) muss kleiner als Maximum (${spreadMax} K) sein.` : `HUP spread: Minimum (${spreadMin} K) must be smaller than maximum (${spreadMax} K).`
+      });
+    }
+    const voltLimMin = cleanNum(cfg.hup_voltage_limit_min, 3);
+    const voltLimMax = cleanNum(cfg.hup_voltage_limit_max, 10);
+    if (voltLimMin >= voltLimMax) {
+      findings.push({
+        severity: "error",
+        category: "HUP",
+        message: isDe ? `HUP Spannungsgrenzen: Minimum (${voltLimMin} V) muss kleiner als Maximum (${voltLimMax} V) sein.` : `HUP voltage limits: Minimum (${voltLimMin} V) must be smaller than maximum (${voltLimMax} V).`
+      });
+    }
+    const hupStep = cleanNum(cfg.hup_voltage_step, 0.25);
+    if (hupStep <= 0) {
+      findings.push({
+        severity: "error",
+        category: "HUP",
+        message: isDe ? `HUP Schrittweite (${hupStep} V) muss gr\xF6\xDFer als 0 sein.` : `HUP voltage step (${hupStep} V) must be greater than 0.`
+      });
+    }
+    const hupIntervalMin = cleanNum(cfg.hup_interval_min, 10);
+    if (hupIntervalMin < 1) {
+      findings.push({
+        severity: "warn",
+        category: "HUP",
+        message: isDe ? `HUP Pr\xFCfintervall (${hupIntervalMin} min) ist zu klein und wird intern auf mindestens 1 min begrenzt.` : `HUP interval (${hupIntervalMin} min) is too small and will be clamped to at least 1 min.`
       });
     }
   }
@@ -424,6 +458,13 @@ async function validateAdapterConfig(adapter, incomingConfig) {
         message: isDe ? 'ZIP-Modus steht auf "Externer Aktor", aber kein Relais-Datenpunkt ist konfiguriert.' : 'ZIP mode is set to "External actor", but no relay datapoint is configured.'
       });
     }
+    if (zipMode === "modbus" && (!isModbusMode || !cleanBool(cfg.sync_modbus_coil_7))) {
+      findings.push({
+        severity: "warn",
+        category: "ZIP",
+        message: isDe ? 'ZIP-Modus steht auf "Modbus", aber der Betriebsmodus ist nicht "Modbus" oder Coil 7 (ZIP / 10070) ist nicht aktiviert.' : 'ZIP mode is set to "Modbus", but operating mode is not "Modbus" or Coil 7 (ZIP / 10070) is disabled.'
+      });
+    }
     for (const actor of validActors) {
       sensorChecks.push({
         category: "ZIP",
@@ -507,6 +548,28 @@ async function validateAdapterConfig(adapter, incomingConfig) {
       }
     }
   }
+  if (cleanBool(cfg.history_auto_config)) {
+    const historyInstance = cleanStr(cfg.history_instance);
+    if (!historyInstance) {
+      findings.push({
+        severity: "warn",
+        category: "History",
+        message: isDe ? "History-Autokonfiguration ist aktiviert, aber keine Ziel-Instanz (z. B. influxdb.0 / history.0) ausgew\xE4hlt." : "History auto-configuration is enabled, but no target instance (e.g. influxdb.0 / history.0) is selected."
+      });
+    } else {
+      try {
+        const instObj = await adapter.getForeignObjectAsync(`system.adapter.${historyInstance}`);
+        if (!instObj || String(instObj.type) !== "instance") {
+          findings.push({
+            severity: "error",
+            category: "History",
+            message: isDe ? `Gew\xE4hlte History-Instanz '${historyInstance}' existiert nicht (system.adapter.${historyInstance} nicht gefunden).` : `Selected history instance '${historyInstance}' does not exist (system.adapter.${historyInstance} not found).`
+          });
+        }
+      } catch {
+      }
+    }
+  }
   if (Array.isArray(cfg.custom_states)) {
     const seenCustom = /* @__PURE__ */ new Map();
     for (const rawEntry of cfg.custom_states) {
@@ -542,7 +605,7 @@ async function validateAdapterConfig(adapter, incomingConfig) {
     const modbusUsable = isModbusMode && Boolean((_a = adapter.modbusManager) == null ? void 0 : _a.isAvailable);
     const isShi = modbusUsable && ((_b = adapter.modbusManager) == null ? void 0 : _b.protocolVersion) === "shi";
     const hasModbusHz = modbusUsable && cleanBool(cfg.sync_modbus_holding_23);
-    const hasModbusWw = modbusUsable && (cleanBool(cfg.sync_modbus_holding_5) || cleanBool(cfg.sync_modbus_holding_10));
+    const hasModbusWw = modbusUsable && cleanBool(cfg.sync_modbus_holding_5);
     const hasModbusZip = modbusUsable && cleanBool(cfg.sync_modbus_coil_7);
     if (cleanBool(cfg.pv_active)) {
       if (cleanNum(cfg.pv_boost_ww, 0) > 0 && !hasModbusWw) {

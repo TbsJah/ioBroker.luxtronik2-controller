@@ -34,9 +34,25 @@ function safeParse<T>(value: string): T | null {
 	try {
 		return JSON.parse(value) as T;
 	} catch {
-		void 0;
 		return null;
 	}
+}
+
+/**
+ * Resolves a configured Telegram instance name or returns null if empty / 'none'.
+ *
+ * @param rawInstance - The raw telegram_instance value from adapter config.
+ * @returns Trimmed instance ID or null.
+ */
+function getValidTelegramInstance(rawInstance: unknown): string | null {
+	if (typeof rawInstance !== 'string') {
+		return null;
+	}
+	const trimmed = rawInstance.trim();
+	if (trimmed === '' || trimmed.toLowerCase() === 'none') {
+		return null;
+	}
+	return trimmed;
 }
 
 /**
@@ -53,18 +69,15 @@ async function sendNotification(adapter: LuxtronikAdapter, message: string): Pro
 	if (config.notification_bell === true) {
 		if (typeof adapter.registerNotification === 'function') {
 			await adapter.registerNotification('luxtronik2-controller', 'lwpError', message);
-			writeLog('Notification sent to ioBroker notification center.', 'info');
+			writeLog('Notification sent to ioBroker notification center.', 'info', adapter);
 			successMessages.push('Notification Center');
 		} else {
-			writeLog(`🚨 ioBroker notification center unavailable. Message: ${message}`, 'warn');
+			writeLog(`🚨 ioBroker notification center unavailable. Message: ${message}`, 'warn', adapter);
 		}
 	}
 
-	const telegramInstance = config.telegram_instance;
-	const isTelegramActive =
-		config.telegram_enabled === true && typeof telegramInstance === 'string' && telegramInstance !== 'none';
-
-	if (isTelegramActive) {
+	const telegramInstance = getValidTelegramInstance(config.telegram_instance);
+	if (config.telegram_enabled === true && telegramInstance) {
 		const sendObj: Record<string, any> = { text: message };
 		const receiver = config.telegram_receiver?.trim();
 
@@ -77,7 +90,7 @@ async function sendNotification(adapter: LuxtronikAdapter, message: string): Pro
 		}
 
 		adapter.sendTo(telegramInstance, 'send', sendObj);
-		writeLog(`Telegram message sent to ${telegramInstance}`, 'info');
+		writeLog(`Telegram message sent to ${telegramInstance}`, 'info', adapter);
 		successMessages.push('Telegram');
 	}
 
@@ -96,7 +109,10 @@ async function sendNotification(adapter: LuxtronikAdapter, message: string): Pro
  * @param message - The message text to send.
  */
 export function sendTelegramNotification(adapter: LuxtronikAdapter, message: string): void {
-	void sendNotification(adapter, message);
+	void sendNotification(adapter, message).catch((err: unknown) => {
+		const msg = err instanceof Error ? err.message : String(err);
+		writeLog(`Failed to dispatch notification: ${msg}`, 'error', adapter);
+	});
 }
 
 /**
@@ -108,11 +124,11 @@ export function sendTelegramNotification(adapter: LuxtronikAdapter, message: str
  */
 export async function handleTestMessage(adapter: LuxtronikAdapter, obj: ioBroker.Message): Promise<void> {
 	try {
-		writeLog('Test button triggered!', 'info');
+		writeLog('Test button triggered!', 'info', adapter);
 		const config = adapter.config;
 
-		const isTelegramActive =
-			config.telegram_enabled === true && config.telegram_instance && config.telegram_instance !== 'none';
+		const telegramInstance = getValidTelegramInstance(config.telegram_instance);
+		const isTelegramActive = config.telegram_enabled === true && Boolean(telegramInstance);
 		const isIoBrokerNotifyActive = config.notification_bell === true;
 
 		if (!isTelegramActive && !isIoBrokerNotifyActive) {
@@ -167,7 +183,7 @@ export async function handleTestMessage(adapter: LuxtronikAdapter, obj: ioBroker
 		}
 	} catch (err: unknown) {
 		const errorMessage = err instanceof Error ? err.message : String(err);
-		writeLog(`Error processing test button: ${errorMessage}`, 'error');
+		writeLog(`Error processing test button: ${errorMessage}`, 'error', adapter);
 		if (obj.callback) {
 			adapter.sendTo(obj.from, obj.command, { error: `Script error: ${errorMessage}` }, obj.callback);
 		}
@@ -208,7 +224,7 @@ export async function checkAndSendErrorNotifications(
 	// FIX: Initialisierung MUSS auch dann greifen, wenn sich der State beim Start nicht geändert hat!
 	if (adapter.lastKnownErrorTimestamp === undefined || adapter.lastKnownErrorTimestamp === null) {
 		adapter.lastKnownErrorTimestamp = currentErrorTimestamp;
-		writeLog('Error monitoring initialized. Last known error timestamp set silently.', 'debug');
+		writeLog('Error monitoring initialized. Last known error timestamp set silently.', 'debug', adapter);
 		return;
 	}
 
@@ -256,7 +272,7 @@ export async function checkAndSendOutageNotifications(
 	// FIX: Auch beim Adapter-Start initialisieren, bevor auf Gleichheit geprüft wird
 	if (adapter.lastKnownOutageTimestamp === undefined || adapter.lastKnownOutageTimestamp === null) {
 		adapter.lastKnownOutageTimestamp = currentOutageTimestamp;
-		writeLog('Outage monitoring initialized. Last known outage timestamp set silently.', 'debug');
+		writeLog('Outage monitoring initialized. Last known outage timestamp set silently.', 'debug', adapter);
 		return;
 	}
 
@@ -286,7 +302,11 @@ export async function checkAndSendOutageNotifications(
 	const now = Date.now();
 	if (!isMalfunction && adapter.lastFlowNotificationTime && now - adapter.lastFlowNotificationTime < 60 * 60 * 1000) {
 		adapter.lastKnownOutageTimestamp = currentOutageTimestamp;
-		writeLog('Outage registered, but notification skipped due to 60-minute cooldown spam protection.', 'info');
+		writeLog(
+			'Outage registered, but notification skipped due to 60-minute cooldown spam protection.',
+			'info',
+			adapter,
+		);
 		return;
 	}
 
@@ -319,18 +339,15 @@ export async function sendUpdateNotification(adapter: LuxtronikAdapter, message:
 		if (typeof adapter.registerNotification === 'function') {
 			// Neue Kategorie 'lwpSystem' statt 'lwpError' nutzen
 			await adapter.registerNotification('luxtronik2-controller', 'lwpSystem', message);
-			writeLog('ioBroker-Benachrichtigung (Glocke) über neues Firmware-Update erstellt.', 'info');
+			writeLog('ioBroker-Benachrichtigung (Glocke) über neues Firmware-Update erstellt.', 'info', adapter);
 		} else {
-			writeLog('🚨 ioBroker Notification Center (Glocke) nicht verfügbar.', 'warn');
+			writeLog('🚨 ioBroker Notification Center (Glocke) nicht verfügbar.', 'warn', adapter);
 		}
 	}
 
 	// 2. Telegram
-	const telegramInstance = config.telegram_instance;
-	const isTelegramActive =
-		config.update_check_telegram === true && typeof telegramInstance === 'string' && telegramInstance !== 'none';
-
-	if (isTelegramActive) {
+	const telegramInstance = getValidTelegramInstance(config.telegram_instance);
+	if (config.update_check_telegram === true && telegramInstance) {
 		const sendObj: Record<string, any> = { text: message };
 		const receiver = config.telegram_receiver?.trim();
 
@@ -343,6 +360,6 @@ export async function sendUpdateNotification(adapter: LuxtronikAdapter, message:
 		}
 
 		adapter.sendTo(telegramInstance, 'send', sendObj);
-		writeLog(`Telegram-Benachrichtigung für Update an ${telegramInstance} gesendet.`, 'info');
+		writeLog(`Telegram-Benachrichtigung für Update an ${telegramInstance} gesendet.`, 'info', adapter);
 	}
 }

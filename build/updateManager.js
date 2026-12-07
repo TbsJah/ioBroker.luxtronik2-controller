@@ -209,6 +209,9 @@ function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4) {
     req.end();
   });
 }
+function safeFromCodePoint(cp, fallback) {
+  return Number.isInteger(cp) && cp >= 0 && cp <= 1114111 ? String.fromCodePoint(cp) : fallback;
+}
 function sanitizeChangelogText(raw) {
   if (!raw) {
     return "";
@@ -229,9 +232,9 @@ function sanitizeChangelogText(raw) {
     "&Uuml;": "\xDC",
     "&szlig;": "\xDF"
   };
-  return raw.replace(/\r\n?/g, "\n").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|h[1-6]|tr)>/gi, "\n").replace(/<li[^>]*>/gi, "- ").replace(/<\/li>/gi, "\n").replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec))).replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/&[a-z0-9#]+;/gi, (match) => {
-    var _a;
-    return (_a = namedEntities[match]) != null ? _a : match;
+  return raw.replace(/\r\n?/g, "\n").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|h[1-6]|tr)>/gi, "\n").replace(/<li[^>]*>/gi, "- ").replace(/<\/li>/gi, "\n").replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (match, dec) => safeFromCodePoint(Number(dec), match)).replace(/&#x([0-9a-f]+);/gi, (match, hex) => safeFromCodePoint(parseInt(hex, 16), match)).replace(/&[a-z0-9#]+;/gi, (match) => {
+    var _a, _b;
+    return (_b = (_a = namedEntities[match]) != null ? _a : namedEntities[match.toLowerCase()]) != null ? _b : match;
   }).split("\n").map((line) => line.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 async function checkFirmwareUpdate(adapter) {
@@ -245,12 +248,12 @@ async function checkFirmwareUpdate(adapter) {
     const firmwareState = await adapter.getStateAsync((0, import_stateMapping.getDpPath)("firmware"));
     const currentFirmware = firmwareState && typeof firmwareState.val === "string" ? firmwareState.val.trim() : null;
     if (!currentFirmware) {
-      (0, import_logger.writeLog)("Update-Pr\xFCfung abgebrochen: Aktuelle Firmware-Version ist noch nicht bekannt.", "debug");
+      (0, import_logger.writeLog)("Update-Pr\xFCfung abgebrochen: Aktuelle Firmware-Version ist noch nicht bekannt.", "debug", adapter);
       return;
     }
     const downloadId = getFirmwareDownloadId(currentFirmware);
     if (downloadId === null) {
-      (0, import_logger.writeLog)(`Update-Pr\xFCfung abgebrochen: Unbekannter Firmware-Typ (${currentFirmware}).`, "debug");
+      (0, import_logger.writeLog)(`Update-Pr\xFCfung abgebrochen: Unbekannter Firmware-Typ (${currentFirmware}).`, "debug", adapter);
       return;
     }
     const response = await fetchUrl(`${DOWNLOAD_PORTAL_URL}${downloadId}`, true, timeoutMs);
@@ -258,7 +261,7 @@ async function checkFirmwareUpdate(adapter) {
     const contentDisposition = Array.isArray(rawDisposition) ? rawDisposition.join("; ") : rawDisposition || "";
     const filenameMatch = contentDisposition.match(/filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?/i);
     if (!filenameMatch) {
-      (0, import_logger.writeLog)("Update-Pr\xFCfung: Konnte keinen Dateinamen im Download-Portal finden.", "debug");
+      (0, import_logger.writeLog)("Update-Pr\xFCfung: Konnte keinen Dateinamen im Download-Portal finden.", "debug", adapter);
       return;
     }
     const filename = filenameMatch[1].replace(/"/g, "").trim();
@@ -294,12 +297,20 @@ async function checkFirmwareUpdate(adapter) {
         }
       } catch (clErr) {
         const clMsg = clErr instanceof Error ? clErr.message : String(clErr);
-        (0, import_logger.writeLog)(`Update-Pr\xFCfung: Changelog konnte nicht geladen werden (${clMsg}).`, "warn");
+        (0, import_logger.writeLog)(`Update-Pr\xFCfung: Changelog konnte nicht geladen werden (${clMsg}).`, "warn", adapter);
       }
-      (0, import_logger.writeLog)(`Neues Firmware-Update verf\xFCgbar: ${availableVersion} (Aktuell: ${currentFirmware})`, "info");
+      (0, import_logger.writeLog)(
+        `Neues Firmware-Update verf\xFCgbar: ${availableVersion} (Aktuell: ${currentFirmware})`,
+        "info",
+        adapter
+      );
       const alreadyNotified = lastNotifiedVersion === availableVersion || lastNotifiedVersion === "" && (oldUpdateState == null ? void 0 : oldUpdateState.val) === true && oldAvailableVersion === availableVersion;
       if (!alreadyNotified) {
-        (0, import_logger.writeLog)(`Sende Benachrichtigungen \xFCber neues Firmware-Update (${availableVersion})...`, "info");
+        (0, import_logger.writeLog)(
+          `Sende Benachrichtigungen \xFCber neues Firmware-Update (${availableVersion})...`,
+          "info",
+          adapter
+        );
         await (0, import_notificationManager.sendUpdateNotification)(
           adapter,
           `Achtung: F\xFCr die W\xE4rmepumpe steht ein neues Firmware-Update bereit!
@@ -314,14 +325,18 @@ Bitte das Update manuell \xFCber den USB-Stick installieren.`
         );
         await adapter.setState(LAST_NOTIFIED_VERSION_ID, { val: availableVersion, ack: true });
       } else {
-        (0, import_logger.writeLog)(`Benachrichtigung \xFCbersprungen (Version ${availableVersion} bereits gemeldet).`, "debug");
+        (0, import_logger.writeLog)(
+          `Benachrichtigung \xFCbersprungen (Version ${availableVersion} bereits gemeldet).`,
+          "debug",
+          adapter
+        );
       }
     } else {
-      (0, import_logger.writeLog)(`Firmware ist auf dem neuesten Stand (${currentFirmware}).`, "debug");
+      (0, import_logger.writeLog)(`Firmware ist auf dem neuesten Stand (${currentFirmware}).`, "debug", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Fehler bei der Firmware-Update-Pr\xFCfung: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Fehler bei der Firmware-Update-Pr\xFCfung: ${msg}`, "error", adapter);
   }
 }
 // Annotate the CommonJS export names for ESM import in node:

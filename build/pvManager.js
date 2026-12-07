@@ -776,7 +776,7 @@ async function getCompressorRuntimeInfo(adapter) {
   return { isCompressorRunning: vd1Active, runtimeMinutes: null };
 }
 async function runSinglePvEvaluation(adapter, state, forceReapply) {
-  var _a, _b;
+  var _a, _b, _c, _d;
   const config = adapter.config;
   const priority = config.pv_priority || "both";
   const boostWwAmount = Math.max(0, parseConfigFloat(config.pv_boost_ww, 0));
@@ -803,9 +803,13 @@ async function runSinglePvEvaluation(adapter, state, forceReapply) {
   const threshLimit = readFiniteStateNumber(threshLimitState);
   const isHeatingLimitEnabled = (hzLimitState == null ? void 0 : hzLimitState.val) === 1 || (hzLimitState == null ? void 0 : hzLimitState.val) === true || String(hzLimitState == null ? void 0 : hzLimitState.val) === "1" || String(hzLimitState == null ? void 0 : hzLimitState.val).toLowerCase() === "true";
   const heatingBlockedByLimit = isHeatingLimitEnabled && mittelTemp !== null && threshLimit !== null && mittelTemp >= threshLimit;
-  const isShiHeatingOffset = Boolean(
-    config.modbus_active && ((_b = adapter.modbusManager) == null ? void 0 : _b.isAvailable) && adapter.modbusManager.protocolVersion === "shi" && config.sync_modbus_holding_23 === true
+  const usesModbusWw = Boolean(
+    config.modbus_active && ((_b = adapter.modbusManager) == null ? void 0 : _b.isAvailable) && config.sync_modbus_holding_5 === true
   );
+  const usesModbusHz = Boolean(
+    config.modbus_active && ((_c = adapter.modbusManager) == null ? void 0 : _c.isAvailable) && config.sync_modbus_holding_23 === true
+  );
+  const isShiHeatingOffset = Boolean(usesModbusHz && ((_d = adapter.modbusManager) == null ? void 0 : _d.protocolVersion) === "shi");
   const maxHzOffset = isShiHeatingOffset ? 10 : 5;
   const clampedWwTarget = state.originalWw !== null ? Math.min(
     MAX_WW_TARGET_C,
@@ -831,6 +835,7 @@ async function runSinglePvEvaluation(adapter, state, forceReapply) {
     shouldBoostHz = true;
   }
   let writeError = null;
+  const isSim = (0, import_decisionLogger.isSimulationMode)(adapter);
   if (shouldBoostWw && boostWwAmount > 0 && clampedWwTarget !== null) {
     if (!state.activeBoostWwApplied || forceReapply) {
       try {
@@ -844,12 +849,12 @@ async function runSinglePvEvaluation(adapter, state, forceReapply) {
           );
           void (0, import_decisionLogger.recordDecision)(adapter, {
             rule: "PV",
-            outcome: (0, import_decisionLogger.isSimulationMode)(adapter) ? "simulated" : "applied",
-            channel: (0, import_decisionLogger.isSimulationMode)(adapter) ? "simulation" : "tcp",
+            outcome: isSim ? "simulated" : "applied",
+            channel: isSim ? "simulation" : usesModbusWw ? "modbus" : "tcp",
             target: "temperature_hot_water_target",
             requestedValue: clampedWwTarget,
-            confirmedValue: (0, import_decisionLogger.isSimulationMode)(adapter) ? null : clampedWwTarget,
-            summary: config.language === "de" ? `${(0, import_decisionLogger.isSimulationMode)(adapter) ? "W\xFCrde Warmwasser" : "Warmwasser"} durch PV-Boost auf ${clampedWwTarget} \xB0C erh\xF6hen (+${boostWwAmount} K).` : `${(0, import_decisionLogger.isSimulationMode)(adapter) ? "Would raise hot water" : "Raised hot water"} via PV boost to ${clampedWwTarget} \xB0C (+${boostWwAmount} K).`,
+            confirmedValue: isSim ? null : clampedWwTarget,
+            summary: config.language === "de" ? `${isSim ? "W\xFCrde Warmwasser" : "Warmwasser"} durch PV-Boost auf ${clampedWwTarget} \xB0C erh\xF6hen (+${boostWwAmount} K).` : `${isSim ? "Would raise hot water" : "Raised hot water"} via PV boost to ${clampedWwTarget} \xB0C (+${boostWwAmount} K).`,
             metrics: { wwIst, baseWwC: state.originalWw, boostWwK: boostWwAmount }
           });
         }
@@ -892,12 +897,12 @@ async function runSinglePvEvaluation(adapter, state, forceReapply) {
             );
             void (0, import_decisionLogger.recordDecision)(adapter, {
               rule: "PV",
-              outcome: (0, import_decisionLogger.isSimulationMode)(adapter) ? "simulated" : "applied",
-              channel: (0, import_decisionLogger.isSimulationMode)(adapter) ? "simulation" : isShiHeatingOffset ? "modbus" : "tcp",
+              outcome: isSim ? "simulated" : "applied",
+              channel: isSim ? "simulation" : usesModbusHz ? "modbus" : "tcp",
               target: "heating_temperature",
               requestedValue: clampedHzTarget,
-              confirmedValue: (0, import_decisionLogger.isSimulationMode)(adapter) ? null : clampedHzTarget,
-              summary: config.language === "de" ? `${(0, import_decisionLogger.isSimulationMode)(adapter) ? "W\xFCrde Heizungs-Offset" : "Heizungs-Offset"} durch PV-Boost auf ${clampedHzTarget} K anheben (+${boostHzAmount} K).` : `${(0, import_decisionLogger.isSimulationMode)(adapter) ? "Would raise heating offset" : "Raised heating offset"} via PV boost to ${clampedHzTarget} K (+${boostHzAmount} K).`,
+              confirmedValue: isSim ? null : clampedHzTarget,
+              summary: config.language === "de" ? `${isSim ? "W\xFCrde Heizungs-Offset" : "Heizungs-Offset"} durch PV-Boost auf ${clampedHzTarget} K anheben (+${boostHzAmount} K).` : `${isSim ? "Would raise heating offset" : "Raised heating offset"} via PV boost to ${clampedHzTarget} K (+${boostHzAmount} K).`,
               metrics: { rlIst, rlSoll, baseHzK: state.originalHz, boostHzK: boostHzAmount }
             });
           }

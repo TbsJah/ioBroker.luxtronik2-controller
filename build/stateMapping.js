@@ -49,8 +49,9 @@ function getDpPath(key) {
 }
 function getLuxIdByKey(key) {
   const entry = STATE_MAPPING[key];
-  if (entry && entry.luxWriteId) {
-    return parseInt(entry.luxWriteId, 10);
+  if ((entry == null ? void 0 : entry.luxWriteId) && /^\d+$/.test(entry.luxWriteId.trim())) {
+    const parsed = parseInt(entry.luxWriteId.trim(), 10);
+    return Number.isFinite(parsed) ? parsed : -1;
   }
   return -1;
 }

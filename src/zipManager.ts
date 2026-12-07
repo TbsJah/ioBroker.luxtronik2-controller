@@ -169,7 +169,7 @@ async function safeUpdateDisplayState(
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`[ZIP] Non-critical display state update failed for '${stateId}': ${msg}`, 'warn');
+		writeLog(`[ZIP] Non-critical display state update failed for '${stateId}': ${msg}`, 'warn', adapter);
 	}
 }
 
@@ -208,10 +208,14 @@ async function persistOriginalZipConfig(adapter: LuxtronikAdapter, config: ZipCo
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		if (config !== null) {
-			writeLog(`[ZIP] Failed to persist original ZIP config before hardware modification: ${msg}`, 'error');
+			writeLog(
+				`[ZIP] Failed to persist original ZIP config before hardware modification: ${msg}`,
+				'error',
+				adapter,
+			);
 			throw err instanceof Error ? err : new Error(msg);
 		}
-		writeLog(`[ZIP] Failed to clear persisted original ZIP config after restore: ${msg}`, 'warn');
+		writeLog(`[ZIP] Failed to clear persisted original ZIP config after restore: ${msg}`, 'warn', adapter);
 	}
 }
 
@@ -234,7 +238,7 @@ async function loadPersistedOriginalZipConfig(adapter: LuxtronikAdapter): Promis
 		return null;
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`[ZIP] Could not parse persisted original ZIP config: ${msg}`, 'warn');
+		writeLog(`[ZIP] Could not parse persisted original ZIP config: ${msg}`, 'warn', adapter);
 		return null;
 	}
 }
@@ -280,14 +284,18 @@ async function safeRawWrite(
 
 		if (currentRaw === rawValue) {
 			if (adapter.isDebugLogActive) {
-				writeLog(`[SafeWrite] Value for '${key}' is already at target (${rawValue}). Write blocked!`, 'debug');
+				writeLog(
+					`[SafeWrite] Value for '${key}' is already at target (${rawValue}). Write blocked!`,
+					'debug',
+					adapter,
+				);
 			}
 			return false;
 		}
 	}
 
 	if (adapter.isDebugLogActive) {
-		writeLog(`[SafeWrite] Change detected. Writing ${rawValue} to register ${luxId} (${key})...`, 'debug');
+		writeLog(`[SafeWrite] Change detected. Writing ${rawValue} to register ${luxId} (${key})...`, 'debug', adapter);
 	}
 	await queueWrite(adapter, luxId, rawValue);
 
@@ -341,7 +349,7 @@ async function startZipTimerAndCountdown(
 		void safeUpdateDisplayState(adapter, remainingDp, 0, true);
 		void onTimeoutCallback().catch((err: unknown) => {
 			const msg = err instanceof Error ? err.message : String(err);
-			writeLog(`[ZIP] Error in scheduled ZIP shutoff callback: ${msg}`, 'error');
+			writeLog(`[ZIP] Error in scheduled ZIP shutoff callback: ${msg}`, 'error', adapter);
 		});
 	}, durationSeconds * 1000);
 
@@ -357,7 +365,11 @@ async function startZipTimerAndCountdown(
 		}, CONSTANTS.COUNTDOWN_TICK_MS);
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`[ZIP] Countdown interval could not be created (shutoff timer remains active): ${msg}`, 'warn');
+		writeLog(
+			`[ZIP] Countdown interval could not be created (shutoff timer remains active): ${msg}`,
+			'warn',
+			adapter,
+		);
 	}
 
 	// 3. Erst nach erfolgreicher Ersatzplanung die bisherigen Timer ablösen
@@ -507,7 +519,7 @@ async function isZipAllowedBySchedule(adapter: LuxtronikAdapter): Promise<boolea
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		if (adapter.isDebugLogActive) {
-			writeLog(`[ZIP] Error during schedule check: ${msg}`, 'error');
+			writeLog(`[ZIP] Error during schedule check: ${msg}`, 'error', adapter);
 		}
 		return true;
 	}
@@ -557,7 +569,7 @@ async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, isShu
 		}
 
 		if (!Number.isFinite(rawVal)) {
-			writeLog(`[ZIP] Skipping restore of invalid cached value for '${key}': ${String(val)}`, 'warn');
+			writeLog(`[ZIP] Skipping restore of invalid cached value for '${key}': ${String(val)}`, 'warn', adapter);
 			continue;
 		}
 
@@ -574,7 +586,7 @@ async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, isShu
 			} catch (err: unknown) {
 				hadWriteError = true;
 				const msg = err instanceof Error ? err.message : String(err);
-				writeLog(`Error restoring ZIP parameter '${key}': ${msg}`, 'error');
+				writeLog(`Error restoring ZIP parameter '${key}': ${msg}`, 'error', adapter);
 			}
 		}
 	}
@@ -638,11 +650,11 @@ async function stopZipAndDeaerationInternal(
 				stopFullyConfirmed = false;
 				failedTargets.push(relayId);
 				const msg = err instanceof Error ? err.message : String(err);
-				writeLog(`[ZIP] Error switching off external relay '${relayId}': ${msg}`, 'error');
+				writeLog(`[ZIP] Error switching off external relay '${relayId}': ${msg}`, 'error', adapter);
 			}
 		}
 		if (adapter.isDebugLogActive && validActors.length > 0 && failedTargets.length === 0) {
-			writeLog(`[ZIP] Stop command sent for all ${validActors.length} external relay(s).`, 'debug');
+			writeLog(`[ZIP] Stop command sent for all ${validActors.length} external relay(s).`, 'debug', adapter);
 		}
 	}
 
@@ -652,7 +664,7 @@ async function stopZipAndDeaerationInternal(
 			if (adapter.modbusManager && adapter.modbusManager.isAvailable) {
 				await adapter.modbusManager.writeRegister(CONSTANTS.MODBUS_COIL_ZIP, 0, true);
 				if (adapter.isDebugLogActive) {
-					writeLog(`[ZIP] Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} switched OFF.`, 'debug');
+					writeLog(`[ZIP] Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} switched OFF.`, 'debug', adapter);
 				}
 			} else {
 				const virtualBefore = await adapter.getStateAsync(getDpPath('Virtual_ZIP_Status'));
@@ -662,6 +674,7 @@ async function stopZipAndDeaerationInternal(
 					writeLog(
 						`[ZIP] Cannot confirm Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} OFF: Modbus interface unavailable.`,
 						'error',
+						adapter,
 					);
 				}
 			}
@@ -669,7 +682,7 @@ async function stopZipAndDeaerationInternal(
 			stopFullyConfirmed = false;
 			failedTargets.push(`Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP}`);
 			const msg = err instanceof Error ? err.message : String(err);
-			writeLog(`[ZIP] Error switching off Modbus Coil 7: ${msg}`, 'error');
+			writeLog(`[ZIP] Error switching off Modbus Coil 7: ${msg}`, 'error', adapter);
 		}
 	}
 
@@ -694,7 +707,7 @@ async function stopZipAndDeaerationInternal(
 
 		if ((mode === 'controller' && (isZipActive || isDeaerateActive)) || hasSavedOriginal) {
 			if (adapter.isDebugLogActive || isShutdown) {
-				writeLog('Stopping active controller ZIP macro and deaeration program...', 'info');
+				writeLog('Stopping active controller ZIP macro and deaeration program...', 'info', adapter);
 			}
 
 			const restoredOk = await restoreOriginalZipConfigInternal(adapter, isShutdown);
@@ -713,7 +726,7 @@ async function stopZipAndDeaerationInternal(
 				stopFullyConfirmed = false;
 				failedTargets.push('runDeaerate');
 				const msg = err instanceof Error ? err.message : String(err);
-				writeLog(`[ZIP] Error resetting runDeaerate: ${msg}`, 'error');
+				writeLog(`[ZIP] Error resetting runDeaerate: ${msg}`, 'error', adapter);
 			}
 
 			try {
@@ -726,13 +739,13 @@ async function stopZipAndDeaerationInternal(
 				stopFullyConfirmed = false;
 				failedTargets.push('hotWaterCircPumpDeaerate');
 				const msg = err instanceof Error ? err.message : String(err);
-				writeLog(`[ZIP] Error resetting hotWaterCircPumpDeaerate: ${msg}`, 'error');
+				writeLog(`[ZIP] Error resetting hotWaterCircPumpDeaerate: ${msg}`, 'error', adapter);
 			}
 		}
 	} catch (err: unknown) {
 		stopFullyConfirmed = false;
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error stopping ZIP/Deaeration: ${msg}`, 'error');
+		writeLog(`Error stopping ZIP/Deaeration: ${msg}`, 'error', adapter);
 	} finally {
 		const remainingDp = getDpPath('Virtual_ZIP_Remaining_Time');
 		const dpZip = getDpPath('Activate_Zip');
@@ -756,6 +769,7 @@ async function stopZipAndDeaerationInternal(
 					writeLog(
 						`[ZIP] Stop NOT fully confirmed (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true and scheduling bounded retry ${nextAttempt}/${CONSTANTS.MAX_STOP_RETRIES} in ${Math.round(retryDelayMs / 1000)}s.`,
 						'warn',
+						adapter,
 					);
 					const retryHandle = adapter.setTimeout(() => {
 						zipStopRetryTimers.delete(adapter);
@@ -770,12 +784,14 @@ async function stopZipAndDeaerationInternal(
 					writeLog(
 						`[ZIP] Stop NOT confirmed after ${CONSTANTS.MAX_STOP_RETRIES} retries (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Giving up automatic retries; Virtual_ZIP_Status remains true!`,
 						'error',
+						adapter,
 					);
 				}
 			} else {
 				writeLog(
 					`[ZIP] Stop NOT fully confirmed during shutdown (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true for recovery on next start.`,
 					'error',
+					adapter,
 				);
 			}
 		}
@@ -823,6 +839,7 @@ export async function recoverZipAfterCrash(adapter: LuxtronikAdapter): Promise<v
 		writeLog(
 			'[ZIP] Detected unfinished ZIP operation from previous session/crash. Restoring safe configuration...',
 			'warn',
+			adapter,
 		);
 		if (persisted && !adapter.originalZipConfig) {
 			adapter.originalZipConfig = persisted;
@@ -843,6 +860,7 @@ export async function recoverZipAfterCrash(adapter: LuxtronikAdapter): Promise<v
 export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, durationSeconds: number): Promise<void> {
 	return enqueueZipOp(adapter, async () => {
 		const localId = id.replace(`${adapter.namespace}.`, '');
+		const isDe = (adapter.config as Record<string, unknown>).language === 'de';
 
 		if (shuttingDownAdapters.has(adapter)) {
 			await safeUpdateDisplayState(adapter, localId, false, false);
@@ -850,7 +868,6 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		}
 
 		if (isSimulationMode(adapter)) {
-			const isDe = (adapter.config as Record<string, unknown>).language === 'de';
 			const mode = adapter.config.zip_control_mode || 'controller';
 			const durSec = Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 120;
 			await adapter.setState(localId, { val: false, ack: true });
@@ -898,6 +915,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				writeLog(
 					`[ZIP] Pump is already running (Mode: ${mode}). Extending timer to ${safeDurationSeconds}s.`,
 					'debug',
+					adapter,
 				);
 			}
 			// Zuerst neuen Abschalttimer sicher planen, erst danach Anzeige-State quittieren
@@ -913,7 +931,11 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		// =========================================================
 		if (mode === 'actor') {
 			if (validActors.length === 0) {
-				writeLog('[ZIP] Mode is set to external actor, but no valid actor OIDs are configured!', 'warn');
+				writeLog(
+					'[ZIP] Mode is set to external actor, but no valid actor OIDs are configured!',
+					'warn',
+					adapter,
+				);
 				await safeUpdateDisplayState(adapter, localId, false, false);
 				return;
 			}
@@ -922,17 +944,19 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				writeLog(
 					`[ZIP] Switching ON ${validActors.length} external actor(s) for ${safeDurationSeconds}s`,
 					'debug',
+					adapter,
 				);
 			}
 
 			let switchedCount = 0;
 			for (const actor of validActors) {
+				const relayId = String(actor.zip_external_relay_id).trim();
 				try {
-					await adapter.setForeignStateAsync(actor.zip_external_relay_id, true, false);
+					await adapter.setForeignStateAsync(relayId, true, false);
 					switchedCount++;
 				} catch (err) {
 					const msg = err instanceof Error ? err.message : String(err);
-					writeLog(`[ZIP] Error switching on ${actor.zip_external_relay_id}: ${msg}`, 'error');
+					writeLog(`[ZIP] Error switching on ${relayId}: ${msg}`, 'error', adapter);
 				}
 			}
 
@@ -947,6 +971,17 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			});
 			await safeUpdateDisplayState(adapter, localId, true, false);
 			await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), true, true);
+			void recordDecision(adapter, {
+				rule: 'ZIP',
+				outcome: 'applied',
+				channel: 'relay',
+				target: 'ZIP (actor)',
+				requestedValue: safeDurationSeconds,
+				confirmedValue: safeDurationSeconds,
+				summary: isDe
+					? `Zirkulationspumpe über externes Relais für ${safeDurationSeconds} s eingeschaltet.`
+					: `Circulation pump activated via external relay for ${safeDurationSeconds} s.`,
+			});
 			return;
 		}
 
@@ -955,7 +990,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		// =========================================================
 		if (mode === 'modbus') {
 			if (!adapter.modbusManager || !adapter.modbusManager.isAvailable) {
-				writeLog('[ZIP] Mode is set to Modbus TCP, but Modbus is disabled or unreachable!', 'warn');
+				writeLog('[ZIP] Mode is set to Modbus TCP, but Modbus is disabled or unreachable!', 'warn', adapter);
 				await safeUpdateDisplayState(adapter, localId, false, false);
 				return;
 			}
@@ -964,6 +999,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				writeLog(
 					`[ZIP] Switching ON via Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} for ${safeDurationSeconds}s`,
 					'debug',
+					adapter,
 				);
 			}
 
@@ -971,7 +1007,11 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				await adapter.modbusManager.writeRegister(CONSTANTS.MODBUS_COIL_ZIP, 1, true);
 			} catch (err: unknown) {
 				const msg = err instanceof Error ? err.message : String(err);
-				writeLog(`[ZIP] Failed to switch on Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP}: ${msg}`, 'error');
+				writeLog(
+					`[ZIP] Failed to switch on Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP}: ${msg}`,
+					'error',
+					adapter,
+				);
 				await safeUpdateDisplayState(adapter, localId, false, false);
 				return;
 			}
@@ -981,6 +1021,17 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			});
 			await safeUpdateDisplayState(adapter, localId, true, false);
 			await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), true, true);
+			void recordDecision(adapter, {
+				rule: 'ZIP',
+				outcome: 'applied',
+				channel: 'modbus',
+				target: `Coil ${CONSTANTS.MODBUS_COIL_ZIP}`,
+				requestedValue: safeDurationSeconds,
+				confirmedValue: safeDurationSeconds,
+				summary: isDe
+					? `Zirkulationspumpe über Modbus (Coil ${CONSTANTS.MODBUS_COIL_ZIP}) für ${safeDurationSeconds} s eingeschaltet.`
+					: `Circulation pump activated via Modbus (Coil ${CONSTANTS.MODBUS_COIL_ZIP}) for ${safeDurationSeconds} s.`,
+			});
 			return;
 		}
 
@@ -1032,6 +1083,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				writeLog(
 					`[ZIP] Failed to start deaeration ZIP mode (${msg}). Rolling back changed registers...`,
 					'error',
+					adapter,
 				);
 
 				if (wroteCircDeaerate) {
@@ -1043,7 +1095,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 						}
 					} catch (rbErr: unknown) {
 						const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
-						writeLog(`[ZIP] Failed to roll back hotWaterCircPumpDeaerate: ${rbMsg}`, 'error');
+						writeLog(`[ZIP] Failed to roll back hotWaterCircPumpDeaerate: ${rbMsg}`, 'error', adapter);
 					}
 				}
 
@@ -1056,7 +1108,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 						}
 					} catch (rbErr: unknown) {
 						const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
-						writeLog(`[ZIP] Failed to roll back runDeaerate: ${rbMsg}`, 'error');
+						writeLog(`[ZIP] Failed to roll back runDeaerate: ${rbMsg}`, 'error', adapter);
 					}
 				}
 
@@ -1079,6 +1131,17 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			}
 			await safeUpdateDisplayState(adapter, localId, true, false);
 			await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), true, true);
+			void recordDecision(adapter, {
+				rule: 'ZIP',
+				outcome: 'applied',
+				channel: 'tcp',
+				target: 'ZIP (deaeration)',
+				requestedValue: safeDurationSeconds,
+				confirmedValue: safeDurationSeconds,
+				summary: isDe
+					? `Zirkulationspumpe über Entlüftungsprogramm für ${safeDurationSeconds} s eingeschaltet.`
+					: `Circulation pump activated via deaeration program for ${safeDurationSeconds} s.`,
+			});
 			return;
 		}
 
@@ -1145,7 +1208,11 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			}
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
-			writeLog(`[ZIP] Hardware write failed during controller ZIP activation (${msg}). Rolling back.`, 'error');
+			writeLog(
+				`[ZIP] Hardware write failed during controller ZIP activation (${msg}). Rolling back.`,
+				'error',
+				adapter,
+			);
 			await restoreOriginalZipConfigInternal(adapter, false);
 			await safeUpdateDisplayState(adapter, localId, false, false);
 			return;
@@ -1157,6 +1224,17 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		});
 		await safeUpdateDisplayState(adapter, localId, true, false);
 		await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), true, true);
+		void recordDecision(adapter, {
+			rule: 'ZIP',
+			outcome: 'applied',
+			channel: 'tcp',
+			target: 'ZIP (controller)',
+			requestedValue: safeDurationSeconds,
+			confirmedValue: safeDurationSeconds,
+			summary: isDe
+				? `Zirkulationspumpe über Regler-Zeitprogramm für ${safeDurationSeconds} s eingeschaltet.`
+				: `Circulation pump activated via controller schedule for ${safeDurationSeconds} s.`,
+		});
 	});
 }
 
@@ -1172,7 +1250,7 @@ export function subscribeMotionSensors(adapter: LuxtronikAdapter): void {
 			if (sensor.oid && typeof sensor.oid === 'string' && sensor.oid.trim() !== '') {
 				adapter.subscribeForeignStates(sensor.oid.trim());
 				if (adapter.isDebugLogActive) {
-					writeLog(`Motion sensor subscribed: ${sensor.name} (${sensor.oid})`, 'info');
+					writeLog(`Motion sensor subscribed: ${sensor.name} (${sensor.oid})`, 'info', adapter);
 				}
 			}
 		}
@@ -1213,6 +1291,7 @@ export async function checkAndHandleMotionSensor(
 				writeLog(
 					`Motion registered at sensor '${matchedSensor.name || id}', but action ignored because it is outside the configured Luxtronik ZIP schedule.`,
 					'debug',
+					adapter,
 				);
 			}
 			return true;
@@ -1228,6 +1307,7 @@ export async function checkAndHandleMotionSensor(
 				writeLog(
 					`Motion registered at sensor '${matchedSensor.name || id}'. Launching or extending circulation pump ZIP macro sequence.`,
 					'debug',
+					adapter,
 				);
 			}
 			await adapter.setState(getDpPath('Activate_Zip'), { val: true, ack: false });
@@ -1236,6 +1316,7 @@ export async function checkAndHandleMotionSensor(
 				writeLog(
 					`Motion registered at sensor '${matchedSensor.name || id}' but circulation pump execution suppressed due to anti-cycling protective interval timer.`,
 					'debug',
+					adapter,
 				);
 			}
 		}
@@ -1263,7 +1344,7 @@ export async function disableHardwareZipTimer(adapter: LuxtronikAdapter): Promis
 
 	if (config.zip_lWP_aktiv === true) {
 		if (adapter.isDebugLogActive) {
-			writeLog('Applying safe hardware defaults for ZIP timers...', 'info');
+			writeLog('Applying safe hardware defaults for ZIP timers...', 'info', adapter);
 		}
 
 		try {
@@ -1295,7 +1376,7 @@ export async function disableHardwareZipTimer(adapter: LuxtronikAdapter): Promis
 			}
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
-			writeLog(`Error applying safe ZIP defaults: ${msg}`, 'error');
+			writeLog(`Error applying safe ZIP defaults: ${msg}`, 'error', adapter);
 		}
 	}
 }

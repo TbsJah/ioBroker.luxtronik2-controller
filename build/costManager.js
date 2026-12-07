@@ -26,7 +26,10 @@ var import_pvManager = require("./pvManager");
 var import_stateMapping = require("./stateMapping");
 const CATEGORIES = ["Total", "Heating", "HotWater", "Cooling"];
 const COST_BUCKET_PREFIX = "hidden.cop_buckets";
+const MIN_PLAUSIBLE_PRICE_EUR = -2;
+const MAX_PLAUSIBLE_PRICE_EUR = 5;
 const ensuredObjectsByAdapter = /* @__PURE__ */ new WeakSet();
+const idleCacheByAdapter = /* @__PURE__ */ new WeakMap();
 function parseNumber(val, fallback) {
   if (typeof val === "number" && Number.isFinite(val)) {
     return val;
@@ -57,29 +60,41 @@ async function readStateNumber(adapter, id) {
   const num = parseNumber(st.val, NaN);
   return Number.isFinite(num) ? num : null;
 }
+function isTargetStateAvailable(adapter, dp) {
+  if (!dp) {
+    return false;
+  }
+  if (!adapter.createdStates || adapter.createdStates.size === 0) {
+    return true;
+  }
+  return adapter.createdStates.has(dp);
+}
 async function ensureCostBucketObjects(adapter) {
   if (ensuredObjectsByAdapter.has(adapter)) {
     return;
   }
   await adapter.setObjectNotExistsAsync("hidden", {
     type: "folder",
-    common: { name: "Internal persistent adapter state" },
+    common: { name: "Hidden System Data" },
     native: {}
   });
   await adapter.setObjectNotExistsAsync(COST_BUCKET_PREFIX, {
-    type: "channel",
-    common: { name: "COP & Cost buckets" },
+    type: "folder",
+    common: { name: "COP Data Buckets" },
     native: {}
   });
-  await adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.cost_last_date`, {
-    type: "state",
-    common: { name: "Last cost rollover date", type: "string", role: "text", read: true, write: false },
-    native: {}
-  });
+  const objectOps = [
+    adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.cost_last_date`, {
+      type: "state",
+      common: { name: "Last cost rollover date", type: "string", role: "text", read: true, write: false },
+      native: {}
+    })
+  ];
   for (const cat of CATEGORIES) {
     const numericIds = [
       `${cat}_cost_absolute`,
       `${cat}_cost_last_power`,
+      `${cat}_cost_last_thermal`,
       `${cat}_cost_start_today`,
       `${cat}_cost_start_month`,
       `${cat}_cost_start_year`,
@@ -91,18 +106,23 @@ async function ensureCostBucketObjects(adapter) {
       `${cat}_cost_thermal_start_year`
     ];
     for (const suffix of numericIds) {
-      await adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.${suffix}`, {
-        type: "state",
-        common: { name: suffix, type: "number", role: "value", read: true, write: false },
-        native: {}
-      });
+      objectOps.push(
+        adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.${suffix}`, {
+          type: "state",
+          common: { name: suffix, type: "number", role: "value", read: true, write: false },
+          native: {}
+        })
+      );
     }
-    await adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`, {
-      type: "state",
-      common: { name: `${cat} 7d cost history`, type: "string", role: "json", read: true, write: false },
-      native: {}
-    });
+    objectOps.push(
+      adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`, {
+        type: "state",
+        common: { name: `${cat} 7d cost history`, type: "string", role: "json", read: true, write: false },
+        native: {}
+      })
+    );
   }
+  await Promise.all(objectOps);
   ensuredObjectsByAdapter.add(adapter);
 }
 async function resolveCurrentPricing(adapter) {
@@ -119,10 +139,10 @@ async function resolveCurrentPricing(adapter) {
       try {
         const st = await adapter.getForeignStateAsync(oid);
         const raw = parseNumber(st == null ? void 0 : st.val, NaN);
-        if (Number.isFinite(raw) && raw >= -2 && raw <= 500) {
-          const unit = cfg.cop_price_unit === "ct" ? "ct" : "eur";
-          const normalizedEur = unit === "ct" ? raw / 100 : raw;
-          gridPriceEur = Math.max(0, normalizedEur);
+        const unit = cfg.cop_price_unit === "ct" ? "ct" : "eur";
+        const normalizedEur = unit === "ct" ? raw / 100 : raw;
+        if (Number.isFinite(normalizedEur) && normalizedEur >= MIN_PLAUSIBLE_PRICE_EUR && normalizedEur <= MAX_PLAUSIBLE_PRICE_EUR) {
+          gridPriceEur = normalizedEur;
         } else {
           usedFallbackPrice = true;
         }
@@ -162,15 +182,15 @@ async function resolveCurrentPricing(adapter) {
   };
 }
 function buildMetrics(costEur, powerKwh, thermalKwh) {
-  const safeCost = Math.max(0, roundTo(costEur, 2));
+  const safeCost = roundTo(costEur, 2);
   const safePower = Math.max(0, roundTo(powerKwh, 2));
   const safeThermal = Math.max(0, roundTo(thermalKwh, 2));
   return {
     costEur: safeCost,
     powerKwh: safePower,
     thermalKwh: safeThermal,
-    heatCostCtPerKwh: safeThermal > 0.05 ? roundTo(Math.max(0, costEur) / safeThermal * 100, 2) : null,
-    avgElecPriceCtPerKwh: safePower > 0.01 ? roundTo(Math.max(0, costEur) / safePower * 100, 2) : null
+    heatCostCtPerKwh: safeThermal > 0.05 ? roundTo(costEur / safeThermal * 100, 2) : null,
+    avgElecPriceCtPerKwh: safePower > 0.01 ? roundTo(costEur / safePower * 100, 2) : null
   };
 }
 function parseHistory(raw) {
@@ -190,7 +210,7 @@ function parseHistory(raw) {
   }
 }
 async function processCostData(adapter) {
-  var _a, _b, _c;
+  var _a, _b, _c, _d, _e;
   const cfg = adapter.config;
   if (cfg.cop_calculation_active !== true || cfg.cop_cost_active !== true) {
     return;
@@ -200,17 +220,36 @@ async function processCostData(adapter) {
     const pricing = await resolveCurrentPricing(adapter);
     const now = /* @__PURE__ */ new Date();
     const todayStr = getLocalDateStr(now);
-    const lastDateState = await adapter.getStateAsync(`${COST_BUCKET_PREFIX}.cost_last_date`);
+    const [lastDateState, ...absValues] = await Promise.all([
+      adapter.getStateAsync(`${COST_BUCKET_PREFIX}.cost_last_date`),
+      ...CATEGORIES.flatMap((cat) => [
+        readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_power_absolute`),
+        readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_thermal_absolute`)
+      ])
+    ]);
     const lastDateStr = typeof (lastDateState == null ? void 0 : lastDateState.val) === "string" ? lastDateState.val.trim() : "";
+    const absByCategory = {};
+    for (let i = 0; i < CATEGORIES.length; i++) {
+      const cat = CATEGORIES[i];
+      absByCategory[cat] = {
+        power: (_a = absValues[i * 2]) != null ? _a : 0,
+        thermal: (_b = absValues[i * 2 + 1]) != null ? _b : 0
+      };
+    }
+    const pricingKey = `${pricing.source}|${pricing.gridPriceEurPerKwh}|${pricing.feedInTariffEurPerKwh}|${pricing.pvTariffActive}|${pricing.currentPvShare}|${pricing.effectivePriceEurPerKwh}|${pricing.usedFallbackPrice}`;
+    const metersKey = CATEGORIES.map((c) => `${absByCategory[c].power}:${absByCategory[c].thermal}`).join("|");
+    const prevCache = idleCacheByAdapter.get(adapter);
+    if (prevCache && lastDateStr === todayStr && prevCache.lastDateStr === todayStr && prevCache.pricingKey === pricingKey && prevCache.metersKey === metersKey) {
+      return;
+    }
     const isNewDay = Boolean(lastDateStr) && lastDateStr !== todayStr;
     const isNewMonth = isNewDay && lastDateStr.slice(0, 7) !== todayStr.slice(0, 7);
     const isNewYear = isNewDay && lastDateStr.slice(0, 4) !== todayStr.slice(0, 4);
     const categoryResults = {};
     for (const cat of CATEGORIES) {
       const [
-        absPower,
-        absThermal,
         prevPower,
+        prevThermal,
         prevCost,
         startCostToday,
         startCostMonth,
@@ -223,9 +262,8 @@ async function processCostData(adapter) {
         startThermalYear,
         historyState
       ] = await Promise.all([
-        readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_power_absolute`),
-        readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_thermal_absolute`),
         readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_last_power`),
+        readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_last_thermal`),
         readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_absolute`),
         readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_start_today`),
         readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_start_month`),
@@ -238,8 +276,8 @@ async function processCostData(adapter) {
         readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_year`),
         adapter.getStateAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`)
       ]);
-      const curPower = absPower != null ? absPower : 0;
-      const curThermal = absThermal != null ? absThermal : 0;
+      const curPower = absByCategory[cat].power;
+      const curThermal = absByCategory[cat].thermal;
       const baseCost = prevCost != null ? prevCost : 0;
       const deltaPower = prevPower !== null && curPower > prevPower ? curPower - prevPower : 0;
       const deltaCost = deltaPower * pricing.effectivePriceEurPerKwh;
@@ -261,16 +299,16 @@ async function processCostData(adapter) {
       } else if (isNewDay) {
         cStartToday = baseCost;
         pStartToday = prevPower != null ? prevPower : curPower;
-        tStartToday = curThermal;
+        tStartToday = prevThermal != null ? prevThermal : curThermal;
         if (isNewMonth) {
           cStartMonth = baseCost;
           pStartMonth = prevPower != null ? prevPower : curPower;
-          tStartMonth = curThermal;
+          tStartMonth = prevThermal != null ? prevThermal : curThermal;
         }
         if (isNewYear) {
           cStartYear = baseCost;
           pStartYear = prevPower != null ? prevPower : curPower;
-          tStartYear = curThermal;
+          tStartYear = prevThermal != null ? prevThermal : curThermal;
         }
         history.push({
           date: todayStr,
@@ -293,6 +331,10 @@ async function processCostData(adapter) {
         }),
         adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_last_power`, {
           val: curPower,
+          ack: true
+        }),
+        adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_last_thermal`, {
+          val: curThermal,
           ack: true
         }),
         adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_start_today`, {
@@ -338,7 +380,7 @@ async function processCostData(adapter) {
           })
         ] : []
       ]);
-      const oldest7d = (_a = history[0]) != null ? _a : { cost: cStartToday, power: pStartToday, thermal: tStartToday };
+      const oldest7d = (_c = history[0]) != null ? _c : { cost: cStartToday, power: pStartToday, thermal: tStartToday };
       categoryResults[cat] = {
         today: buildMetrics(nextCost - cStartToday, curPower - pStartToday, curThermal - tStartToday),
         "7d": buildMetrics(nextCost - oldest7d.cost, curPower - oldest7d.power, curThermal - oldest7d.thermal),
@@ -363,41 +405,46 @@ async function processCostData(adapter) {
     const dpHeatMonth = (0, import_stateMapping.getDpPath)("heat_cost_per_kwh_month");
     const dpSummary = (0, import_stateMapping.getDpPath)("cost_summary_json");
     const writes = [];
-    if (dpCostToday) {
+    if (isTargetStateAvailable(adapter, dpCostToday)) {
       writes.push(
         adapter.setStateChangedAsync(dpCostToday, { val: categoryResults.Total.today.costEur, ack: true })
       );
     }
-    if (dpCostMonth) {
+    if (isTargetStateAvailable(adapter, dpCostMonth)) {
       writes.push(
         adapter.setStateChangedAsync(dpCostMonth, { val: categoryResults.Total.month.costEur, ack: true })
       );
     }
-    if (dpCostYear) {
+    if (isTargetStateAvailable(adapter, dpCostYear)) {
       writes.push(
         adapter.setStateChangedAsync(dpCostYear, { val: categoryResults.Total.year.costEur, ack: true })
       );
     }
-    if (dpHeatToday) {
+    if (isTargetStateAvailable(adapter, dpHeatToday)) {
       writes.push(
         adapter.setStateChangedAsync(dpHeatToday, {
-          val: (_b = categoryResults.Total.today.heatCostCtPerKwh) != null ? _b : 0,
+          val: (_d = categoryResults.Total.today.heatCostCtPerKwh) != null ? _d : 0,
           ack: true
         })
       );
     }
-    if (dpHeatMonth) {
+    if (isTargetStateAvailable(adapter, dpHeatMonth)) {
       writes.push(
         adapter.setStateChangedAsync(dpHeatMonth, {
-          val: (_c = categoryResults.Total.month.heatCostCtPerKwh) != null ? _c : 0,
+          val: (_e = categoryResults.Total.month.heatCostCtPerKwh) != null ? _e : 0,
           ack: true
         })
       );
     }
-    if (dpSummary) {
+    if (isTargetStateAvailable(adapter, dpSummary)) {
       writes.push(adapter.setStateChangedAsync(dpSummary, { val: JSON.stringify(summary), ack: true }));
     }
     await Promise.all(writes);
+    idleCacheByAdapter.set(adapter, {
+      lastDateStr: todayStr,
+      pricingKey,
+      metersKey
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`[Cost] Error processing time-weighted energy costs: ${msg}`, "error", adapter);

@@ -234,21 +234,12 @@ async function cleanupStates(adapter, cachedObjects) {
 async function cleanupEmptyFolders(adapter, cachedObjects) {
   try {
     const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
-    const allIds = Object.keys(objects);
-    const folderIds = allIds.filter((id) => {
+    const folderIds = Object.keys(objects).filter((id) => {
       var _a;
       const type = (_a = objects[id]) == null ? void 0 : _a.type;
       return type === "channel" || type === "folder" || type === "device";
     });
     folderIds.sort((a, b) => b.length - a.length);
-    const existingParents = /* @__PURE__ */ new Set();
-    for (const id of allIds) {
-      let parent = id;
-      while (parent.includes(".")) {
-        parent = parent.substring(0, parent.lastIndexOf("."));
-        existingParents.add(parent);
-      }
-    }
     let deletedCount = 0;
     for (const fullId of folderIds) {
       if (fullId === adapter.namespace) {
@@ -258,7 +249,9 @@ async function cleanupEmptyFolders(adapter, cachedObjects) {
       if (isProtectedDynamicId(localId)) {
         continue;
       }
-      if (!existingParents.has(fullId)) {
+      const prefix = `${fullId}.`;
+      const hasChildren = Object.keys(objects).some((id) => id.startsWith(prefix));
+      if (!hasChildren) {
         try {
           await adapter.delObjectAsync(localId);
         } catch {

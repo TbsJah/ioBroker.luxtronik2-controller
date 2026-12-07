@@ -33,12 +33,29 @@ const DEFAULT_MAX_DECISION_ENTRIES = 100;
 const DEFAULT_DECISION_RETENTION_HOURS = 48;
 const MIN_DECISION_ENTRIES = 10;
 const MAX_ALLOWED_DECISION_ENTRIES = 500;
+function parseOptionalInt(val) {
+  if (val === void 0 || val === null) {
+    return null;
+  }
+  if (typeof val === "number") {
+    return Number.isFinite(val) ? Math.round(val) : null;
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed === "") {
+      return null;
+    }
+    const parsed = Number(trimmed.replace(",", "."));
+    return Number.isFinite(parsed) ? Math.round(parsed) : null;
+  }
+  return null;
+}
 function getDecisionLogLimits(adapter) {
   const cfg = adapter.config;
-  const rawMax = Number(cfg.decision_log_max_entries);
-  const maxEntries = Number.isFinite(rawMax) ? Math.min(MAX_ALLOWED_DECISION_ENTRIES, Math.max(MIN_DECISION_ENTRIES, Math.round(rawMax))) : DEFAULT_MAX_DECISION_ENTRIES;
-  const rawHours = Number(cfg.decision_log_retention_hours);
-  const retentionHours = Number.isFinite(rawHours) ? Math.min(720, Math.max(0, Math.round(rawHours))) : DEFAULT_DECISION_RETENTION_HOURS;
+  const rawMax = parseOptionalInt(cfg.decision_log_max_entries);
+  const maxEntries = rawMax !== null ? Math.min(MAX_ALLOWED_DECISION_ENTRIES, Math.max(MIN_DECISION_ENTRIES, rawMax)) : DEFAULT_MAX_DECISION_ENTRIES;
+  const rawHours = parseOptionalInt(cfg.decision_log_retention_hours);
+  const retentionHours = rawHours !== null ? Math.min(720, Math.max(0, rawHours)) : DEFAULT_DECISION_RETENTION_HOURS;
   return { maxEntries, retentionMs: retentionHours * 3600 * 1e3 };
 }
 function pruneDecisionEntries(entries, maxEntries, retentionMs, now) {
@@ -74,7 +91,7 @@ async function initDecisionLog(adapter) {
       const parsed = JSON.parse(existing.val);
       if (Array.isArray(parsed)) {
         const validEntries = parsed.filter(
-          (item) => Boolean(item) && typeof item === "object" && typeof item.ts === "number" && typeof item.summary === "string"
+          (item) => Boolean(item) && typeof item === "object" && typeof item.ts === "number" && Number.isFinite(item.ts) && typeof item.summary === "string"
         );
         const { maxEntries, retentionMs } = getDecisionLogLimits(adapter);
         state.entries = pruneDecisionEntries(validEntries, maxEntries, retentionMs, Date.now());

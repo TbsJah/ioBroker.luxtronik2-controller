@@ -95,15 +95,16 @@ export function getDpPath(key: keyof typeof STATE_MAPPING): string {
 }
 
 /**
- * Sucht die luxId basierend auf dem Namen/Key im Mapping.
+ * Sucht die numerische luxId basierend auf dem Namen/Key im Mapping.
  *
  * @param key Der Schlüssel des Datenpunkts im Mapping.
- * @returns Die luxWriteId als Zahl, oder -1 wenn nicht gefunden.
+ * @returns Die luxWriteId als Zahl, oder -1 wenn nicht gefunden oder nicht numerisch.
  */
 export function getLuxIdByKey(key: string): number {
 	const entry = STATE_MAPPING[key];
-	if (entry && entry.luxWriteId) {
-		return parseInt(entry.luxWriteId, 10);
+	if (entry?.luxWriteId && /^\d+$/.test(entry.luxWriteId.trim())) {
+		const parsed = parseInt(entry.luxWriteId.trim(), 10);
+		return Number.isFinite(parsed) ? parsed : -1;
 	}
-	return -1; // Nicht gefunden
+	return -1;
 }

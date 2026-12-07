@@ -1,7 +1,7 @@
 import type { AdapterInstance } from '@iobroker/adapter-core';
 import { ERROR_CODES, HP_TYPES, OUTAGE_CODES, STATE_HEATING, STATE_LINE_1, STATE_LINE_2, STATE_LINE_3 } from './codes';
 import { writeLog } from './logger';
-import { getValidatedCustomStates, parseCustomFactor } from './objectManager';
+import { getValidatedCustomStates } from './objectManager';
 import { getDpPath, getLuxIdByKey } from './stateMapping';
 
 const SUM_ZERO_RESET_CONFIRM_POLLS = 3;
@@ -27,6 +27,11 @@ function getTimerCacheMap(adapter: AdapterInstance): Map<string, string> {
 		timerTableJsonCache.set(adapter, map);
 	}
 	return map;
+}
+
+function resolveLuxId(key: string, fallback: number): number {
+	const id = getLuxIdByKey(key);
+	return id >= 0 ? id : fallback;
 }
 
 function readFiniteNonNegative(state: ioBroker.State | null | undefined): number | null {
@@ -290,7 +295,7 @@ async function updateHistory(
 		const jsonStr = JSON.stringify(cleanList);
 
 		const result = await adapter.setStateChangedAsync(targetStateId, { val: jsonStr, ack: true });
-		if (result && (result as any).numChanges > 0) {
+		if (result) {
 			writeLog(`History for ${targetStateId} updated from raw data.`, 'info', adapter);
 		}
 	} catch (err: unknown) {
@@ -435,6 +440,7 @@ export async function updateStatusStrings(
 		const temperature_target_return = (rawValues[getLuxIdByKey('temperature_target_return')] ?? 15) / 10;
 
 		const Parallelverschiebung = (rawParams[getLuxIdByKey('heating_temperature')] ?? 0) / 10;
+		const isAtHeatingLimit = HeatingLimit === 1 && Mitteltemperatur >= thresholdHeatingLimit;
 
 		let heatingStr = stateHeatingMap[opStateHeatingVal] || `Unknown (${opStateHeatingVal})`;
 
@@ -443,7 +449,7 @@ export async function updateStatusStrings(
 		} else if (opStateHeatingVal === 4) {
 			heatingStr += ` (Target 20 °C)`;
 		} else if (opStateHeatingVal === 0 || opStateHeatingVal === 1) {
-			if (HeatingLimit === 1 && Mitteltemperatur > thresholdHeatingLimit) {
+			if (isAtHeatingLimit) {
 				if (Außentemperatur < 10) {
 					const textFrost = lang === 'de' ? 'Frostschutz' : 'Frost protection';
 					heatingStr = `${textFrost} ${temperature_target_return} °C`;
@@ -467,7 +473,7 @@ export async function updateStatusStrings(
 				}
 			}
 
-			if (Parallelverschiebung !== 0 && !(HeatingLimit === 1 && Mitteltemperatur > thresholdHeatingLimit)) {
+			if (Parallelverschiebung !== 0 && !isAtHeatingLimit) {
 				const vorzeichen = Parallelverschiebung > 0 ? '+' : '';
 				heatingStr += ` (Offset ${vorzeichen}${Parallelverschiebung} °C)`;
 			}
@@ -559,9 +565,9 @@ export async function updateStatusStrings(
 		}
 
 		const coolingOpMode = rawParams[getLuxIdByKey('cooling_operation_mode')];
-		const coolingReleaseTemp = (rawParams[getLuxIdByKey('cooling_release_temperature') ?? 110] ?? 0) / 10;
+		const coolingReleaseTemp = (rawParams[resolveLuxId('cooling_release_temperature', 110)] ?? 0) / 10;
 
-		const rawFreigabe = rawValues[getLuxIdByKey('ID_WEB_FreigabKuehl') ?? 146];
+		const rawFreigabe = rawValues[resolveLuxId('ID_WEB_FreigabKuehl', 146)];
 		const isReleased = rawFreigabe === 1 || String(rawFreigabe).toLowerCase() === 'true';
 
 		const currentStateCode = rawValues[getLuxIdByKey('WP_BZ_akt')];
@@ -750,7 +756,7 @@ export async function updateCustomStates(
 			(adapter.config as unknown as Record<string, unknown>).custom_states,
 		);
 		for (const entry of validatedStates) {
-			const { config: custom, luxId, stateId } = entry;
+			const { config: custom, luxId, stateId, parsedFactor } = entry;
 			const rawArray = custom.source === 'parameter' ? rawParams : rawValues;
 			const rawVal = rawArray[luxId];
 
@@ -761,7 +767,7 @@ export async function updateCustomStates(
 			let finalVal: string | number | boolean;
 
 			if (custom.type === 'number') {
-				const factor = parseCustomFactor(custom.factor);
+				const factor = parsedFactor ?? 1;
 				finalVal = Math.round(Number(rawVal) * factor * 10000) / 10000;
 			} else if (custom.type === 'boolean') {
 				finalVal = rawVal === 1 || String(rawVal).toLowerCase() === 'true';
@@ -776,8 +782,7 @@ export async function updateCustomStates(
 				finalVal = String(rawVal);
 			}
 
-			const fullStateId = `${adapter.namespace}.${stateId}`;
-			await adapter.setForeignStateChangedAsync(fullStateId, finalVal, true);
+			await adapter.setStateChangedAsync(stateId, finalVal, true);
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);

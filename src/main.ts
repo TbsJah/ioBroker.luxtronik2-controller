@@ -5,8 +5,12 @@ import * as utils from '@iobroker/adapter-core';
 import * as schedule from 'node-schedule';
 import { handleZwangsheizen, handleZwangswarmwasser } from './actionHandlers';
 import { initAutoBackup, stopAutoBackup } from './backupManager';
+import { generatePvPreviewSvg, validateAdapterConfig } from './configValidator';
 import { dateStringToUnixSeconds, formatTimerSecondsToTime, timeStringToSeconds } from './convert';
 import { processCopData } from './copManager';
+import { clearDecisionLog, initDecisionLog, isSimulationMode, recordDecision } from './decisionLogger';
+import { HeatingCircuitManager } from './heatingCircuitManager';
+import { syncHistoryLogging } from './historyConfigurator';
 import { handleHupOptimization } from './hupManager';
 import { initLogger, runWithLoggerContext, setCustomDebug, unregisterLogger, writeLog } from './logger';
 import { ModbusManager } from './modbusManager';
@@ -25,7 +29,6 @@ import {
 	getValidatedCustomStates,
 	isStateEnabled,
 } from './objectManager';
-
 import {
 	evaluatePvBoost,
 	forceResetPvBoost,
@@ -35,10 +38,6 @@ import {
 	isPvBoostActive,
 	isPvWaitingForCycleEnd,
 } from './pvManager';
-
-import { generatePvPreviewSvg, validateAdapterConfig } from './configValidator';
-import { HeatingCircuitManager } from './heatingCircuitManager';
-import { syncHistoryLogging } from './historyConfigurator';
 import { dumpAllRawToLog, queueWrite, readAllRaw } from './rawFunctions';
 import { STATE_MAPPING, getDpPath } from './stateMapping';
 import { generateHeatCurveSVG } from './svgGenerator';
@@ -65,8 +64,6 @@ import {
 	stopZipAndDeaeration,
 	subscribeMotionSensors,
 } from './zipManager';
-
-import { clearDecisionLog, initDecisionLog, isSimulationMode, recordDecision } from './decisionLogger';
 
 const ENERGY_RESET_CONFIRM_POLLS = 3;
 const SHUTDOWN_TIMEOUT_MS = 4000;
@@ -170,17 +167,17 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				if (obj.message && typeof obj.message === 'object') {
 					const msg = obj.message as Record<string, any>;
 					if (msg.fusspunkt !== undefined) {
-						fp = parseFloat(msg.fusspunkt);
+						fp = parseFloat(String(msg.fusspunkt).replace(',', '.'));
 					}
 					if (msg.endpunkt !== undefined) {
-						ep = parseFloat(msg.endpunkt);
+						ep = parseFloat(String(msg.endpunkt).replace(',', '.'));
 					}
 				}
 
-				if (isNaN(fp)) {
+				if (!Number.isFinite(fp)) {
 					fp = 21.7;
 				}
-				if (isNaN(ep)) {
+				if (!Number.isFinite(ep)) {
 					ep = 23.0;
 				}
 
@@ -260,7 +257,11 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 			config.zip_control_mode = migratedMode;
 			configUpdated = true;
-			writeLog(`[Migration] Updated zip_control_mode to '${migratedMode}' based on legacy settings.`, 'info');
+			writeLog(
+				`[Migration] Updated zip_control_mode to '${migratedMode}' based on legacy settings.`,
+				'info',
+				this,
+			);
 		}
 
 		if (config.operation_mode === undefined) {
@@ -278,7 +279,11 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				config.operation_mode = 'readonly';
 			}
 			configUpdated = true;
-			writeLog(`[Migration] Set operation_mode to '${config.operation_mode}' based on legacy settings.`, 'info');
+			writeLog(
+				`[Migration] Set operation_mode to '${config.operation_mode}' based on legacy settings.`,
+				'info',
+				this,
+			);
 		}
 
 		const shouldModbusBeActive = config.operation_mode === 'modbus';
@@ -297,7 +302,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					await this.setForeignObject(`system.adapter.${this.namespace}`, obj);
 				}
 			} catch (err: any) {
-				writeLog(`[Migration] Failed to save updated config: ${err.message}`, 'error');
+				writeLog(`[Migration] Failed to save updated config: ${err.message}`, 'error', this);
 			}
 		}
 		// =========================================================
@@ -306,7 +311,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		const port = config.port || 8889;
 
 		await this.setState('info.connection', { val: false, ack: true });
-		writeLog(`Connecting to heat pump at ${ip}:${port}...`, 'info');
+		writeLog(`Connecting to heat pump at ${ip}:${port}...`, 'info', this);
 
 		if (config.filter_visibility !== false) {
 			try {
@@ -315,6 +320,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					writeLog(
 						`Successfully loaded ${this.currentVisibilities.length} visibility flags from heat pump.`,
 						'debug',
+						this,
 					);
 				}
 
@@ -360,16 +366,18 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 							writeLog(
 								`[Visibility] Heat pump reported Visi[5]=0, but cooling detected via ${detectReason}. Keeping cooling datapoints visible.`,
 								'info',
+								this,
 							);
 						}
 					} catch (checkErr: any) {
-						writeLog(`[Visibility] Optional cooling detection skipped: ${checkErr.message}`, 'debug');
+						writeLog(`[Visibility] Optional cooling detection skipped: ${checkErr.message}`, 'debug', this);
 					}
 				}
 			} catch (err: any) {
 				writeLog(
 					`Could not load visibility flags (Command 3005). Assuming all parameters are visible. Error: ${err.message}`,
 					'warn',
+					this,
 				);
 				this.currentVisibilities = [];
 			}
@@ -395,19 +403,21 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			writeLog(
 				'🔒 Operating Mode: READ-ONLY. All hardware write operations and optimizations are disabled.',
 				'info',
+				this,
 			);
 			await this.setState(getDpPath('Regelung_Aktiv'), { val: false, ack: true });
 		} else if (config.operation_mode === 'simulation') {
 			writeLog(
 				'🧪 Operating Mode: SIMULATION / DRY-RUN. Automation rules run live, all hardware writes are blocked and logged to decision_log_json.',
 				'info',
+				this,
 			);
 			await this.setState(getDpPath('Regelung_Aktiv'), { val: config.regelung_aktiv === true, ack: true });
 		} else if (config.operation_mode === 'modbus') {
-			writeLog('⚡ Operating Mode: READ/WRITE WITH MODBUS TCP (Hybrid).', 'info');
+			writeLog('⚡ Operating Mode: READ/WRITE WITH MODBUS TCP (Hybrid).', 'info', this);
 			await this.setState(getDpPath('Regelung_Aktiv'), { val: config.regelung_aktiv === true, ack: true });
 		} else {
-			writeLog('✍️ Operating Mode: READ/WRITE WITHOUT MODBUS (Native TCP Port 8889).', 'info');
+			writeLog('✍️ Operating Mode: READ/WRITE WITHOUT MODBUS (Native TCP Port 8889).', 'info', this);
 			await this.setState(getDpPath('Regelung_Aktiv'), { val: config.regelung_aktiv === true, ack: true });
 		}
 
@@ -426,7 +436,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		// --- MODBUS HYBRID INITIALISIERUNG (Vor ZIP-Init, PV-Init und updateData!) ---
 		this.modbusManager = new ModbusManager(this);
 		if (!isReadOnly && config.modbus_active) {
-			writeLog('Checking Modbus TCP availability for hybrid operations...', 'info');
+			writeLog('Checking Modbus TCP availability for hybrid operations...', 'info', this);
 			await this.modbusManager.checkAvailability();
 		}
 
@@ -475,18 +485,21 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			writeLog(
 				`Configured polling interval ('${String(rawInterval)}') is not a valid number. Falling back to 45 seconds.`,
 				'warn',
+				this,
 			);
 		} else if (intervalSeconds < 10) {
 			intervalSeconds = 10;
 			writeLog(
 				'Configured polling interval was too short. Forced to minimum threshold of 10 seconds for protection.',
 				'warn',
+				this,
 			);
 		} else if (intervalSeconds > 3600) {
 			intervalSeconds = 3600;
 			writeLog(
 				'Configured polling interval exceeded maximum boundary. Restricted to 3600 seconds to prevent overflow issues.',
 				'warn',
+				this,
 			);
 		}
 
@@ -499,12 +512,17 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				void checkFirmwareUpdate(this);
 			}, 15000);
 
-			const cronString = config.update_check_cron || '0 12 * * *';
+			const cronString = String(config.update_check_cron || '0 12 * * *').trim();
 			try {
-				this.updateCronJob = schedule.scheduleJob(cronString, () => {
+				const job = schedule.scheduleJob(cronString, () => {
 					this.log.info('Führe geplante Firmware-Update-Prüfung aus (Cron)...');
 					void checkFirmwareUpdate(this);
 				});
+				if (!job) {
+					this.log.error(`Ungültiger Cron-Ausdruck für die Firmware-Update-Prüfung: '${cronString}'.`);
+				} else {
+					this.updateCronJob = job;
+				}
 			} catch (err: any) {
 				this.log.error(`Fehler beim Einrichten des Firmware-Update-Crons (${cronString}): ${err.message}`);
 			}
@@ -579,7 +597,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			}
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
-			writeLog(`Error updating adapter override status states: ${msg}`, 'debug');
+			writeLog(`Error updating adapter override status states: ${msg}`, 'debug', this);
 		}
 	}
 
@@ -645,7 +663,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 		if (typeof val === 'number' && !Number.isFinite(val)) {
 			const msg = `syncConfigValue: Refusing to sync non-finite value (${String(val)}) for ${mappingKey}.`;
-			writeLog(msg, 'warn');
+			writeLog(msg, 'warn', this);
 			throw new Error(msg);
 		}
 		const definition = STATE_MAPPING[mappingKey];
@@ -681,7 +699,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 		if (typeof valueToWrite === 'number' && !Number.isFinite(valueToWrite)) {
 			const msg = `syncConfigValue: Calculated hardware value for ${mappingKey} is not finite (${String(valueToWrite)}). Aborting write.`;
-			writeLog(msg, 'warn');
+			writeLog(msg, 'warn', this);
 			throw new Error(msg);
 		}
 
@@ -706,7 +724,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 		if (!state || state.val !== val || hardwareOutOfSync) {
 			if (this.isDebugLogActive) {
-				writeLog(`Writing value directly into heat pump controller: ${mappingKey} = ${val}`, 'info');
+				writeLog(`Writing value directly into heat pump controller: ${mappingKey} = ${val}`, 'info', this);
 			}
 
 			const hasModbusTarget = isModbusEnabled && Boolean(definition.modbus);
@@ -729,7 +747,11 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					await new Promise(r => global.setTimeout(r, 200));
 				} catch (err: unknown) {
 					const msg = err instanceof Error ? err.message : String(err);
-					writeLog(`Failed to transmit ${mappingKey} to the heat pump hardware interface: ${msg}`, 'error');
+					writeLog(
+						`Failed to transmit ${mappingKey} to the heat pump hardware interface: ${msg}`,
+						'error',
+						this,
+					);
 					throw err instanceof Error ? err : new Error(msg);
 				}
 			} else {
@@ -755,11 +777,15 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			if (!state || state.val !== val) {
 				await this.setState(id, { val: val, ack: ack });
 				if (this.isDebugLogActive) {
-					writeLog(`Applying specific update for local state ${id}: ${val}`, 'debug');
+					writeLog(`Applying specific update for local state ${id}: ${val}`, 'debug', this);
 				}
 			}
 		} catch (err: any) {
-			writeLog(`Error occurred during setOwnStateIfDifferent operation for state ${id}: ${err.message}`, 'error');
+			writeLog(
+				`Error occurred during setOwnStateIfDifferent operation for state ${id}: ${err.message}`,
+				'error',
+				this,
+			);
 		}
 	}
 
@@ -847,7 +873,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			}
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
-			writeLog(`Failed to apply the baseline idle configuration defaults: ${msg}`, 'error');
+			writeLog(`Failed to apply the baseline idle configuration defaults: ${msg}`, 'error', this);
 		} finally {
 			await this.updateAdapterOverrideStates();
 		}
@@ -975,7 +1001,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	/**
 	 * Aktiviert eine temporäre Heizungsanhebung (Takt-Optimierung, Takt-Verlängerung, Vorheizen oder Zwangsheizen)
 	 * über die Parallelverschiebung (`heating_temperature`) mit automatischem, relativem Offset.
-	 * Setzt `forcedHeatingBoostActive` erst nach bestätigtem Schreiben auf die Hardware.
+	 * Setzt `forcedHeatingBoostActive` erst nach bestätigtem Schreiben auf die Hardware (nicht im Simulationsmodus).
 	 *
 	 * @param reason - Optionaler Kontext für das Debug-Log.
 	 * @param deltaK - Relative Anhebung in Kelvin über dem Basis-Offset (z.B. Hysterese + 0.5 K).
@@ -1003,28 +1029,37 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			return;
 		}
 
+		const isSim = isSimulationMode(this);
+		const usesModbusHz = Boolean(
+			this.modbusManager?.isAvailable && config.modbus_active && config.sync_modbus_holding_23 === true,
+		);
+
 		await this.syncConfigValue('heating_temperature', targetOffset);
 		await recordDecision(this, {
 			rule: reason === 'ForcedHeating' ? 'Action' : 'CycleOpt',
-			outcome: isSimulationMode(this) ? 'simulated' : 'applied',
-			channel: isSimulationMode(this) ? 'simulation' : this.isShiModbusActive() ? 'modbus' : 'tcp',
+			outcome: isSim ? 'simulated' : 'applied',
+			channel: isSim ? 'simulation' : usesModbusHz ? 'modbus' : 'tcp',
 			target: 'heating_temperature',
 			requestedValue: targetOffset,
-			confirmedValue: isSimulationMode(this) ? null : targetOffset,
+			confirmedValue: isSim ? null : targetOffset,
 			summary:
 				(this.config as unknown as Record<string, unknown>).language === 'de'
-					? `${isSimulationMode(this) ? 'Würde Heiztakt anheben' : 'Heiztakt angehoben'} (${reason}): Parallelverschiebung auf +${targetOffset} K.`
-					: `${isSimulationMode(this) ? 'Would boost heating cycle' : 'Heating cycle boosted'} (${reason}): Offset set to +${targetOffset} K.`,
+					? `${isSim ? 'Würde Heiztakt anheben' : 'Heiztakt angehoben'} (${reason}): Parallelverschiebung auf +${targetOffset} K.`
+					: `${isSim ? 'Would boost heating cycle' : 'Heating cycle boosted'} (${reason}): Offset set to +${targetOffset} K.`,
 			metrics: { deltaK: deltaK ?? 0, targetOffset },
 		});
-		this.forcedHeatingBoostActive = true;
-		this.forcedHeatingReason = reason;
-		await this.updateAdapterOverrideStates();
+
+		if (!isSim) {
+			this.forcedHeatingBoostActive = true;
+			this.forcedHeatingReason = reason;
+			await this.updateAdapterOverrideStates();
+		}
 
 		if (this.isDebugLogActive) {
 			writeLog(
-				`[${reason}] Setting dynamic heating offset to +${targetOffset} K (base: ${baseOffset} K, delta: +${deltaK} K, SHI: ${this.isShiModbusActive()}).`,
+				`[${reason}] ${isSim ? '[SIMULATION] Would set' : 'Setting'} dynamic heating offset to +${targetOffset} K (base: ${baseOffset} K, delta: +${deltaK} K, SHI: ${this.isShiModbusActive()}).`,
 				'info',
+				this,
 			);
 		}
 	}
@@ -1071,7 +1106,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		await this.updateAdapterOverrideStates();
 
 		if (this.isDebugLogActive) {
-			writeLog(`[CycleOpt] Resetting temporary heating offset back to ${baseOffset} K.`, 'info');
+			writeLog(`[CycleOpt] Resetting temporary heating offset back to ${baseOffset} K.`, 'info', this);
 		}
 	}
 
@@ -1093,7 +1128,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		const fallbackWw = parseFloat(String(config.sync_warmwater_target_temperature ?? 54).replace(',', '.')) || 54;
 		const nextOriginalTarget = config.idle_defaults_aktiv === true ? fallbackWw : wwSoll;
 
-		let forceSoll = wwIst + wwHysterese + 1.5;
+		// Niemals unter den aktuellen Sollwert absenken
+		let forceSoll = Math.max(wwSoll, wwIst + wwHysterese + 1.5);
 
 		if (isPvBoostActive(this)) {
 			const boostWw = parseFloat(String(config.pv_boost_ww ?? 0).replace(',', '.')) || 0;
@@ -1102,20 +1138,26 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		}
 
 		forceSoll = Math.min(70, Math.max(30, Math.round(forceSoll * 10) / 10));
+
+		const isSim = isSimulationMode(this);
+		const usesModbusWw = Boolean(
+			this.modbusManager?.isAvailable && config.modbus_active && config.sync_modbus_holding_5 === true,
+		);
+
 		await this.syncConfigValue('temperature_hot_water_target', forceSoll);
 		await recordDecision(this, {
 			rule: 'CycleOpt',
-			outcome: isSimulationMode(this) ? 'simulated' : 'applied',
-			channel: isSimulationMode(this) ? 'simulation' : 'tcp',
+			outcome: isSim ? 'simulated' : 'applied',
+			channel: isSim ? 'simulation' : usesModbusWw ? 'modbus' : 'tcp',
 			target: 'temperature_hot_water_target',
 			requestedValue: forceSoll,
-			confirmedValue: isSimulationMode(this) ? null : forceSoll,
+			confirmedValue: isSim ? null : forceSoll,
 			summary:
 				(this.config as unknown as Record<string, unknown>).language === 'de'
-					? `${isSimulationMode(this) ? 'Würde Warmwasser ankoppeln' : 'Warmwasser angekoppelt'}: Zieltemperatur temporär auf ${forceSoll} °C.`
-					: `${isSimulationMode(this) ? 'Would couple hot water' : 'Hot water coupled'}: Target temporarily set to ${forceSoll} °C.`,
+					? `${isSim ? 'Würde Warmwasser ankoppeln' : 'Warmwasser angekoppelt'}: Zieltemperatur temporär auf ${forceSoll} °C.`
+					: `${isSim ? 'Would couple hot water' : 'Hot water coupled'}: Target temporarily set to ${forceSoll} °C.`,
 		});
-		if (this.forcedWwOriginalTarget === null) {
+		if (!isSim && this.forcedWwOriginalTarget === null) {
 			this.forcedWwOriginalTarget = nextOriginalTarget;
 		}
 		await this.updateAdapterOverrideStates();
@@ -1184,7 +1226,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 			// Regelung benötigt zwingend frische Live-Telemetrie aus CMD 3004
 			if (rawValues.length === 0) {
-				writeLog('Skipping optimization schedule: No fresh live telemetry (CMD 3004) available.', 'warn');
+				writeLog('Skipping optimization schedule: No fresh live telemetry (CMD 3004) available.', 'warn', this);
 				return;
 			}
 
@@ -1447,6 +1489,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 								writeLog(
 									`[CycleOpt-Extend] DHW window opened (WW: ${wwIst}/${wwSoll}°C). Seamless handover to DHW triggered.`,
 									'info',
+									this,
 								);
 							}
 						} else if (extendExpired || !wwAllowedSoon || !hasValidWwNeed || !heatingAllowed || !vd1) {
@@ -1454,6 +1497,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 								writeLog(
 									`[CycleOpt-Extend] Ending heating cycle extension (expired=${extendExpired}, wwSoon=${wwAllowedSoon}, wwNeed=${hasValidWwNeed}, heatingAllowed=${heatingAllowed}, vd1=${vd1}).`,
 									'info',
+									this,
 								);
 							}
 							await this.resetForcedHeatingBoost();
@@ -1485,11 +1529,14 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						) {
 							await this.syncConfigValue('Heizen_nach_Wasser', false);
 							await this.activateForcedHeatingBoost('CycleOpt-Extend', dynamicDeltaK);
-							this.forcedHeatingExtendStartTs = Date.now();
+							if (!isSimulationMode(this)) {
+								this.forcedHeatingExtendStartTs = Date.now();
+							}
 							if (this.isDebugLogActive) {
 								writeLog(
 									`[CycleOpt-Extend] Extending running heating cycle until DHW lock ends (RL: ${ruecklauf}/${ruecklaufSoll}°C, WW: ${wwIst}/${wwSoll}°C, Offset: +${dynamicDeltaK}K).`,
 									'info',
+									this,
 								);
 							}
 						} else if (!rlZielErreicht && !nachWasser && config.Heating_after_warmwater === true) {
@@ -1540,6 +1587,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 							writeLog(
 								`[CycleOpt] Pre-starting heating before WW (WW: ${wwIst}/${wwSoll}°C, Hyst: ${wwHysterese}K, RL: ${ruecklauf}/${ruecklaufSoll}°C, Offset: +${dynamicDeltaK}K).`,
 								'info',
+								this,
 							);
 						}
 						await this.activateForcedHeatingBoost('CycleOpt-PreHeat', dynamicDeltaK);
@@ -1550,7 +1598,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			}
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
-			writeLog(`Error occurred during runOptimizationSchedule loop execution: ${msg}`, 'error');
+			writeLog(`Error occurred during runOptimizationSchedule loop execution: ${msg}`, 'error', this);
 		} finally {
 			await this.updateAdapterOverrideStates();
 		}
@@ -1639,13 +1687,14 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				this.telemetryErrorCount = 0;
 				this.offlineNotified = false;
 				await this.setStateChangedAsync('info.connection', { val: true, ack: true });
-				await this.setState('info.lastUpdate', { val: new Date().toISOString(), ack: true });
+				await this.setState('info.lastUpdate', { val: Date.now(), ack: true });
 			} else {
 				this.telemetryErrorCount++;
 				this.errorCount++;
 				writeLog(
 					`Partial poll (${this.telemetryErrorCount}/${this.MAX_ERRORS}): Parameters (CMD 3003) loaded, but live telemetry (CMD 3004) failed (${valueReadError || 'empty response'}). Updating parameter display states only and skipping control/optimization.`,
 					'warn',
+					this,
 				);
 				if (this.telemetryErrorCount >= this.MAX_ERRORS) {
 					await this.setStateChangedAsync('info.connection', { val: false, ack: true });
@@ -1653,7 +1702,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						this.offlineNotified = true;
 						const msg =
 							'Heat pump live telemetry (CMD 3004) repeatedly unavailable. Flagging connection status as disconnected and pausing control.';
-						writeLog(msg, 'warn');
+						writeLog(msg, 'warn', this);
 						sendTelegramNotification(this, msg);
 					}
 				}
@@ -1838,6 +1887,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 										writeLog(
 											`Ignored transient energy counter drop for '${stateId}' (${oldState.val} -> ${value} kWh, ${nextStreak}/${ENERGY_RESET_CONFIRM_POLLS}).`,
 											'debug',
+											this,
 										);
 										return;
 									}
@@ -1845,6 +1895,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 									writeLog(
 										`Confirmed energy counter reset for '${stateId}' (${oldState.val} -> ${value} kWh). Applying new value.`,
 										'info',
+										this,
 									);
 								} else {
 									this.energyResetStreaks.delete(stateId);
@@ -1923,13 +1974,17 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						? String(bzState.val).trim()
 						: '';
 
-			writeLog(`=> Rufe jetzt den COP Manager auf. BZ ist: ${currentBzVal}`, 'debug');
+			writeLog(`=> Rufe jetzt den COP Manager auf. BZ ist: ${currentBzVal}`, 'debug', this);
 			await processCopData(this, currentBzVal);
 
 			if (hasRawParams || this.currentRawParams.length > 0) {
 				await this.runOptimizationSchedule(rawValues, hasRawParams ? rawParams : this.currentRawParams);
 			} else {
-				writeLog('Skipping optimization schedule: No parameter snapshot (CMD 3003) available yet.', 'warn');
+				writeLog(
+					'Skipping optimization schedule: No parameter snapshot (CMD 3003) available yet.',
+					'warn',
+					this,
+				);
 			}
 
 			if (this.heatingCircuitManager) {
@@ -1951,13 +2006,18 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			writeLog(
 				`Communication error encountered (${this.errorCount}/${this.MAX_ERRORS}): ${err.message}`,
 				'error',
+				this,
 			);
 
 			if (this.errorCount >= this.MAX_ERRORS) {
 				await this.setStateChangedAsync('info.connection', { val: false, ack: true });
 				if (!this.offlineNotified) {
 					this.offlineNotified = true;
-					writeLog('Heat pump controller unreachable. Flagging connection status as disconnected.', 'warn');
+					writeLog(
+						'Heat pump controller unreachable. Flagging connection status as disconnected.',
+						'warn',
+						this,
+					);
 					sendTelegramNotification(
 						this,
 						'Heat pump controller unreachable. Flagging connection status as disconnected.',
@@ -2014,7 +2074,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					await stopZipAndDeaeration(this, true);
 				} catch (err: unknown) {
 					const msg = err instanceof Error ? err.message : String(err);
-					writeLog(`Error stopping ZIP during shutdown: ${msg}`, 'warn');
+					writeLog(`Error stopping ZIP during shutdown: ${msg}`, 'warn', this);
 				}
 
 				// PRIORITÄT 2: Temporäre PV-/Zwangsheiz-/WW-Sollwerte unabhängig voneinander zurücksetzen
@@ -2022,7 +2082,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					await forceResetPvBoost(this);
 				} catch (err: unknown) {
 					const msg = err instanceof Error ? err.message : String(err);
-					writeLog(`Error resetting PV boost during shutdown: ${msg}`, 'warn');
+					writeLog(`Error resetting PV boost during shutdown: ${msg}`, 'warn', this);
 				}
 
 				if (this.forcedHeatingBoostActive) {
@@ -2030,7 +2090,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						await this.resetForcedHeatingBoost(false);
 					} catch (err: unknown) {
 						const msg = err instanceof Error ? err.message : String(err);
-						writeLog(`Error resetting forced heating boost during shutdown: ${msg}`, 'warn');
+						writeLog(`Error resetting forced heating boost during shutdown: ${msg}`, 'warn', this);
 					}
 				}
 
@@ -2039,7 +2099,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						await this.restoreForcedWwTarget(false);
 					} catch (err: unknown) {
 						const msg = err instanceof Error ? err.message : String(err);
-						writeLog(`Error restoring forced WW target during shutdown: ${msg}`, 'warn');
+						writeLog(`Error restoring forced WW target during shutdown: ${msg}`, 'warn', this);
 					}
 				}
 			} else {
@@ -2059,12 +2119,13 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				await this.setState('info.connection', { val: false, ack: true });
 			} catch (err: unknown) {
 				const msg = err instanceof Error ? err.message : String(err);
-				writeLog(`Error updating connection state during shutdown: ${msg}`, 'warn');
+				writeLog(`Error updating connection state during shutdown: ${msg}`, 'warn', this);
 			}
 
 			writeLog(
 				'Adapter is shutting down. Stopped active ZIP/overrides, cleared intervals, and terminated cleanly.',
 				'info',
+				this,
 			);
 		};
 
@@ -2074,6 +2135,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				writeLog(
 					`Shutdown cleanup reached ${SHUTDOWN_TIMEOUT_MS}ms time limit. Completing unload; persisted state will recover on next start.`,
 					'warn',
+					this,
 				);
 				resolve();
 			}, SHUTDOWN_TIMEOUT_MS);
@@ -2140,6 +2202,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			writeLog(
 				`Extended debugging telemetry logging mode has been ${this.isDebugLogActive ? 'enabled' : 'disabled'}.`,
 				'info',
+				this,
 			);
 			return;
 		}
@@ -2154,6 +2217,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			writeLog(
 				`[Read-Only] Write attempt to '${id}' blocked! Change Operating Mode in adapter settings to enable hardware writes.`,
 				'warn',
+				this,
 			);
 			return;
 		}
@@ -2175,12 +2239,20 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				} else if (validatedCustom.config.type === 'datetime') {
 					valueToWrite = dateStringToUnixSeconds(state.val);
 					if (!Number.isFinite(valueToWrite)) {
-						writeLog(`Invalid datetime value for custom parameter '${id}': ${String(state.val)}`, 'warn');
+						writeLog(
+							`Invalid datetime value for custom parameter '${id}': ${String(state.val)}`,
+							'warn',
+							this,
+						);
 						return;
 					}
 				} else if (validatedCustom.config.type === 'number' && typeof state.val === 'number') {
 					if (!Number.isFinite(state.val)) {
-						writeLog(`Invalid numeric value for custom parameter '${id}': ${String(state.val)}`, 'warn');
+						writeLog(
+							`Invalid numeric value for custom parameter '${id}': ${String(state.val)}`,
+							'warn',
+							this,
+						);
 						return;
 					}
 					const factor = validatedCustom.parsedFactor ?? 1;
@@ -2192,13 +2264,18 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						writeLog(
 							`Transmitting modified custom configuration parameter ${validatedCustom.luxId} to hardware layer with payload value ${valueToWrite}`,
 							'info',
+							this,
 						);
 					}
 					await queueWrite(this, validatedCustom.luxId, valueToWrite);
 					await this.setState(relativeId, { val: state.val, ack: true });
 				}
 			} catch (err: any) {
-				writeLog(`Failed to compile custom value parameter adjustment payload write: ${err.message}`, 'error');
+				writeLog(
+					`Failed to compile custom value parameter adjustment payload write: ${err.message}`,
+					'error',
+					this,
+				);
 			}
 			return;
 		}
@@ -2298,6 +2375,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				writeLog(
 					`Rejected invalid write value for '${mappingKey}': '${String(state.val)}' could not be converted cleanly.`,
 					'warn',
+					this,
 				);
 				return;
 			}
@@ -2321,6 +2399,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			writeLog(
 				`Failed to finalize downstream state change command event pipeline execution loop: ${err.message}`,
 				'error',
+				this,
 			);
 		}
 	}

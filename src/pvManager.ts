@@ -1322,12 +1322,13 @@ async function runSinglePvEvaluation(
 	const heatingBlockedByLimit =
 		isHeatingLimitEnabled && mittelTemp !== null && threshLimit !== null && mittelTemp >= threshLimit;
 
-	const isShiHeatingOffset = Boolean(
-		config.modbus_active &&
-		adapter.modbusManager?.isAvailable &&
-		adapter.modbusManager.protocolVersion === 'shi' &&
-		config.sync_modbus_holding_23 === true,
+	const usesModbusWw = Boolean(
+		config.modbus_active && adapter.modbusManager?.isAvailable && config.sync_modbus_holding_5 === true,
 	);
+	const usesModbusHz = Boolean(
+		config.modbus_active && adapter.modbusManager?.isAvailable && config.sync_modbus_holding_23 === true,
+	);
+	const isShiHeatingOffset = Boolean(usesModbusHz && adapter.modbusManager?.protocolVersion === 'shi');
 	const maxHzOffset = isShiHeatingOffset ? 10.0 : 5.0;
 
 	const clampedWwTarget =
@@ -1367,6 +1368,7 @@ async function runSinglePvEvaluation(
 	}
 
 	let writeError: Error | null = null;
+	const isSim = isSimulationMode(adapter);
 
 	// 1. Warmwasser-Sollwert anwenden oder zurücksetzen (Statusflag erst NACH bestätigtem Write ändern)
 	if (shouldBoostWw && boostWwAmount > 0 && clampedWwTarget !== null) {
@@ -1382,15 +1384,15 @@ async function runSinglePvEvaluation(
 					);
 					void recordDecision(adapter, {
 						rule: 'PV',
-						outcome: isSimulationMode(adapter) ? 'simulated' : 'applied',
-						channel: isSimulationMode(adapter) ? 'simulation' : 'tcp',
+						outcome: isSim ? 'simulated' : 'applied',
+						channel: isSim ? 'simulation' : usesModbusWw ? 'modbus' : 'tcp',
 						target: 'temperature_hot_water_target',
 						requestedValue: clampedWwTarget,
-						confirmedValue: isSimulationMode(adapter) ? null : clampedWwTarget,
+						confirmedValue: isSim ? null : clampedWwTarget,
 						summary:
 							config.language === 'de'
-								? `${isSimulationMode(adapter) ? 'Würde Warmwasser' : 'Warmwasser'} durch PV-Boost auf ${clampedWwTarget} °C erhöhen (+${boostWwAmount} K).`
-								: `${isSimulationMode(adapter) ? 'Would raise hot water' : 'Raised hot water'} via PV boost to ${clampedWwTarget} °C (+${boostWwAmount} K).`,
+								? `${isSim ? 'Würde Warmwasser' : 'Warmwasser'} durch PV-Boost auf ${clampedWwTarget} °C erhöhen (+${boostWwAmount} K).`
+								: `${isSim ? 'Would raise hot water' : 'Raised hot water'} via PV boost to ${clampedWwTarget} °C (+${boostWwAmount} K).`,
 						metrics: { wwIst, baseWwC: state.originalWw, boostWwK: boostWwAmount },
 					});
 				}
@@ -1435,15 +1437,15 @@ async function runSinglePvEvaluation(
 						);
 						void recordDecision(adapter, {
 							rule: 'PV',
-							outcome: isSimulationMode(adapter) ? 'simulated' : 'applied',
-							channel: isSimulationMode(adapter) ? 'simulation' : isShiHeatingOffset ? 'modbus' : 'tcp',
+							outcome: isSim ? 'simulated' : 'applied',
+							channel: isSim ? 'simulation' : usesModbusHz ? 'modbus' : 'tcp',
 							target: 'heating_temperature',
 							requestedValue: clampedHzTarget,
-							confirmedValue: isSimulationMode(adapter) ? null : clampedHzTarget,
+							confirmedValue: isSim ? null : clampedHzTarget,
 							summary:
 								config.language === 'de'
-									? `${isSimulationMode(adapter) ? 'Würde Heizungs-Offset' : 'Heizungs-Offset'} durch PV-Boost auf ${clampedHzTarget} K anheben (+${boostHzAmount} K).`
-									: `${isSimulationMode(adapter) ? 'Would raise heating offset' : 'Raised heating offset'} via PV boost to ${clampedHzTarget} K (+${boostHzAmount} K).`,
+									? `${isSim ? 'Würde Heizungs-Offset' : 'Heizungs-Offset'} durch PV-Boost auf ${clampedHzTarget} K anheben (+${boostHzAmount} K).`
+									: `${isSim ? 'Would raise heating offset' : 'Raised heating offset'} via PV boost to ${clampedHzTarget} K (+${boostHzAmount} K).`,
 							metrics: { rlIst, rlSoll, baseHzK: state.originalHz, boostHzK: boostHzAmount },
 						});
 					}

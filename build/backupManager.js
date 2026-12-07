@@ -49,17 +49,18 @@ async function fetchDtaWithLimit(url) {
     response = await fetch(url, {
       signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS)
     });
-  } catch {
-    return null;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { buffer: null, networkError: msg };
   }
   if (!response.ok) {
     await ((_a = response.body) == null ? void 0 : _a.cancel().catch(() => void 0));
-    return null;
+    return { buffer: null };
   }
   const contentType = (((_b = response.headers) == null ? void 0 : _b.get("content-type")) || "").toLowerCase();
   if (contentType.includes("text/html")) {
     await ((_c = response.body) == null ? void 0 : _c.cancel().catch(() => void 0));
-    return null;
+    return { buffer: null };
   }
   const contentLengthHeader = (_d = response.headers) == null ? void 0 : _d.get("content-length");
   if (contentLengthHeader) {
@@ -107,13 +108,13 @@ async function fetchDtaWithLimit(url) {
     buffer = Buffer.from(arrayBuffer);
   }
   if (buffer.byteLength < MIN_BACKUP_SIZE_BYTES) {
-    return null;
+    return { buffer: null };
   }
   const headerPreview = buffer.subarray(0, 64).toString("utf8").trimStart().toLowerCase();
   if (headerPreview.startsWith("<!doctype html") || headerPreview.startsWith("<html")) {
-    return null;
+    return { buffer: null };
   }
-  return buffer;
+  return { buffer };
 }
 function parseBackupTimestamp(fileName) {
   const match = fileName.match(DTA_FILENAME_REGEX);
@@ -166,54 +167,76 @@ async function applyBackupRetention(adapter, keepFileName) {
           deletedCount++;
         } catch (delErr) {
           const delMsg = delErr instanceof Error ? delErr.message : String(delErr);
-          (0, import_logger.writeLog)(`[Backup] Could not delete expired DTA backup '${entry.file}': ${delMsg}`, "warn");
+          (0, import_logger.writeLog)(
+            `[Backup] Could not delete expired DTA backup '${entry.file}': ${delMsg}`,
+            "warn",
+            adapter
+          );
         }
       }
     }
     if (deletedCount > 0) {
-      (0, import_logger.writeLog)(`[Backup] Retention policy removed ${deletedCount} old DTA backup file(s).`, "info");
+      (0, import_logger.writeLog)(`[Backup] Retention policy removed ${deletedCount} old DTA backup file(s).`, "info", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`[Backup] Retention check skipped due to directory read error: ${msg}`, "warn");
+    (0, import_logger.writeLog)(`[Backup] Retention check skipped due to directory read error: ${msg}`, "warn", adapter);
   }
 }
 function initAutoBackup(adapter) {
   const config = adapter.config;
   stopAutoBackup(adapter);
   if (config.autoBackupActive && config.autoBackupCron) {
+    const cronExpr = String(config.autoBackupCron).trim();
     try {
-      (0, import_logger.writeLog)(`Initializing automated DTA backup with cron schedule: ${config.autoBackupCron}`, "info");
-      adapter.backupJob = schedule.scheduleJob(String(config.autoBackupCron).trim(), async () => {
+      const job = schedule.scheduleJob(cronExpr, async () => {
         await executeDtaBackup(adapter);
       });
+      if (!job) {
+        (0, import_logger.writeLog)(
+          `Failed to initialize automated DTA backup: Invalid cron expression '${cronExpr}'.`,
+          "error",
+          adapter
+        );
+        return;
+      }
+      adapter.backupJob = job;
+      (0, import_logger.writeLog)(`Initializing automated DTA backup with cron schedule: ${cronExpr}`, "info", adapter);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      (0, import_logger.writeLog)(`Failed to initialize DTA backup cron (${config.autoBackupCron}): ${msg}`, "error");
+      (0, import_logger.writeLog)(`Failed to initialize DTA backup cron (${cronExpr}): ${msg}`, "error", adapter);
     }
   }
 }
 async function executeDtaBackup(adapter) {
   if (runningBackups.has(adapter)) {
-    (0, import_logger.writeLog)("Backup skipped: Another DTA backup is already in progress.", "warn");
+    (0, import_logger.writeLog)("Backup skipped: Another DTA backup is already in progress.", "warn", adapter);
     return;
   }
   const config = adapter.config;
   const rawHost = typeof config.host === "string" ? config.host.trim() : "";
   const cleanHost = rawHost.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
   if (!cleanHost) {
-    (0, import_logger.writeLog)("Backup aborted: No IP address configured.", "warn");
+    (0, import_logger.writeLog)("Backup aborted: No IP address configured.", "warn", adapter);
     return;
   }
   runningBackups.add(adapter);
   try {
-    (0, import_logger.writeLog)("Fetching live DTA file (/NewProc)...", "debug");
+    (0, import_logger.writeLog)("Fetching live DTA file (/NewProc)...", "debug", adapter);
     let isLive = true;
-    let buffer = await fetchDtaWithLimit(`http://${cleanHost}/NewProc`);
+    const liveRes = await fetchDtaWithLimit(`http://${cleanHost}/NewProc`);
+    if (liveRes.networkError) {
+      throw new Error(`Network error reaching heat pump webserver (${cleanHost}): ${liveRes.networkError}`);
+    }
+    let buffer = liveRes.buffer;
     if (!buffer) {
-      (0, import_logger.writeLog)("/NewProc did not return a valid file. Trying /procdta...", "debug");
+      (0, import_logger.writeLog)("/NewProc did not return a valid file. Trying /procdta...", "debug", adapter);
       isLive = false;
-      buffer = await fetchDtaWithLimit(`http://${cleanHost}/procdta`);
+      const histRes = await fetchDtaWithLimit(`http://${cleanHost}/procdta`);
+      if (histRes.networkError) {
+        throw new Error(`Network error reaching heat pump webserver (${cleanHost}): ${histRes.networkError}`);
+      }
+      buffer = histRes.buffer;
     }
     if (!buffer) {
       throw new Error("HTTP Error - No valid DTA file found on heat pump webserver.");
@@ -236,7 +259,7 @@ async function executeDtaBackup(adapter) {
     await applyBackupRetention(adapter, shortFileName);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Failed to execute automated DTA backup: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Failed to execute automated DTA backup: ${msg}`, "error", adapter);
   } finally {
     runningBackups.delete(adapter);
   }
@@ -245,7 +268,7 @@ function stopAutoBackup(adapter) {
   if (adapter.backupJob) {
     adapter.backupJob.cancel();
     adapter.backupJob = null;
-    (0, import_logger.writeLog)("Automated DTA backup schedule stopped.", "debug");
+    (0, import_logger.writeLog)("Automated DTA backup schedule stopped.", "debug", adapter);
   }
 }
 // Annotate the CommonJS export names for ESM import in node:

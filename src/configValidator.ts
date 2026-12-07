@@ -301,7 +301,7 @@ export async function validateAdapterConfig(
 	const opMode = cleanStr(cfg.operation_mode) || 'readonly';
 	const isReadOnly = opMode === 'readonly';
 	const isSimulation = opMode === 'simulation';
-	const isModbusMode = opMode === 'modbus' || cfg.modbus_active === true;
+	const isModbusMode = opMode === 'modbus';
 
 	// Prüfen, ob Verdichter aktuell steht (vermeidet Fehlwarnungen bei unveränderten 0-W-Zählern im Leerlauf)
 	let isCompressorRunning = true;
@@ -314,7 +314,7 @@ export async function validateAdapterConfig(
 		// Standardmäßig true annehmen
 	}
 
-	// 2. HUP-Spannungen (Min < Max)
+	// 2. HUP-Spannungen & Regelgrenzen
 	if (!isReadOnly && cleanBool(cfg.hup_optimierung_aktiv)) {
 		const minHz = cleanNum(cfg.sync_heating_system_circ_pump_voltage_minimal_heating, 3);
 		const maxHz = cleanNum(cfg.sync_heating_system_circ_pump_voltage_nominal_heating, 7);
@@ -337,6 +337,52 @@ export async function validateAdapterConfig(
 				message: isDe
 					? `HUP Warmwasser: Minimalspannung (${minWw} V) muss kleiner als Nominalspannung (${maxWw} V) sein.`
 					: `HUP Hot Water: Minimal voltage (${minWw} V) must be smaller than nominal voltage (${maxWw} V).`,
+			});
+		}
+
+		const spreadMin = cleanNum(cfg.hup_spreizung_min, 6.5);
+		const spreadMax = cleanNum(cfg.hup_spreizung_max, 7.5);
+		if (spreadMin >= spreadMax) {
+			findings.push({
+				severity: 'error',
+				category: 'HUP',
+				message: isDe
+					? `HUP Spreizung: Minimum (${spreadMin} K) muss kleiner als Maximum (${spreadMax} K) sein.`
+					: `HUP spread: Minimum (${spreadMin} K) must be smaller than maximum (${spreadMax} K).`,
+			});
+		}
+
+		const voltLimMin = cleanNum(cfg.hup_voltage_limit_min, 3.0);
+		const voltLimMax = cleanNum(cfg.hup_voltage_limit_max, 10.0);
+		if (voltLimMin >= voltLimMax) {
+			findings.push({
+				severity: 'error',
+				category: 'HUP',
+				message: isDe
+					? `HUP Spannungsgrenzen: Minimum (${voltLimMin} V) muss kleiner als Maximum (${voltLimMax} V) sein.`
+					: `HUP voltage limits: Minimum (${voltLimMin} V) must be smaller than maximum (${voltLimMax} V).`,
+			});
+		}
+
+		const hupStep = cleanNum(cfg.hup_voltage_step, 0.25);
+		if (hupStep <= 0) {
+			findings.push({
+				severity: 'error',
+				category: 'HUP',
+				message: isDe
+					? `HUP Schrittweite (${hupStep} V) muss größer als 0 sein.`
+					: `HUP voltage step (${hupStep} V) must be greater than 0.`,
+			});
+		}
+
+		const hupIntervalMin = cleanNum(cfg.hup_interval_min, 10);
+		if (hupIntervalMin < 1) {
+			findings.push({
+				severity: 'warn',
+				category: 'HUP',
+				message: isDe
+					? `HUP Prüfintervall (${hupIntervalMin} min) ist zu klein und wird intern auf mindestens 1 min begrenzt.`
+					: `HUP interval (${hupIntervalMin} min) is too small and will be clamped to at least 1 min.`,
 			});
 		}
 	}
@@ -557,7 +603,7 @@ export async function validateAdapterConfig(
 		}
 	}
 
-	// 5. ZIP-Aktoren & Bewegungsmelder
+	// 5. ZIP-Aktoren, Modbus-ZIP & Bewegungsmelder
 	if (!isReadOnly && cleanBool(cfg.zip_optimierung_aktiv)) {
 		const zipMode = cleanStr(cfg.zip_control_mode) || 'controller';
 		const actors = Array.isArray(cfg.actors) ? cfg.actors : [];
@@ -570,6 +616,16 @@ export async function validateAdapterConfig(
 				message: isDe
 					? 'ZIP-Modus steht auf "Externer Aktor", aber kein Relais-Datenpunkt ist konfiguriert.'
 					: 'ZIP mode is set to "External actor", but no relay datapoint is configured.',
+			});
+		}
+
+		if (zipMode === 'modbus' && (!isModbusMode || !cleanBool(cfg.sync_modbus_coil_7))) {
+			findings.push({
+				severity: 'warn',
+				category: 'ZIP',
+				message: isDe
+					? 'ZIP-Modus steht auf "Modbus", aber der Betriebsmodus ist nicht "Modbus" oder Coil 7 (ZIP / 10070) ist nicht aktiviert.'
+					: 'ZIP mode is set to "Modbus", but operating mode is not "Modbus" or Coil 7 (ZIP / 10070) is disabled.',
 			});
 		}
 
@@ -660,7 +716,36 @@ export async function validateAdapterConfig(
 		}
 	}
 
-	// 7. Custom-Namenskollisionen prüfen
+	// 7. History-Autokonfiguration prüfen
+	if (cleanBool(cfg.history_auto_config)) {
+		const historyInstance = cleanStr(cfg.history_instance);
+		if (!historyInstance) {
+			findings.push({
+				severity: 'warn',
+				category: 'History',
+				message: isDe
+					? 'History-Autokonfiguration ist aktiviert, aber keine Ziel-Instanz (z. B. influxdb.0 / history.0) ausgewählt.'
+					: 'History auto-configuration is enabled, but no target instance (e.g. influxdb.0 / history.0) is selected.',
+			});
+		} else {
+			try {
+				const instObj = await adapter.getForeignObjectAsync(`system.adapter.${historyInstance}`);
+				if (!instObj || String(instObj.type) !== 'instance') {
+					findings.push({
+						severity: 'error',
+						category: 'History',
+						message: isDe
+							? `Gewählte History-Instanz '${historyInstance}' existiert nicht (system.adapter.${historyInstance} nicht gefunden).`
+							: `Selected history instance '${historyInstance}' does not exist (system.adapter.${historyInstance} not found).`,
+					});
+				}
+			} catch {
+				// ignorieren
+			}
+		}
+	}
+
+	// 8. Custom-Namenskollisionen prüfen
 	if (Array.isArray(cfg.custom_states)) {
 		const seenCustom = new Map<string, string>();
 		for (const rawEntry of cfg.custom_states as CustomStateConfig[]) {
@@ -699,13 +784,12 @@ export async function validateAdapterConfig(
 		findings.push(...list);
 	}
 
-	// 8. EEPROM-Schreibanalyse (welche aktiven Funktionen schreiben nativ auf Port 8889?)
+	// 9. EEPROM-Schreibanalyse (welche aktiven Funktionen schreiben nativ auf Port 8889?)
 	if (!isReadOnly && !isSimulation) {
 		const modbusUsable = isModbusMode && Boolean(adapter.modbusManager?.isAvailable);
 		const isShi = modbusUsable && adapter.modbusManager?.protocolVersion === 'shi';
 		const hasModbusHz = modbusUsable && cleanBool(cfg.sync_modbus_holding_23);
-		const hasModbusWw =
-			modbusUsable && (cleanBool(cfg.sync_modbus_holding_5) || cleanBool(cfg.sync_modbus_holding_10));
+		const hasModbusWw = modbusUsable && cleanBool(cfg.sync_modbus_holding_5);
 		const hasModbusZip = modbusUsable && cleanBool(cfg.sync_modbus_coil_7);
 
 		if (cleanBool(cfg.pv_active)) {

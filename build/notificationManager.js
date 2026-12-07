@@ -34,6 +34,16 @@ function safeParse(value) {
     return null;
   }
 }
+function getValidTelegramInstance(rawInstance) {
+  if (typeof rawInstance !== "string") {
+    return null;
+  }
+  const trimmed = rawInstance.trim();
+  if (trimmed === "" || trimmed.toLowerCase() === "none") {
+    return null;
+  }
+  return trimmed;
+}
 async function sendNotification(adapter, message) {
   var _a;
   const config = adapter.config;
@@ -41,15 +51,14 @@ async function sendNotification(adapter, message) {
   if (config.notification_bell === true) {
     if (typeof adapter.registerNotification === "function") {
       await adapter.registerNotification("luxtronik2-controller", "lwpError", message);
-      (0, import_logger.writeLog)("Notification sent to ioBroker notification center.", "info");
+      (0, import_logger.writeLog)("Notification sent to ioBroker notification center.", "info", adapter);
       successMessages.push("Notification Center");
     } else {
-      (0, import_logger.writeLog)(`\u{1F6A8} ioBroker notification center unavailable. Message: ${message}`, "warn");
+      (0, import_logger.writeLog)(`\u{1F6A8} ioBroker notification center unavailable. Message: ${message}`, "warn", adapter);
     }
   }
-  const telegramInstance = config.telegram_instance;
-  const isTelegramActive = config.telegram_enabled === true && typeof telegramInstance === "string" && telegramInstance !== "none";
-  if (isTelegramActive) {
+  const telegramInstance = getValidTelegramInstance(config.telegram_instance);
+  if (config.telegram_enabled === true && telegramInstance) {
     const sendObj = { text: message };
     const receiver = (_a = config.telegram_receiver) == null ? void 0 : _a.trim();
     if (receiver) {
@@ -60,19 +69,23 @@ async function sendNotification(adapter, message) {
       }
     }
     adapter.sendTo(telegramInstance, "send", sendObj);
-    (0, import_logger.writeLog)(`Telegram message sent to ${telegramInstance}`, "info");
+    (0, import_logger.writeLog)(`Telegram message sent to ${telegramInstance}`, "info", adapter);
     successMessages.push("Telegram");
   }
   return successMessages;
 }
 function sendTelegramNotification(adapter, message) {
-  void sendNotification(adapter, message);
+  void sendNotification(adapter, message).catch((err) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    (0, import_logger.writeLog)(`Failed to dispatch notification: ${msg}`, "error", adapter);
+  });
 }
 async function handleTestMessage(adapter, obj) {
   try {
-    (0, import_logger.writeLog)("Test button triggered!", "info");
+    (0, import_logger.writeLog)("Test button triggered!", "info", adapter);
     const config = adapter.config;
-    const isTelegramActive = config.telegram_enabled === true && config.telegram_instance && config.telegram_instance !== "none";
+    const telegramInstance = getValidTelegramInstance(config.telegram_instance);
+    const isTelegramActive = config.telegram_enabled === true && Boolean(telegramInstance);
     const isIoBrokerNotifyActive = config.notification_bell === true;
     if (!isTelegramActive && !isIoBrokerNotifyActive) {
       if (obj.callback) {
@@ -125,7 +138,7 @@ ${history}`;
     }
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error processing test button: ${errorMessage}`, "error");
+    (0, import_logger.writeLog)(`Error processing test button: ${errorMessage}`, "error", adapter);
     if (obj.callback) {
       adapter.sendTo(obj.from, obj.command, { error: `Script error: ${errorMessage}` }, obj.callback);
     }
@@ -147,7 +160,7 @@ async function checkAndSendErrorNotifications(adapter, oldFehlerVal, newFehlerVa
   }
   if (adapter.lastKnownErrorTimestamp === void 0 || adapter.lastKnownErrorTimestamp === null) {
     adapter.lastKnownErrorTimestamp = currentErrorTimestamp;
-    (0, import_logger.writeLog)("Error monitoring initialized. Last known error timestamp set silently.", "debug");
+    (0, import_logger.writeLog)("Error monitoring initialized. Last known error timestamp set silently.", "debug", adapter);
     return;
   }
   if (newFehlerVal === oldFehlerVal || currentErrorTimestamp <= adapter.lastKnownErrorTimestamp) {
@@ -178,7 +191,7 @@ async function checkAndSendOutageNotifications(adapter, oldOutageVal, newOutageV
   }
   if (adapter.lastKnownOutageTimestamp === void 0 || adapter.lastKnownOutageTimestamp === null) {
     adapter.lastKnownOutageTimestamp = currentOutageTimestamp;
-    (0, import_logger.writeLog)("Outage monitoring initialized. Last known outage timestamp set silently.", "debug");
+    (0, import_logger.writeLog)("Outage monitoring initialized. Last known outage timestamp set silently.", "debug", adapter);
     return;
   }
   if (newOutageVal === oldOutageVal || currentOutageTimestamp <= adapter.lastKnownOutageTimestamp) {
@@ -193,7 +206,11 @@ async function checkAndSendOutageNotifications(adapter, oldOutageVal, newOutageV
   const now = Date.now();
   if (!isMalfunction && adapter.lastFlowNotificationTime && now - adapter.lastFlowNotificationTime < 60 * 60 * 1e3) {
     adapter.lastKnownOutageTimestamp = currentOutageTimestamp;
-    (0, import_logger.writeLog)("Outage registered, but notification skipped due to 60-minute cooldown spam protection.", "info");
+    (0, import_logger.writeLog)(
+      "Outage registered, but notification skipped due to 60-minute cooldown spam protection.",
+      "info",
+      adapter
+    );
     return;
   }
   adapter.lastKnownOutageTimestamp = currentOutageTimestamp;
@@ -228,14 +245,13 @@ async function sendUpdateNotification(adapter, message) {
   if (config.update_check_notification === true) {
     if (typeof adapter.registerNotification === "function") {
       await adapter.registerNotification("luxtronik2-controller", "lwpSystem", message);
-      (0, import_logger.writeLog)("ioBroker-Benachrichtigung (Glocke) \xFCber neues Firmware-Update erstellt.", "info");
+      (0, import_logger.writeLog)("ioBroker-Benachrichtigung (Glocke) \xFCber neues Firmware-Update erstellt.", "info", adapter);
     } else {
-      (0, import_logger.writeLog)("\u{1F6A8} ioBroker Notification Center (Glocke) nicht verf\xFCgbar.", "warn");
+      (0, import_logger.writeLog)("\u{1F6A8} ioBroker Notification Center (Glocke) nicht verf\xFCgbar.", "warn", adapter);
     }
   }
-  const telegramInstance = config.telegram_instance;
-  const isTelegramActive = config.update_check_telegram === true && typeof telegramInstance === "string" && telegramInstance !== "none";
-  if (isTelegramActive) {
+  const telegramInstance = getValidTelegramInstance(config.telegram_instance);
+  if (config.update_check_telegram === true && telegramInstance) {
     const sendObj = { text: message };
     const receiver = (_a = config.telegram_receiver) == null ? void 0 : _a.trim();
     if (receiver) {
@@ -246,7 +262,7 @@ async function sendUpdateNotification(adapter, message) {
       }
     }
     adapter.sendTo(telegramInstance, "send", sendObj);
-    (0, import_logger.writeLog)(`Telegram-Benachrichtigung f\xFCr Update an ${telegramInstance} gesendet.`, "info");
+    (0, import_logger.writeLog)(`Telegram-Benachrichtigung f\xFCr Update an ${telegramInstance} gesendet.`, "info", adapter);
   }
 }
 // Annotate the CommonJS export names for ESM import in node:

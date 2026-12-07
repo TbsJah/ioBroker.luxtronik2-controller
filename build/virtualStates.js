@@ -52,6 +52,10 @@ function getTimerCacheMap(adapter) {
   }
   return map;
 }
+function resolveLuxId(key, fallback) {
+  const id = (0, import_stateMapping.getLuxIdByKey)(key);
+  return id >= 0 ? id : fallback;
+}
 function readFiniteNonNegative(state) {
   if (!state || state.val === null || state.val === void 0 || state.val === "") {
     return null;
@@ -201,7 +205,7 @@ async function updateHistory(adapter, rawValues, timeStartIndex, codeStartIndex,
     }));
     const jsonStr = JSON.stringify(cleanList);
     const result = await adapter.setStateChangedAsync(targetStateId, { val: jsonStr, ack: true });
-    if (result && result.numChanges > 0) {
+    if (result) {
       (0, import_logger.writeLog)(`History for ${targetStateId} updated from raw data.`, "info", adapter);
     }
   } catch (err) {
@@ -253,7 +257,7 @@ async function calculateTemperatureSpread(adapter) {
   }
 }
 async function updateStatusStrings(adapter, rawValues, rawParams) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o;
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
   try {
     const config = adapter.config;
     const lang = config.language === "de" ? "de" : "en";
@@ -292,13 +296,14 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
     const thresholdHeatingLimit = ((_i = rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdHeatingLimit")]) != null ? _i : 15) / 10;
     const temperature_target_return = ((_j = rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_target_return")]) != null ? _j : 15) / 10;
     const Parallelverschiebung = ((_k = rawParams[(0, import_stateMapping.getLuxIdByKey)("heating_temperature")]) != null ? _k : 0) / 10;
+    const isAtHeatingLimit = HeatingLimit === 1 && Mitteltemperatur >= thresholdHeatingLimit;
     let heatingStr = stateHeatingMap[opStateHeatingVal] || `Unknown (${opStateHeatingVal})`;
     if (opStateHeatingVal === 2) {
       heatingStr += ` (Target ${R\u00FCcklaufSollMin} \xB0C)`;
     } else if (opStateHeatingVal === 4) {
       heatingStr += ` (Target 20 \xB0C)`;
     } else if (opStateHeatingVal === 0 || opStateHeatingVal === 1) {
-      if (HeatingLimit === 1 && Mitteltemperatur > thresholdHeatingLimit) {
+      if (isAtHeatingLimit) {
         if (Au\u00DFentemperatur < 10) {
           const textFrost = lang === "de" ? "Frostschutz" : "Frost protection";
           heatingStr = `${textFrost} ${temperature_target_return} \xB0C`;
@@ -320,7 +325,7 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
           heatingStr += `${textNormal} < ${AbsenkungMax} \xB0C`;
         }
       }
-      if (Parallelverschiebung !== 0 && !(HeatingLimit === 1 && Mitteltemperatur > thresholdHeatingLimit)) {
+      if (Parallelverschiebung !== 0 && !isAtHeatingLimit) {
         const vorzeichen = Parallelverschiebung > 0 ? "+" : "";
         heatingStr += ` (Offset ${vorzeichen}${Parallelverschiebung} \xB0C)`;
       }
@@ -398,8 +403,8 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
       await adapter.setStateChangedAsync(dpHotWater, hotWaterStr, true);
     }
     const coolingOpMode = rawParams[(0, import_stateMapping.getLuxIdByKey)("cooling_operation_mode")];
-    const coolingReleaseTemp = ((_n = rawParams[(_m = (0, import_stateMapping.getLuxIdByKey)("cooling_release_temperature")) != null ? _m : 110]) != null ? _n : 0) / 10;
-    const rawFreigabe = rawValues[(_o = (0, import_stateMapping.getLuxIdByKey)("ID_WEB_FreigabKuehl")) != null ? _o : 146];
+    const coolingReleaseTemp = ((_m = rawParams[resolveLuxId("cooling_release_temperature", 110)]) != null ? _m : 0) / 10;
+    const rawFreigabe = rawValues[resolveLuxId("ID_WEB_FreigabKuehl", 146)];
     const isReleased = rawFreigabe === 1 || String(rawFreigabe).toLowerCase() === "true";
     const currentStateCode = rawValues[(0, import_stateMapping.getLuxIdByKey)("WP_BZ_akt")];
     let coolingStr = lang === "de" ? "Unbekannt" : "Unknown";
@@ -542,7 +547,7 @@ async function updateCustomStates(adapter, rawValues, rawParams) {
       adapter.config.custom_states
     );
     for (const entry of validatedStates) {
-      const { config: custom, luxId, stateId } = entry;
+      const { config: custom, luxId, stateId, parsedFactor } = entry;
       const rawArray = custom.source === "parameter" ? rawParams : rawValues;
       const rawVal = rawArray[luxId];
       if (rawVal === void 0) {
@@ -550,7 +555,7 @@ async function updateCustomStates(adapter, rawValues, rawParams) {
       }
       let finalVal;
       if (custom.type === "number") {
-        const factor = (0, import_objectManager.parseCustomFactor)(custom.factor);
+        const factor = parsedFactor != null ? parsedFactor : 1;
         finalVal = Math.round(Number(rawVal) * factor * 1e4) / 1e4;
       } else if (custom.type === "boolean") {
         finalVal = rawVal === 1 || String(rawVal).toLowerCase() === "true";
@@ -564,8 +569,7 @@ async function updateCustomStates(adapter, rawValues, rawParams) {
       } else {
         finalVal = String(rawVal);
       }
-      const fullStateId = `${adapter.namespace}.${stateId}`;
-      await adapter.setForeignStateChangedAsync(fullStateId, finalVal, true);
+      await adapter.setStateChangedAsync(stateId, finalVal, true);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

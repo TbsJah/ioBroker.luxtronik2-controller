@@ -27,6 +27,21 @@ const CONSTANTS = {
 const tcpOperationQueues = new WeakMap<LuxtronikAdapter, Promise<void>>();
 
 /**
+ * Liefert Host und validierten TCP-Port aus der Adapter-Konfiguration.
+ *
+ * @param adapter Die ioBroker Adapter-Instanz
+ * @returns Bereinigter Hostname und gültiger Port (1..65535)
+ */
+function resolveTcpEndpoint(adapter: LuxtronikAdapter): { host: string; port: number } {
+	const rawHost = typeof adapter.config.host === 'string' ? adapter.config.host.trim() : '';
+	const host = rawHost || '127.0.0.1';
+	const parsedPort = Number(adapter.config.port);
+	const port =
+		Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : CONSTANTS.PORT_TCP;
+	return { host, port };
+}
+
+/**
  * Serialisiert alle TCP-Netzwerkzugriffe auf Port 8889 pro Adapter-Instanz.
  *
  * @param adapter Die ioBroker Adapter-Instanz
@@ -138,13 +153,14 @@ export async function writePumpSafe(adapter: LuxtronikAdapter, cmd: string | num
 			writeLog(
 				`[Global SafeWrite] Register ${paramId} steht bereits auf ${value}. Netzwerk-Schreibbefehl blockiert!`,
 				'debug',
+				adapter,
 			);
 		}
 		return;
 	}
 
 	if (adapter.isDebugLogActive) {
-		writeLog(`writePumpSafe: Sende an Luxtronik -> Register ${paramId}, Wert: ${value}`, 'debug');
+		writeLog(`writePumpSafe: Sende an Luxtronik -> Register ${paramId}, Wert: ${value}`, 'debug', adapter);
 	}
 
 	await writeRawParameter(adapter, paramId, value);
@@ -235,8 +251,7 @@ export function readAllRaw(adapter: LuxtronikAdapter, command: number): Promise<
 		adapter,
 		() =>
 			new Promise<number[]>((resolve, reject) => {
-				const host = adapter.config.host || '127.0.0.1';
-				const port = adapter.config.port ? Number(adapter.config.port) : CONSTANTS.PORT_TCP;
+				const { host, port } = resolveTcpEndpoint(adapter);
 				const client = new net.Socket();
 
 				let finished = false;
@@ -314,6 +329,7 @@ export function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, va
 		return Promise.reject(err instanceof Error ? err : new Error(String(err)));
 	}
 	if (isSimulationMode(adapter)) {
+		const isDe = (adapter.config as Record<string, unknown>).language === 'de';
 		writeLog(
 			`[SIMULATION] Raw TCP write blocked: Register ${validated.paramId} -> ${validated.value}`,
 			'info',
@@ -326,15 +342,16 @@ export function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, va
 			target: `P${validated.paramId}`,
 			requestedValue: validated.value,
 			confirmedValue: null,
-			summary: `Would write raw TCP parameter P${validated.paramId} to ${validated.value} (simulation).`,
+			summary: isDe
+				? `Würde Luxtronik-Rohparameter P${validated.paramId} auf ${validated.value} setzen (Simulation).`
+				: `Would write raw TCP parameter P${validated.paramId} to ${validated.value} (simulation).`,
 		});
 	}
 	return enqueueTcpOperation(
 		adapter,
 		() =>
 			new Promise<void>((resolve, reject) => {
-				const host = adapter.config.host || '127.0.0.1';
-				const port = adapter.config.port ? Number(adapter.config.port) : CONSTANTS.PORT_TCP;
+				const { host, port } = resolveTcpEndpoint(adapter);
 				const client = new net.Socket();
 
 				let finished = false;
@@ -416,21 +433,21 @@ export async function dumpAllRawToLog(adapter: LuxtronikAdapter): Promise<void> 
 		const dumpList = async (command: number, title: string): Promise<void> => {
 			await delay(adapter, CONSTANTS.DELAY_RECONNECT);
 
-			writeLog('=======================================================', 'info');
-			writeLog(`START COMPACT RAW DUMP: LIST ${command} (${title}) via TCP`, 'info');
-			writeLog('=======================================================', 'info');
+			writeLog('=======================================================', 'info', adapter);
+			writeLog(`START COMPACT RAW DUMP: LIST ${command} (${title}) via TCP`, 'info', adapter);
+			writeLog('=======================================================', 'info', adapter);
 
 			try {
 				const data = await readAllRaw(adapter, command);
 				for (let i = 0; i < data.length; i++) {
-					writeLog(`[RAW ${command}] Index ${i.toString().padStart(3, ' ')} = ${data[i]}`, 'info');
+					writeLog(`[RAW ${command}] Index ${i.toString().padStart(3, ' ')} = ${data[i]}`, 'info', adapter);
 				}
-				writeLog(`--- END OF LIST ${command} (Total ${data.length} indices logged) ---`, 'info');
+				writeLog(`--- END OF LIST ${command} (Total ${data.length} indices logged) ---`, 'info', adapter);
 			} catch (listErr: unknown) {
 				const msg = listErr instanceof Error ? listErr.message : String(listErr);
-				writeLog(`--- LIST ${command} FAILED: ${msg} ---`, 'warn');
+				writeLog(`--- LIST ${command} FAILED: ${msg} ---`, 'warn', adapter);
 			}
-			writeLog('=======================================================', 'info');
+			writeLog('=======================================================', 'info', adapter);
 		};
 
 		await delay(adapter, CONSTANTS.DELAY_RECONNECT);
@@ -440,19 +457,19 @@ export async function dumpAllRawToLog(adapter: LuxtronikAdapter): Promise<void> 
 
 		if (adapter.modbusManager) {
 			await delay(adapter, CONSTANTS.DELAY_RECONNECT);
-			writeLog('=======================================================', 'info');
-			writeLog('START MODBUS TCP DIAGNOSTIC DUMP (PORT 502)', 'info');
-			writeLog('=======================================================', 'info');
+			writeLog('=======================================================', 'info', adapter);
+			writeLog('START MODBUS TCP DIAGNOSTIC DUMP (PORT 502)', 'info', adapter);
+			writeLog('=======================================================', 'info', adapter);
 			const modbusLines = await adapter.modbusManager.runDiagnosticDump();
 			for (const line of modbusLines) {
-				writeLog(line, 'info');
+				writeLog(line, 'info', adapter);
 			}
-			writeLog('--- END OF MODBUS DIAGNOSTIC DUMP ---', 'info');
-			writeLog('=======================================================', 'info');
+			writeLog('--- END OF MODBUS DIAGNOSTIC DUMP ---', 'info', adapter);
+			writeLog('=======================================================', 'info', adapter);
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Error executing raw dump: ${msg}`, 'error');
+		writeLog(`Error executing raw dump: ${msg}`, 'error', adapter);
 	}
 }
 
@@ -546,7 +563,7 @@ async function processQueue(adapter: LuxtronikAdapter): Promise<void> {
 					await new Promise<void>(resolve => adapter.setTimeout(resolve, delayBetweenWrites));
 				} catch (taskError: unknown) {
 					const msg = taskError instanceof Error ? taskError.message : String(taskError);
-					writeLog(`Error processing specific serial write task sequence in queue: ${msg}`, 'error');
+					writeLog(`Error processing specific serial write task sequence in queue: ${msg}`, 'error', adapter);
 				}
 			}
 		}

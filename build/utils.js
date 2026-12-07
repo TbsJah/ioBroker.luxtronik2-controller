@@ -23,17 +23,25 @@ __export(utils_exports, {
 });
 module.exports = __toCommonJS(utils_exports);
 function getNumber(state, fallback = 0) {
-  if (typeof (state == null ? void 0 : state.val) === "number" && !isNaN(state.val)) {
-    return state.val;
+  if (typeof (state == null ? void 0 : state.val) === "number") {
+    return Number.isFinite(state.val) ? state.val : fallback;
   }
-  if (typeof (state == null ? void 0 : state.val) === "string" && state.val.trim() !== "") {
-    const parsed = Number(state.val);
-    return isNaN(parsed) ? fallback : parsed;
+  if (typeof (state == null ? void 0 : state.val) === "string") {
+    const trimmed = state.val.trim().replace(",", ".");
+    if (trimmed !== "") {
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed) ? parsed : fallback;
+    }
   }
   return fallback;
 }
 function delay(adapter, ms) {
-  return new Promise((resolve) => adapter.setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    const handle = adapter.setTimeout(() => resolve(), ms);
+    if (handle === void 0) {
+      resolve();
+    }
+  });
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {

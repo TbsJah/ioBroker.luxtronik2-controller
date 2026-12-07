@@ -31,26 +31,7 @@ export interface DecisionLogEntry {
 }
 
 /** Eingabeobjekt zum Protokollieren einer neuen Entscheidung. */
-export interface DecisionInput {
-	/** Auslösende Regel oder Teilsystem */
-	rule: DecisionRule;
-	/** Ergebnis der Regelausführung */
-	outcome: DecisionOutcome;
-	/** Verständliche Klartext-Zusammenfassung für UI & Diagnose */
-	summary: string;
-	/** Betroffener Parameter, Aktor oder Register-Bezeichner */
-	target?: string;
-	/** Angeforderter Zielwert */
-	requestedValue?: string | number | boolean | null;
-	/** Von der Hardware bestätigter Wert (null bei Simulation/Blockade/Fehler) */
-	confirmedValue?: string | number | boolean | null;
-	/** Verwendeter Übertragungskanal */
-	channel?: DecisionChannel;
-	/** Ausschlaggebende Messwerte zum Entscheidungszeitpunkt */
-	metrics?: Record<string, string | number | boolean | null>;
-	/** Optionaler technischer Detail- oder Blockiergrund */
-	reason?: string;
-}
+export type DecisionInput = Omit<DecisionLogEntry, 'ts'>;
 
 interface DecisionInstanceState {
 	entries: DecisionLogEntry[];
@@ -69,17 +50,34 @@ const DEFAULT_DECISION_RETENTION_HOURS = 48;
 const MIN_DECISION_ENTRIES = 10;
 const MAX_ALLOWED_DECISION_ENTRIES = 500;
 
+function parseOptionalInt(val: unknown): number | null {
+	if (val === undefined || val === null) {
+		return null;
+	}
+	if (typeof val === 'number') {
+		return Number.isFinite(val) ? Math.round(val) : null;
+	}
+	if (typeof val === 'string') {
+		const trimmed = val.trim();
+		if (trimmed === '') {
+			return null;
+		}
+		const parsed = Number(trimmed.replace(',', '.'));
+		return Number.isFinite(parsed) ? Math.round(parsed) : null;
+	}
+	return null;
+}
+
 function getDecisionLogLimits(adapter: LuxtronikAdapter): { maxEntries: number; retentionMs: number } {
 	const cfg = adapter.config as unknown as Record<string, unknown>;
-	const rawMax = Number(cfg.decision_log_max_entries);
-	const maxEntries = Number.isFinite(rawMax)
-		? Math.min(MAX_ALLOWED_DECISION_ENTRIES, Math.max(MIN_DECISION_ENTRIES, Math.round(rawMax)))
-		: DEFAULT_MAX_DECISION_ENTRIES;
+	const rawMax = parseOptionalInt(cfg.decision_log_max_entries);
+	const maxEntries =
+		rawMax !== null
+			? Math.min(MAX_ALLOWED_DECISION_ENTRIES, Math.max(MIN_DECISION_ENTRIES, rawMax))
+			: DEFAULT_MAX_DECISION_ENTRIES;
 
-	const rawHours = Number(cfg.decision_log_retention_hours);
-	const retentionHours = Number.isFinite(rawHours)
-		? Math.min(720, Math.max(0, Math.round(rawHours)))
-		: DEFAULT_DECISION_RETENTION_HOURS;
+	const rawHours = parseOptionalInt(cfg.decision_log_retention_hours);
+	const retentionHours = rawHours !== null ? Math.min(720, Math.max(0, rawHours)) : DEFAULT_DECISION_RETENTION_HOURS;
 
 	return { maxEntries, retentionMs: retentionHours * 3600 * 1000 };
 }
@@ -144,6 +142,7 @@ export async function initDecisionLog(adapter: LuxtronikAdapter): Promise<void> 
 						Boolean(item) &&
 						typeof item === 'object' &&
 						typeof (item as DecisionLogEntry).ts === 'number' &&
+						Number.isFinite((item as DecisionLogEntry).ts) &&
 						typeof (item as DecisionLogEntry).summary === 'string',
 				);
 				const { maxEntries, retentionMs } = getDecisionLogLimits(adapter);

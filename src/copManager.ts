@@ -96,14 +96,23 @@ function readFiniteMeter(state: ioBroker.State | null | undefined): number | nul
  *
  * @param rawVal Der gespeicherte State-Wert.
  * @param historyId Die State-ID für aussagekräftige Logmeldungen.
+ * @param adapter Die Instanz des ioBroker-Adapters.
  * @returns Validiertes Array und Flag, ob eine Reparatur erforderlich war.
  */
-function parseHistory7d(rawVal: unknown, historyId: string): { entries: History7dEntry[]; wasRepaired: boolean } {
+function parseHistory7d(
+	rawVal: unknown,
+	historyId: string,
+	adapter: LuxtronikAdapter,
+): { entries: History7dEntry[]; wasRepaired: boolean } {
 	if (rawVal === null || rawVal === undefined || rawVal === '') {
 		return { entries: [], wasRepaired: false };
 	}
 	if (typeof rawVal !== 'string') {
-		writeLog(`[COP] Corrupted 7d history in '${historyId}' (non-string value). Resetting history.`, 'warn');
+		writeLog(
+			`[COP] Corrupted 7d history in '${historyId}' (non-string value). Resetting history.`,
+			'warn',
+			adapter,
+		);
 		return { entries: [], wasRepaired: true };
 	}
 
@@ -113,6 +122,7 @@ function parseHistory7d(rawVal: unknown, historyId: string): { entries: History7
 			writeLog(
 				`[COP] Corrupted 7d history in '${historyId}' (expected array, got ${parsed === null ? 'null' : typeof parsed}). Resetting history.`,
 				'warn',
+				adapter,
 			);
 			return { entries: [], wasRepaired: true };
 		}
@@ -142,13 +152,13 @@ function parseHistory7d(rawVal: unknown, historyId: string): { entries: History7
 		}
 
 		if (droppedInvalid) {
-			writeLog(`[COP] Removed malformed entries from 7d history '${historyId}'.`, 'warn');
+			writeLog(`[COP] Removed malformed entries from 7d history '${historyId}'.`, 'warn', adapter);
 		}
 
 		return { entries: validEntries, wasRepaired: droppedInvalid };
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`[COP] Invalid JSON in 7d history '${historyId}' (${msg}). Resetting history.`, 'warn');
+		writeLog(`[COP] Invalid JSON in 7d history '${historyId}' (${msg}). Resetting history.`, 'warn', adapter);
 		return { entries: [], wasRepaired: true };
 	}
 }
@@ -244,6 +254,7 @@ async function planMeterDelta(
 	writeLog(
 		`[COP] Ignored transient meter drop for '${id}' (${lastVal} -> ${currentVal} kWh, ${nextStreak}/${RESET_CONFIRM_POLLS}).`,
 		'debug',
+		adapter,
 	);
 	return {
 		id,
@@ -304,6 +315,7 @@ async function executeAtomicBookingsAndCommit(
 				writeLog(
 					`[COP] Meter reset confirmed for '${plan.id}' (${plan.prevRef} -> ${plan.nextRef} kWh). Re-seeding reference value.`,
 					'info',
+					adapter,
 				);
 			}
 			if (plan.nextDecreaseStreak > 0) {
@@ -320,7 +332,7 @@ async function executeAtomicBookingsAndCommit(
 				await adapter.setState(entry.id, { val: entry.prevVal, ack: true });
 			} catch (rbErr: unknown) {
 				const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
-				writeLog(`[COP] Rollback failed for state '${entry.id}': ${rbMsg}`, 'error');
+				writeLog(`[COP] Rollback failed for state '${entry.id}': ${rbMsg}`, 'error', adapter);
 			}
 		}
 		throw err;
@@ -335,13 +347,13 @@ async function executeAtomicBookingsAndCommit(
  * @returns Ein Promise, das nach Abschluss der Berechnung aufgelöst wird.
  */
 export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): Promise<void> {
-	const config = adapter.config as any;
+	const config = adapter.config as Record<string, any>;
 	if (!config.cop_calculation_active) {
 		return;
 	}
 
 	try {
-		writeLog(`COP Manager gestartet. Modus: ${bzVal}`, 'debug');
+		writeLog(`COP Manager gestartet. Modus: ${bzVal}`, 'debug', adapter);
 
 		const isExternalPower = config.cop_source_power === 'external' && Boolean(config.cop_oid_power_total);
 		const isExternalThermal = config.cop_source_thermal === 'external' && Boolean(config.cop_oid_thermal_total);
@@ -461,7 +473,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 				});
 			}
 
-			// Quellenwechsel beim Start erkennen und ggf. Referenzwerte sauber neu setzen
+			// Quellenwechsel beim Start erkennen und ggf. Referenzwerte sauber neu setzen (auch bei aktuellem null -> leeren!)
 			const [prevPowerSrcState, prevThermalSrcState] = await Promise.all([
 				adapter.getStateAsync(powerSourceId),
 				adapter.getStateAsync(thermalSourceId),
@@ -476,21 +488,29 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 				prevThermalSrcState.val !== thermalSourceSignature;
 
 			for (const tracker of powerTrackers) {
+				if (powerSourceChanged) {
+					await adapter.setState(tracker.id, { val: tracker.current, ack: true });
+					continue;
+				}
 				if (tracker.current === null) {
 					continue;
 				}
 				const stateInit = await adapter.getStateAsync(tracker.id);
-				if (powerSourceChanged || readFiniteMeter(stateInit) === null) {
+				if (readFiniteMeter(stateInit) === null) {
 					await adapter.setState(tracker.id, { val: tracker.current, ack: true });
 				}
 			}
 
 			for (const tracker of thermalTrackers) {
+				if (thermalSourceChanged) {
+					await adapter.setState(tracker.id, { val: tracker.current, ack: true });
+					continue;
+				}
 				if (tracker.current === null) {
 					continue;
 				}
 				const stateInit = await adapter.getStateAsync(tracker.id);
-				if (thermalSourceChanged || readFiniteMeter(stateInit) === null) {
+				if (readFiniteMeter(stateInit) === null) {
 					await adapter.setState(tracker.id, { val: tracker.current, ack: true });
 				}
 			}
@@ -499,12 +519,14 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 				writeLog(
 					`[COP] Power meter source changed to '${powerSourceSignature}'. Reference values re-seeded.`,
 					'info',
+					adapter,
 				);
 			}
 			if (thermalSourceChanged) {
 				writeLog(
 					`[COP] Thermal meter source changed to '${thermalSourceSignature}'. Reference values re-seeded.`,
 					'info',
+					adapter,
 				);
 			}
 
@@ -554,89 +576,103 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 		const deltaThermalWater = planThermalWater.delta;
 		const deltaThermalCooling = planThermalCooling.delta;
 
-		// 5. BUCHUNGSLISTE MIT INTELLIGENTEM FALLBACK AUF TOTAL (HEIZEN/WW) & TRENNUNG FÜR KÜHLEN AUFBAUEN
-		const bookings: BucketBooking[] = [];
-		let modeDeltaPower = 0;
-		let modeDeltaThermal = 0;
+		// 5. BUCHUNGSLISTE AUFBAUEN:
+		// Bei internen Zählern immer die echten Einzelzähler-Deltas ihrer Kategorie zuordnen (erfasst auch
+		// verzögert persistierte CMD-3003-Impulse im Leerlauf oder nach Taktwechsel).
+		// Fallback auf Total-Delta nur, wenn alle internen Einzelzähler 0 melden (z. B. Novelan-WW-Bug).
+		let bookPowerHeating = 0;
+		let bookPowerWater = 0;
+		let bookPowerCooling = 0;
+		let bookPowerTotal = 0;
 
-		if (bzVal === '0' || bzVal === '4') {
-			// HEIZEN (inkl. Abtauen): Einzelzähler nutzen; falls 0 -> Fallback auf Gesamtzähler-Delta
-			modeDeltaPower = isExternalPower
-				? deltaPowerTotal
-				: deltaPowerHeating > 0
-					? deltaPowerHeating
-					: deltaPowerTotal;
-			modeDeltaThermal = isExternalThermal
-				? deltaThermalTotal
-				: deltaThermalHeating > 0
-					? deltaThermalHeating
-					: deltaThermalTotal;
-
-			if (modeDeltaPower > 0 || modeDeltaThermal > 0) {
-				bookings.push({ category: 'Heating', deltaPower: modeDeltaPower, deltaThermal: modeDeltaThermal });
+		if (isExternalPower) {
+			if (bzVal === '0' || bzVal === '4') {
+				bookPowerHeating = deltaPowerTotal;
+			} else if (bzVal === '1') {
+				bookPowerWater = deltaPowerTotal;
+			} else if (bzVal === '7') {
+				bookPowerCooling = deltaPowerTotal;
 			}
-		} else if (bzVal === '1') {
-			// WARMWASSER: Einzelzähler nutzen; falls 0 (z.B. Novelan Bug) -> Fallback auf Gesamtzähler-Delta
-			modeDeltaPower = isExternalPower
-				? deltaPowerTotal
-				: deltaPowerWater > 0
-					? deltaPowerWater
-					: deltaPowerTotal;
-			modeDeltaThermal = isExternalThermal
-				? deltaThermalTotal
-				: deltaThermalWater > 0
-					? deltaThermalWater
-					: deltaThermalTotal;
-
-			if (!isExternalPower && deltaPowerWater === 0 && deltaPowerTotal > 0) {
-				writeLog(
-					`[COP] WW-Stromzähler meldet 0 Delta. Nutze Delta von energy_total (${deltaPowerTotal} kWh) als Fallback.`,
-					'debug',
-				);
+			if (bzVal !== '7') {
+				bookPowerTotal = deltaPowerTotal;
 			}
-			if (!isExternalThermal && deltaThermalWater === 0 && deltaThermalTotal > 0) {
-				writeLog(
-					`[COP] WW-Wärmezähler meldet 0 Delta. Nutze Delta von thermalenergy_total (${deltaThermalTotal} kWh) als Fallback.`,
-					'debug',
-				);
+		} else {
+			bookPowerHeating = deltaPowerHeating;
+			bookPowerWater = deltaPowerWater;
+			bookPowerCooling = deltaPowerCooling;
+
+			const hasAnyDedicatedPowerDelta = deltaPowerHeating > 0 || deltaPowerWater > 0 || deltaPowerCooling > 0;
+			if (!hasAnyDedicatedPowerDelta && deltaPowerTotal > 0) {
+				if (bzVal === '0' || bzVal === '4') {
+					bookPowerHeating = deltaPowerTotal;
+				} else if (bzVal === '1') {
+					bookPowerWater = deltaPowerTotal;
+					writeLog(
+						`[COP] WW-Stromzähler meldet 0 Delta. Nutze Delta von energy_total (${deltaPowerTotal} kWh) als Fallback.`,
+						'debug',
+						adapter,
+					);
+				}
 			}
 
-			if (modeDeltaPower > 0 || modeDeltaThermal > 0) {
-				bookings.push({ category: 'HotWater', deltaPower: modeDeltaPower, deltaThermal: modeDeltaThermal });
-			}
-		} else if (bzVal === '7') {
-			// KÜHLEN (EER / SEER): strikt vom Heiz-/WW-Total getrennt halten
-			const coolingPower = isExternalPower ? deltaPowerTotal : deltaPowerCooling;
-			const coolingThermal = isExternalThermal ? deltaThermalTotal : deltaThermalCooling;
-
-			if (coolingPower > 0 || coolingThermal > 0) {
-				bookings.push({ category: 'Cooling', deltaPower: coolingPower, deltaThermal: coolingThermal });
-			}
+			// TOTAL-BUCKET (Heizen + WW JAZ): im Kühlbetrieb nur nachlaufende Heiz-/WW-Impulse zählen
+			const heatWwPowerSum = bookPowerHeating + bookPowerWater;
+			bookPowerTotal = bzVal === '7' ? heatWwPowerSum : deltaPowerTotal > 0 ? deltaPowerTotal : heatWwPowerSum;
 		}
 
-		// Nachlaufende interne Kühl-Zählerimpulse (P1135/P1139) auch nach Wechsel aus Modus 7 erfassen
-		if (bzVal !== '7') {
-			const delayedCoolingPower = !isExternalPower ? deltaPowerCooling : 0;
-			const delayedCoolingThermal = !isExternalThermal ? deltaThermalCooling : 0;
-			if (delayedCoolingPower > 0 || delayedCoolingThermal > 0) {
-				bookings.push({
-					category: 'Cooling',
-					deltaPower: delayedCoolingPower,
-					deltaThermal: delayedCoolingThermal,
-				});
+		let bookThermalHeating = 0;
+		let bookThermalWater = 0;
+		let bookThermalCooling = 0;
+		let bookThermalTotal = 0;
+
+		if (isExternalThermal) {
+			if (bzVal === '0' || bzVal === '4') {
+				bookThermalHeating = deltaThermalTotal;
+			} else if (bzVal === '1') {
+				bookThermalWater = deltaThermalTotal;
+			} else if (bzVal === '7') {
+				bookThermalCooling = deltaThermalTotal;
+			}
+			if (bzVal !== '7') {
+				bookThermalTotal = deltaThermalTotal;
+			}
+		} else {
+			bookThermalHeating = deltaThermalHeating;
+			bookThermalWater = deltaThermalWater;
+			bookThermalCooling = deltaThermalCooling;
+
+			const hasAnyDedicatedThermalDelta =
+				deltaThermalHeating > 0 || deltaThermalWater > 0 || deltaThermalCooling > 0;
+			if (!hasAnyDedicatedThermalDelta && deltaThermalTotal > 0) {
+				if (bzVal === '0' || bzVal === '4') {
+					bookThermalHeating = deltaThermalTotal;
+				} else if (bzVal === '1') {
+					bookThermalWater = deltaThermalTotal;
+					writeLog(
+						`[COP] WW-Wärmezähler meldet 0 Delta. Nutze Delta von thermalenergy_total (${deltaThermalTotal} kWh) als Fallback.`,
+						'debug',
+						adapter,
+					);
+				}
 			}
 
-			// TOTAL-BUCKET (Heizen + WW JAZ): im Kühlbetrieb (bzVal === '7') bewusst ausklammern
-			const totalBucketPower = deltaPowerTotal > 0 ? deltaPowerTotal : modeDeltaPower;
-			const totalBucketThermal = deltaThermalTotal > 0 ? deltaThermalTotal : modeDeltaThermal;
+			const heatWwThermalSum = bookThermalHeating + bookThermalWater;
+			bookThermalTotal =
+				bzVal === '7' ? heatWwThermalSum : deltaThermalTotal > 0 ? deltaThermalTotal : heatWwThermalSum;
+		}
 
-			if (totalBucketPower > 0 || totalBucketThermal > 0) {
-				bookings.push({
-					category: 'Total',
-					deltaPower: totalBucketPower,
-					deltaThermal: totalBucketThermal,
-				});
-			}
+		const bookings: BucketBooking[] = [];
+		if (bookPowerHeating > 0 || bookThermalHeating > 0) {
+			bookings.push({ category: 'Heating', deltaPower: bookPowerHeating, deltaThermal: bookThermalHeating });
+		}
+		if (bookPowerWater > 0 || bookThermalWater > 0) {
+			bookings.push({ category: 'HotWater', deltaPower: bookPowerWater, deltaThermal: bookThermalWater });
+		}
+		if (bookPowerCooling > 0 || bookThermalCooling > 0) {
+			bookings.push({ category: 'Cooling', deltaPower: bookPowerCooling, deltaThermal: bookThermalCooling });
+		}
+		if (bookPowerTotal > 0 || bookThermalTotal > 0) {
+			bookings.push({ category: 'Total', deltaPower: bookPowerTotal, deltaThermal: bookThermalTotal });
 		}
 
 		// 6. ATOMARE BUCHUNG & REFERENZ-COMMIT (bei DB-Fehler vollständiger Rollback inkl. Referenzen)
@@ -649,7 +685,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 		await processCostData(adapter);
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Fehler bei der COP-Berechnung: ${msg}`, 'error');
+		writeLog(`Fehler bei der COP-Berechnung: ${msg}`, 'error', adapter);
 	}
 }
 
@@ -680,7 +716,7 @@ async function ensureInitialSnapshots(adapter: LuxtronikAdapter): Promise<void> 
 
 		const historyId = `hidden.cop_buckets.${cat}_history_7d`;
 		const hState = await adapter.getStateAsync(historyId);
-		const { entries, wasRepaired } = parseHistory7d(hState?.val, historyId);
+		const { entries, wasRepaired } = parseHistory7d(hState?.val, historyId, adapter);
 		if (entries.length === 0 || wasRepaired) {
 			await update7DaysHistory(adapter, cat, powerAbs, thermalAbs);
 		}
@@ -693,7 +729,7 @@ async function ensureInitialSnapshots(adapter: LuxtronikAdapter): Promise<void> 
  * @param adapter Die Instanz des ioBroker-Adapters.
  */
 async function handleTimeRollover(adapter: LuxtronikAdapter): Promise<void> {
-	writeLog(`Prüfe Tageswechsel und lege Ordner an...`, 'debug');
+	writeLog(`Prüfe Tageswechsel und lege Ordner an...`, 'debug', adapter);
 	const dateStateId = 'hidden.cop_buckets.last_date';
 	await ensureCopObject(adapter, 'hidden', {
 		type: 'folder',
@@ -750,7 +786,7 @@ async function handleTimeRollover(adapter: LuxtronikAdapter): Promise<void> {
 		}
 
 		await adapter.setState(dateStateId, { val: currentDate, ack: true });
-		writeLog(`Tageswechsel erkannt. COP-Snapshots für ${currentDate} wurden gesichert.`, 'info');
+		writeLog(`Tageswechsel erkannt. COP-Snapshots für ${currentDate} wurden gesichert.`, 'info', adapter);
 	}
 }
 
@@ -850,7 +886,7 @@ async function update7DaysHistory(
 	});
 
 	const state = await adapter.getStateAsync(historyId);
-	const { entries: history } = parseHistory7d(state?.val, historyId);
+	const { entries: history } = parseHistory7d(state?.val, historyId, adapter);
 
 	history.push({ power: currentPower, thermal: currentThermal });
 	while (history.length > 7) {
@@ -934,7 +970,7 @@ async function calculateAndWriteCop(adapter: LuxtronikAdapter, category: string)
 
 	const historyId = `hidden.cop_buckets.${category}_history_7d`;
 	const hState = await adapter.getStateAsync(historyId);
-	const { entries: history, wasRepaired } = parseHistory7d(hState?.val, historyId);
+	const { entries: history, wasRepaired } = parseHistory7d(hState?.val, historyId, adapter);
 
 	if (wasRepaired) {
 		const repaired = history.length > 0 ? history : [{ power: currentPower, thermal: currentThermal }];

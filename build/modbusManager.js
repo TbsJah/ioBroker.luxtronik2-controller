@@ -53,8 +53,10 @@ class ModbusManager {
    */
   constructor(adapter) {
     this.adapter = adapter;
-    this.host = adapter.config.host || "192.168.178.81";
-    this.port = adapter.config.modbus_port ? Number(adapter.config.modbus_port) : 502;
+    const rawHost = typeof adapter.config.host === "string" ? adapter.config.host.trim() : "";
+    this.host = rawHost || "192.168.178.81";
+    const parsedPort = Number(adapter.config.modbus_port);
+    this.port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 502;
   }
   /**
    * Reiht eine Modbus-Operation in die serielle Warteschlange ein, um Socket-Kollisionen zu verhindern.
@@ -146,7 +148,8 @@ class ModbusManager {
           }
           (0, import_logger.writeLog)(
             `[Modbus] Pre-Check erfolgreich auf Port ${this.port}! Modernes V3.9x Smart Home Interface (Register 10000+) erkannt${fwInfo}.`,
-            "info"
+            "info",
+            this.adapter
           );
           return true;
         } catch {
@@ -159,7 +162,8 @@ class ModbusManager {
             this.protocolVersion = "legacy";
             (0, import_logger.writeLog)(
               `[Modbus] Pre-Check erfolgreich auf Port ${this.port}! Klassisches Register-Mapping (0..23) erkannt.`,
-              "info"
+              "info",
+              this.adapter
             );
             return true;
           } catch {
@@ -168,14 +172,16 @@ class ModbusManager {
         this.isAvailable = false;
         (0, import_logger.writeLog)(
           `[Modbus] Port ${this.port} ist erreichbar, aber weder SHI (10000+) noch klassische Register (0..23) antworten. Bitte 'Dump_Raw_To_Log' ausf\xFChren!`,
-          "warn"
+          "warn",
+          this.adapter
         );
         return false;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         (0, import_logger.writeLog)(
           `[Modbus] Pre-Check fehlgeschlagen (${msg}). Hybrid-Schreibfunktionen werden deaktiviert.`,
-          "warn"
+          "warn",
+          this.adapter
         );
         this.isAvailable = false;
         return false;
@@ -202,56 +208,62 @@ class ModbusManager {
         const holdings = new Array(24).fill(void 0);
         const coils = new Array(14).fill(void 0);
         if (this.protocolVersion === "shi") {
-          const shiHoldingMap = [
-            { legacyIdx: 0, shiReg: 10108, fc: "input" },
-            // Außentemperatur (Temperatur_TA)
-            { legacyIdx: 2, shiReg: 10001, fc: "holding" },
-            // Feste Rücklaufsolltemperatur (Heating: return setpoint)
-            { legacyIdx: 5, shiReg: 10006, fc: "holding" },
-            // Warmwasser Soll (DHW: setpoint)
-            { legacyIdx: 23, shiReg: 10002, fc: "holding" }
-            // Parallelverschiebung (Heating: return offset)
-          ];
-          for (const item of shiHoldingMap) {
-            if (config[`sync_modbus_holding_${item.legacyIdx}`] === true) {
-              try {
-                if (item.legacyIdx === 2) {
-                  const res2 = await client.readHoldingRegisters(1e4, 2);
-                  const mode = res2.data[0];
-                  const raw2 = res2.data[1];
-                  if (mode === 1 && raw2 !== 32767) {
-                    holdings[2] = raw2 > 32767 ? raw2 - 65536 : raw2;
-                  }
-                  continue;
+          if (config.sync_modbus_holding_0 === true) {
+            try {
+              const res = await client.readInputRegisters(10108, 1);
+              const raw = res.data[0];
+              if (raw !== 32767) {
+                holdings[0] = raw > 32767 ? raw - 65536 : raw;
+              }
+            } catch (regErr) {
+              if (this.adapter.isDebugLogActive) {
+                const msg = regErr instanceof Error ? regErr.message : String(regErr);
+                (0, import_logger.writeLog)(`[Modbus SHI] Register 10108 nicht lesbar: ${msg}`, "debug", this.adapter);
+              }
+            }
+          }
+          const wantReturnSetpoint = config.sync_modbus_holding_2 === true;
+          const wantHeatingOffset = config.sync_modbus_holding_23 === true;
+          if (wantReturnSetpoint || wantHeatingOffset) {
+            try {
+              const count = wantHeatingOffset ? 3 : 2;
+              const res = await client.readHoldingRegisters(1e4, count);
+              const mode = res.data[0];
+              if (wantReturnSetpoint && mode === 1) {
+                const rawSetpoint = res.data[1];
+                if (rawSetpoint !== 32767) {
+                  holdings[2] = rawSetpoint > 32767 ? rawSetpoint - 65536 : rawSetpoint;
                 }
-                if (item.legacyIdx === 5) {
-                  const res2 = await client.readHoldingRegisters(10005, 2);
-                  const mode = res2.data[0];
-                  const raw2 = res2.data[1];
-                  if (mode !== 0 && raw2 !== 32767) {
-                    holdings[5] = raw2 > 32767 ? raw2 - 65536 : raw2;
-                  }
-                  continue;
+              }
+              if (wantHeatingOffset && mode === 2) {
+                const rawOffset = res.data[2];
+                if (rawOffset !== 32767) {
+                  holdings[23] = rawOffset > 32767 ? rawOffset - 65536 : rawOffset;
                 }
-                if (item.legacyIdx === 23) {
-                  const res2 = await client.readHoldingRegisters(1e4, 3);
-                  const mode = res2.data[0];
-                  const raw2 = res2.data[2];
-                  if (mode === 2 && raw2 !== 32767) {
-                    holdings[23] = raw2 > 32767 ? raw2 - 65536 : raw2;
-                  }
-                  continue;
-                }
-                const res = item.fc === "input" ? await client.readInputRegisters(item.shiReg, 1) : await client.readHoldingRegisters(item.shiReg, 1);
-                const raw = res.data[0];
-                if (raw !== 32767) {
-                  holdings[item.legacyIdx] = raw > 32767 ? raw - 65536 : raw;
-                }
-              } catch (regErr) {
-                if (this.adapter.isDebugLogActive) {
-                  const msg = regErr instanceof Error ? regErr.message : String(regErr);
-                  (0, import_logger.writeLog)(`[Modbus SHI] Register ${item.shiReg} nicht lesbar: ${msg}`, "debug");
-                }
+              }
+            } catch (regErr) {
+              if (this.adapter.isDebugLogActive) {
+                const msg = regErr instanceof Error ? regErr.message : String(regErr);
+                (0, import_logger.writeLog)(
+                  `[Modbus SHI] Heizungs-Block (10000..10002) nicht lesbar: ${msg}`,
+                  "debug",
+                  this.adapter
+                );
+              }
+            }
+          }
+          if (config.sync_modbus_holding_5 === true) {
+            try {
+              const res = await client.readHoldingRegisters(10005, 2);
+              const mode = res.data[0];
+              const raw = res.data[1];
+              if (mode !== 0 && raw !== 32767) {
+                holdings[5] = raw > 32767 ? raw - 65536 : raw;
+              }
+            } catch (regErr) {
+              if (this.adapter.isDebugLogActive) {
+                const msg = regErr instanceof Error ? regErr.message : String(regErr);
+                (0, import_logger.writeLog)(`[Modbus SHI] Register 10006 nicht lesbar: ${msg}`, "debug", this.adapter);
               }
             }
           }
@@ -293,7 +305,11 @@ class ModbusManager {
             } catch (regErr) {
               if (this.adapter.isDebugLogActive) {
                 const msg = regErr instanceof Error ? regErr.message : String(regErr);
-                (0, import_logger.writeLog)(`[Modbus] Holding ${reg} konnte nicht gelesen werden: ${msg}`, "debug");
+                (0, import_logger.writeLog)(
+                  `[Modbus] Holding ${reg} konnte nicht gelesen werden: ${msg}`,
+                  "debug",
+                  this.adapter
+                );
               }
             }
           }
@@ -307,7 +323,11 @@ class ModbusManager {
             } catch (coilErr) {
               if (this.adapter.isDebugLogActive) {
                 const msg = coilErr instanceof Error ? coilErr.message : String(coilErr);
-                (0, import_logger.writeLog)(`[Modbus] Coil ${reg} konnte nicht gelesen werden: ${msg}`, "debug");
+                (0, import_logger.writeLog)(
+                  `[Modbus] Coil ${reg} konnte nicht gelesen werden: ${msg}`,
+                  "debug",
+                  this.adapter
+                );
               }
             }
           }
@@ -316,7 +336,7 @@ class ModbusManager {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (this.adapter.isDebugLogActive) {
-          (0, import_logger.writeLog)(`[Modbus] Lese-Zyklus fehlgeschlagen: ${msg}`, "debug");
+          (0, import_logger.writeLog)(`[Modbus] Lese-Zyklus fehlgeschlagen: ${msg}`, "debug", this.adapter);
         }
         return null;
       } finally {
@@ -357,7 +377,7 @@ class ModbusManager {
   async writeRegister(register, value, isCoil = false) {
     if (!this.isAvailable) {
       const errMsg = `[Modbus] Abbruch: Modbus nicht erreichbar. Kann Register ${register} nicht schreiben.`;
-      (0, import_logger.writeLog)(errMsg, "warn");
+      (0, import_logger.writeLog)(errMsg, "warn", this.adapter);
       throw new Error(errMsg);
     }
     const { rounded, wireValue, coilVal } = this.validateWriteInput(register, value, isCoil);
@@ -396,13 +416,14 @@ class ModbusManager {
               if (this.adapter.isDebugLogActive) {
                 (0, import_logger.writeLog)(
                   `[Modbus SHI] ZIP (Holding 10070) erfolgreich auf ${zipVal} gesetzt.`,
-                  "debug"
+                  "debug",
+                  this.adapter
                 );
               }
               return;
             }
             const unsupportedCoilMsg = `[Modbus SHI] Coil ${register} wird im V3.9x SHI-Protokoll nicht schreibend unterst\xFCtzt.`;
-            (0, import_logger.writeLog)(unsupportedCoilMsg, "warn");
+            (0, import_logger.writeLog)(unsupportedCoilMsg, "warn", this.adapter);
             throw new Error(unsupportedCoilMsg);
           }
           if (register === 2) {
@@ -412,7 +433,8 @@ class ModbusManager {
             if (this.adapter.isDebugLogActive) {
               (0, import_logger.writeLog)(
                 `[Modbus SHI] R\xFCcklauf-Soll (10001) auf ${rounded} gesetzt (Mode 10000=1).`,
-                "debug"
+                "debug",
+                this.adapter
               );
             }
           } else if (register === 23) {
@@ -427,21 +449,24 @@ class ModbusManager {
             if (this.adapter.isDebugLogActive) {
               (0, import_logger.writeLog)(
                 `[Modbus SHI] Parallelverschiebung (10002) auf ${rounded} gesetzt (Mode 10000=${rounded === 0 ? 0 : 2}).`,
-                "debug"
+                "debug",
+                this.adapter
               );
             }
           } else if (register === 5) {
             const config = this.adapter.config;
-            const baseWwRaw = Math.round(
-              parseFloat(String((_a = config.sync_warmwater_target_temperature) != null ? _a : 54).replace(",", ".")) * 10
+            const parsedBaseWw = parseFloat(
+              String((_a = config.sync_warmwater_target_temperature) != null ? _a : 54).replace(",", ".")
             );
-            if (!isNaN(baseWwRaw) && rounded === baseWwRaw) {
+            const baseWwRaw = Number.isFinite(parsedBaseWw) ? Math.round(parsedBaseWw * 10) : NaN;
+            if (Number.isFinite(baseWwRaw) && rounded === baseWwRaw) {
               await client.writeRegister(10006, wireValue);
               await client.writeRegister(10005, 0);
               if (this.adapter.isDebugLogActive) {
                 (0, import_logger.writeLog)(
                   `[Modbus SHI] WW-Soll (10006) auf Basiswert ${rounded} zur\xFCckgesetzt und SHI-Override beendet (Mode 10005=0).`,
-                  "debug"
+                  "debug",
+                  this.adapter
                 );
               }
             } else {
@@ -450,7 +475,8 @@ class ModbusManager {
               if (this.adapter.isDebugLogActive) {
                 (0, import_logger.writeLog)(
                   `[Modbus SHI] WW-Soll (10006) auf ${rounded} gesetzt (Mode 10005=1).`,
-                  "debug"
+                  "debug",
+                  this.adapter
                 );
               }
             }
@@ -458,7 +484,7 @@ class ModbusManager {
             await client.writeRegister(register, wireValue);
           } else {
             const unsupportedRegMsg = `[Modbus SHI] Klassisches Holding-Register ${register} hat kein direktes Gegenst\xFCck im V3.9x SHI-Protokoll.`;
-            (0, import_logger.writeLog)(unsupportedRegMsg, "warn");
+            (0, import_logger.writeLog)(unsupportedRegMsg, "warn", this.adapter);
             throw new Error(unsupportedRegMsg);
           }
           return;
@@ -466,17 +492,25 @@ class ModbusManager {
         if (isCoil) {
           await client.writeCoil(register, coilVal);
           if (this.adapter.isDebugLogActive) {
-            (0, import_logger.writeLog)(`[Modbus] Coil ${register} erfolgreich auf ${coilVal} gesetzt.`, "debug");
+            (0, import_logger.writeLog)(
+              `[Modbus] Coil ${register} erfolgreich auf ${coilVal} gesetzt.`,
+              "debug",
+              this.adapter
+            );
           }
         } else {
           await client.writeRegister(register, wireValue);
           if (this.adapter.isDebugLogActive) {
-            (0, import_logger.writeLog)(`[Modbus] Holding-Register ${register} erfolgreich auf ${rounded} gesetzt.`, "debug");
+            (0, import_logger.writeLog)(
+              `[Modbus] Holding-Register ${register} erfolgreich auf ${rounded} gesetzt.`,
+              "debug",
+              this.adapter
+            );
           }
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        (0, import_logger.writeLog)(`[Modbus] Schreibfehler auf Register ${register}: ${msg}`, "error");
+        (0, import_logger.writeLog)(`[Modbus] Schreibfehler auf Register ${register}: ${msg}`, "error", this.adapter);
         throw err instanceof Error ? err : new Error(msg);
       } finally {
         await this.safeClose(client);

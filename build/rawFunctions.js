@@ -54,6 +54,13 @@ const CONSTANTS = {
   MAX_PARAM_ID: 1e4
 };
 const tcpOperationQueues = /* @__PURE__ */ new WeakMap();
+function resolveTcpEndpoint(adapter) {
+  const rawHost = typeof adapter.config.host === "string" ? adapter.config.host.trim() : "";
+  const host = rawHost || "127.0.0.1";
+  const parsedPort = Number(adapter.config.port);
+  const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : CONSTANTS.PORT_TCP;
+  return { host, port };
+}
 function enqueueTcpOperation(adapter, task) {
   var _a;
   const previous = (_a = tcpOperationQueues.get(adapter)) != null ? _a : Promise.resolve();
@@ -125,13 +132,14 @@ async function writePumpSafe(adapter, cmd, val) {
     if (adapter.isDebugLogActive) {
       (0, import_logger.writeLog)(
         `[Global SafeWrite] Register ${paramId} steht bereits auf ${value}. Netzwerk-Schreibbefehl blockiert!`,
-        "debug"
+        "debug",
+        adapter
       );
     }
     return;
   }
   if (adapter.isDebugLogActive) {
-    (0, import_logger.writeLog)(`writePumpSafe: Sende an Luxtronik -> Register ${paramId}, Wert: ${value}`, "debug");
+    (0, import_logger.writeLog)(`writePumpSafe: Sende an Luxtronik -> Register ${paramId}, Wert: ${value}`, "debug", adapter);
   }
   await writeRawParameter(adapter, paramId, value);
   if (adapter.currentRawParams) {
@@ -195,8 +203,7 @@ function readAllRaw(adapter, command) {
   return enqueueTcpOperation(
     adapter,
     () => new Promise((resolve, reject) => {
-      const host = adapter.config.host || "127.0.0.1";
-      const port = adapter.config.port ? Number(adapter.config.port) : CONSTANTS.PORT_TCP;
+      const { host, port } = resolveTcpEndpoint(adapter);
       const client = new net.Socket();
       let finished = false;
       const timeout = adapter.setTimeout(() => {
@@ -259,6 +266,7 @@ function writeRawParameter(adapter, paramId, value) {
     return Promise.reject(err instanceof Error ? err : new Error(String(err)));
   }
   if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
+    const isDe = adapter.config.language === "de";
     (0, import_logger.writeLog)(
       `[SIMULATION] Raw TCP write blocked: Register ${validated.paramId} -> ${validated.value}`,
       "info",
@@ -271,14 +279,13 @@ function writeRawParameter(adapter, paramId, value) {
       target: `P${validated.paramId}`,
       requestedValue: validated.value,
       confirmedValue: null,
-      summary: `Would write raw TCP parameter P${validated.paramId} to ${validated.value} (simulation).`
+      summary: isDe ? `W\xFCrde Luxtronik-Rohparameter P${validated.paramId} auf ${validated.value} setzen (Simulation).` : `Would write raw TCP parameter P${validated.paramId} to ${validated.value} (simulation).`
     });
   }
   return enqueueTcpOperation(
     adapter,
     () => new Promise((resolve, reject) => {
-      const host = adapter.config.host || "127.0.0.1";
-      const port = adapter.config.port ? Number(adapter.config.port) : CONSTANTS.PORT_TCP;
+      const { host, port } = resolveTcpEndpoint(adapter);
       const client = new net.Socket();
       let finished = false;
       const timeout = adapter.setTimeout(() => {
@@ -342,20 +349,20 @@ async function dumpAllRawToLog(adapter) {
   try {
     const dumpList = async (command, title) => {
       await (0, import_utils.delay)(adapter, CONSTANTS.DELAY_RECONNECT);
-      (0, import_logger.writeLog)("=======================================================", "info");
-      (0, import_logger.writeLog)(`START COMPACT RAW DUMP: LIST ${command} (${title}) via TCP`, "info");
-      (0, import_logger.writeLog)("=======================================================", "info");
+      (0, import_logger.writeLog)("=======================================================", "info", adapter);
+      (0, import_logger.writeLog)(`START COMPACT RAW DUMP: LIST ${command} (${title}) via TCP`, "info", adapter);
+      (0, import_logger.writeLog)("=======================================================", "info", adapter);
       try {
         const data = await readAllRaw(adapter, command);
         for (let i = 0; i < data.length; i++) {
-          (0, import_logger.writeLog)(`[RAW ${command}] Index ${i.toString().padStart(3, " ")} = ${data[i]}`, "info");
+          (0, import_logger.writeLog)(`[RAW ${command}] Index ${i.toString().padStart(3, " ")} = ${data[i]}`, "info", adapter);
         }
-        (0, import_logger.writeLog)(`--- END OF LIST ${command} (Total ${data.length} indices logged) ---`, "info");
+        (0, import_logger.writeLog)(`--- END OF LIST ${command} (Total ${data.length} indices logged) ---`, "info", adapter);
       } catch (listErr) {
         const msg = listErr instanceof Error ? listErr.message : String(listErr);
-        (0, import_logger.writeLog)(`--- LIST ${command} FAILED: ${msg} ---`, "warn");
+        (0, import_logger.writeLog)(`--- LIST ${command} FAILED: ${msg} ---`, "warn", adapter);
       }
-      (0, import_logger.writeLog)("=======================================================", "info");
+      (0, import_logger.writeLog)("=======================================================", "info", adapter);
     };
     await (0, import_utils.delay)(adapter, CONSTANTS.DELAY_RECONNECT);
     await dumpList(CONSTANTS.CMD_READ_PARAM, "PARAMETERS");
@@ -363,19 +370,19 @@ async function dumpAllRawToLog(adapter) {
     await dumpList(CONSTANTS.CMD_READ_VISIBILITY, "VISIBILITIES");
     if (adapter.modbusManager) {
       await (0, import_utils.delay)(adapter, CONSTANTS.DELAY_RECONNECT);
-      (0, import_logger.writeLog)("=======================================================", "info");
-      (0, import_logger.writeLog)("START MODBUS TCP DIAGNOSTIC DUMP (PORT 502)", "info");
-      (0, import_logger.writeLog)("=======================================================", "info");
+      (0, import_logger.writeLog)("=======================================================", "info", adapter);
+      (0, import_logger.writeLog)("START MODBUS TCP DIAGNOSTIC DUMP (PORT 502)", "info", adapter);
+      (0, import_logger.writeLog)("=======================================================", "info", adapter);
       const modbusLines = await adapter.modbusManager.runDiagnosticDump();
       for (const line of modbusLines) {
-        (0, import_logger.writeLog)(line, "info");
+        (0, import_logger.writeLog)(line, "info", adapter);
       }
-      (0, import_logger.writeLog)("--- END OF MODBUS DIAGNOSTIC DUMP ---", "info");
-      (0, import_logger.writeLog)("=======================================================", "info");
+      (0, import_logger.writeLog)("--- END OF MODBUS DIAGNOSTIC DUMP ---", "info", adapter);
+      (0, import_logger.writeLog)("=======================================================", "info", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error executing raw dump: ${msg}`, "error");
+    (0, import_logger.writeLog)(`Error executing raw dump: ${msg}`, "error", adapter);
   }
 }
 function isBlockedFirmware(fw) {
@@ -440,7 +447,7 @@ async function processQueue(adapter) {
           await new Promise((resolve) => adapter.setTimeout(resolve, delayBetweenWrites));
         } catch (taskError) {
           const msg = taskError instanceof Error ? taskError.message : String(taskError);
-          (0, import_logger.writeLog)(`Error processing specific serial write task sequence in queue: ${msg}`, "error");
+          (0, import_logger.writeLog)(`Error processing specific serial write task sequence in queue: ${msg}`, "error", adapter);
         }
       }
     }

@@ -366,7 +366,8 @@ export async function cleanupStates(
 }
 
 /**
- * Sucht und löscht leere Ordner und Kanäle aus dem ioBroker-Baum, die keine Datenpunkte mehr enthalten.
+ * Sucht und löscht leere Ordner und Kanäle (auch mehrstufig verschachtelt) in einem Durchlauf
+ * aus dem ioBroker-Baum, die keine Datenpunkte mehr enthalten.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param cachedObjects Optionaler, bereits geladener Objektbaum zur Vermeidung mehrfacher DB-Reads.
@@ -378,23 +379,13 @@ export async function cleanupEmptyFolders(
 ): Promise<void> {
 	try {
 		const objects = cachedObjects ?? (await adapter.getAdapterObjectsAsync());
-		const allIds = Object.keys(objects);
-
-		const folderIds = allIds.filter(id => {
+		const folderIds = Object.keys(objects).filter(id => {
 			const type = objects[id]?.type;
 			return type === 'channel' || type === 'folder' || type === 'device';
 		});
 
+		// Tiefste Ordner zuerst prüfen, damit leer werdende Eltern-Ordner im selben Durchlauf mitgelöscht werden
 		folderIds.sort((a, b) => b.length - a.length);
-
-		const existingParents = new Set<string>();
-		for (const id of allIds) {
-			let parent = id;
-			while (parent.includes('.')) {
-				parent = parent.substring(0, parent.lastIndexOf('.'));
-				existingParents.add(parent);
-			}
-		}
 
 		let deletedCount = 0;
 
@@ -408,7 +399,9 @@ export async function cleanupEmptyFolders(
 				continue;
 			}
 
-			if (!existingParents.has(fullId)) {
+			const prefix = `${fullId}.`;
+			const hasChildren = Object.keys(objects).some(id => id.startsWith(prefix));
+			if (!hasChildren) {
 				try {
 					await adapter.delObjectAsync(localId);
 				} catch {

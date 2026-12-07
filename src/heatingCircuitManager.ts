@@ -8,7 +8,7 @@ export interface HeatingManifoldConfig {
 	supplyDp?: string;
 	/** Optionaler Kalibrier-Offset des Vorlauffühlers in Kelvin */
 	offset?: number;
-	/** Optionale fremde ioBroker-State-ID eines Verteiler-Durchflusssensors (l/min) */
+	/** Optionale fremde ioBroker-State-ID eines Verteiler-Durchflusssensors (l/min oder l/h) */
 	flowDp?: string;
 }
 
@@ -226,6 +226,23 @@ function toNumber(val: unknown): number | null {
 }
 
 /**
+ * Prüft anhand einer Einheiten-Zeichenkette, ob ein Durchflusssensor in l/h statt l/min liefert.
+ *
+ * @param unit - Einheit aus `common.unit` des Fremd-Objekts
+ * @returns Divisor zur Umrechnung in l/min (`60` bei l/h, sonst `1`)
+ */
+function resolveFlowDivisor(unit: unknown): number {
+	if (typeof unit !== 'string') {
+		return 1;
+	}
+	const norm = unit.trim().toLowerCase().replace(/\s+/g, '');
+	if (norm === 'l/h' || norm === 'lph' || norm === 'l/std' || norm === 'liter/h') {
+		return 60;
+	}
+	return 1;
+}
+
+/**
  * Verwaltet externe Heizkreisverteiler-, Rücklauf- und Raumtemperatursensoren
  * für den hydraulischen und thermischen Abgleich inklusive Durchlaufzeit-Berechnung.
  */
@@ -239,6 +256,7 @@ export class HeatingCircuitManager {
 	private watchedRoomIds = new Map<string, CircuitRuntime[]>();
 	private watchedManifoldSupplyIds = new Map<string, ManifoldRuntime[]>();
 	private watchedManifoldFlowIds = new Map<string, ManifoldRuntime[]>();
+	private flowDivisorById = new Map<string, number>();
 
 	private totalFlowDp = '';
 	private liveTotalFlowLpm: number | null = null;
@@ -256,6 +274,7 @@ export class HeatingCircuitManager {
 	/** Cache zuletzt geschriebener State-Werte zur Reduzierung unnötiger DB-Writes */
 	private lastPublishedValues = new Map<string, ioBroker.StateValue>();
 	/** Serialisierungs- und zeitlicher Debounce-Zustand für schnelle Sensor-Bursts */
+	private disposed = false;
 	private isRecalculating = false;
 	private recalcPending = false;
 	private debounceTimer: ioBroker.Timeout | undefined;
@@ -275,18 +294,26 @@ export class HeatingCircuitManager {
 	}
 
 	/**
-	 * Räumt offene Debounce-Timer beim Adapter-Shutdown sauber auf.
+	 * Räumt offene Debounce-Timer und wartende Promises beim Adapter-Shutdown sauber auf.
 	 */
 	public dispose(): void {
+		this.disposed = true;
+		this.recalcPending = false;
 		if (this.debounceTimer) {
 			this.adapter.clearTimeout(this.debounceTimer);
 			this.debounceTimer = undefined;
 		}
 		this.debounceFirstRequestTs = null;
-		const resolvers = this.debounceResolvers;
+		const debounceResolvers = this.debounceResolvers;
 		this.debounceResolvers = [];
 		this.debouncePromise = null;
-		for (const resolve of resolvers) {
+		for (const resolve of debounceResolvers) {
+			resolve();
+		}
+		const followUpResolvers = this.followUpResolvers;
+		this.followUpResolvers = [];
+		this.followUpPromise = null;
+		for (const resolve of followUpResolvers) {
 			resolve();
 		}
 	}
@@ -295,6 +322,7 @@ export class HeatingCircuitManager {
 	 * Initialisiert Datenpunkte und Fremd-State-Abonnements bei aktivierter Option.
 	 */
 	public async init(): Promise<void> {
+		this.disposed = false;
 		const cfg = this.adapter.config as Record<string, any>;
 		if (cfg.heating_circuits_enabled !== true) {
 			return;
@@ -319,6 +347,7 @@ export class HeatingCircuitManager {
 		this.watchedRoomIds.clear();
 		this.watchedManifoldSupplyIds.clear();
 		this.watchedManifoldFlowIds.clear();
+		this.flowDivisorById.clear();
 		this.lastPublishedValues.clear();
 		this.lastIsHeatingNow = false;
 		this.stableSupplyTemp = null;
@@ -428,21 +457,33 @@ export class HeatingCircuitManager {
 			}
 		}
 
-		// 3. Alle Fremd-States abonnieren und Initialwerte laden
+		// 3. Alle Fremd-States abonnieren, Einheiten für Durchflusssensoren erkennen und Initialwerte laden
 		this.totalFlowDp = typeof cfg.hc_total_flow_dp === 'string' ? cfg.hc_total_flow_dp.trim() : '';
+
+		const flowSensorIds = new Set<string>(this.watchedManifoldFlowIds.keys());
+		if (this.totalFlowDp) {
+			flowSensorIds.add(this.totalFlowDp);
+		}
 
 		const allForeignIds = new Set<string>([
 			...this.watchedReturnIds.keys(),
 			...this.watchedRoomIds.keys(),
 			...this.watchedManifoldSupplyIds.keys(),
-			...this.watchedManifoldFlowIds.keys(),
+			...flowSensorIds,
 		]);
-		if (this.totalFlowDp) {
-			allForeignIds.add(this.totalFlowDp);
-		}
 
 		for (const foreignId of allForeignIds) {
 			try {
+				if (flowSensorIds.has(foreignId) && typeof this.adapter.getForeignObjectAsync === 'function') {
+					const fObj = await this.adapter.getForeignObjectAsync(foreignId);
+					const divisor = resolveFlowDivisor((fObj?.common as Record<string, unknown> | undefined)?.unit);
+					this.flowDivisorById.set(foreignId, divisor);
+					if (divisor === 60) {
+						this.adapter.log.info(
+							`[HeatingCircuits] Flow sensor '${foreignId}' reports unit 'l/h'; automatically converting to 'l/min'.`,
+						);
+					}
+				}
 				await this.adapter.subscribeForeignStatesAsync(foreignId);
 				const st = await this.adapter.getForeignStateAsync(foreignId);
 				if (st) {
@@ -470,7 +511,7 @@ export class HeatingCircuitManager {
 	 * @param state - Neuer State
 	 */
 	public async handleForeignStateChange(id: string, state: ioBroker.State | null | undefined): Promise<boolean> {
-		if (this.circuits.length === 0 || !state) {
+		if (this.disposed || this.circuits.length === 0 || !state) {
 			return false;
 		}
 		const matched = this.applyForeignValue(id, state);
@@ -495,7 +536,7 @@ export class HeatingCircuitManager {
 		supplyTemp: number | null,
 		wpReturnTemp: number | null,
 	): Promise<void> {
-		if (this.circuits.length === 0) {
+		if (this.disposed || this.circuits.length === 0) {
 			return;
 		}
 
@@ -525,6 +566,10 @@ export class HeatingCircuitManager {
 	 * @param immediate - Bei true wird ohne Debounce-Wartezeit sofort neu berechnet
 	 */
 	private scheduleRecalculate(immediate = false): Promise<void> {
+		if (this.disposed) {
+			return Promise.resolve();
+		}
+
 		if (immediate) {
 			if (this.debounceTimer) {
 				this.adapter.clearTimeout(this.debounceTimer);
@@ -567,6 +612,13 @@ export class HeatingCircuitManager {
 			this.debounceResolvers = [];
 			this.debouncePromise = null;
 
+			if (this.disposed) {
+				for (const resolve of resolvers) {
+					resolve();
+				}
+				return;
+			}
+
 			void this.runSerializedRecalculate().finally(() => {
 				for (const resolve of resolvers) {
 					resolve();
@@ -595,6 +647,10 @@ export class HeatingCircuitManager {
 	 * Führt `recalculateAndPublish` exklusiv aus und stößt bei Bedarf exakt einen Sammel-Folgelauf an.
 	 */
 	private runSerializedRecalculate(): Promise<void> {
+		if (this.disposed) {
+			return Promise.resolve();
+		}
+
 		if (this.isRecalculating) {
 			this.recalcPending = true;
 			if (!this.followUpPromise) {
@@ -614,7 +670,7 @@ export class HeatingCircuitManager {
 				this.adapter.log.error(`[HeatingCircuits] Error during recalculation: ${msg}`);
 			} finally {
 				this.isRecalculating = false;
-				if (this.recalcPending) {
+				if (!this.disposed && this.recalcPending) {
 					this.recalcPending = false;
 					const resolvers = this.followUpResolvers;
 					this.followUpResolvers = [];
@@ -624,6 +680,14 @@ export class HeatingCircuitManager {
 							resolve();
 						}
 					});
+				} else {
+					this.recalcPending = false;
+					const resolvers = this.followUpResolvers;
+					this.followUpResolvers = [];
+					this.followUpPromise = null;
+					for (const resolve of resolvers) {
+						resolve();
+					}
 				}
 			}
 		})();
@@ -682,16 +746,19 @@ export class HeatingCircuitManager {
 			matched = true;
 		}
 
+		const flowDivisor = this.flowDivisorById.get(id) ?? 1;
+		const normalizedFlow = val !== null ? roundTo(val / flowDivisor, 2) : null;
+
 		const flowManifolds = this.watchedManifoldFlowIds.get(id);
 		if (flowManifolds) {
 			for (const m of flowManifolds) {
-				m.rawFlow = val;
+				m.rawFlow = normalizedFlow;
 			}
 			matched = true;
 		}
 
 		if (this.totalFlowDp && id === this.totalFlowDp) {
-			this.liveTotalFlowLpm = val;
+			this.liveTotalFlowLpm = normalizedFlow;
 			matched = true;
 		}
 
@@ -1232,7 +1299,7 @@ export class HeatingCircuitManager {
 			return { status: 'ok', recommendation: 'Thermisch im Ziel' };
 		}
 
-		const lowSpreadLimit = Math.min(2.0, targetSpread - 2.0);
+		const lowSpreadLimit = Math.max(0.5, Math.min(2.0, targetSpread - 2.0));
 		if (
 			devToAvg !== null &&
 			(devToAvg >= 1.0 || (devToAvg >= 0.5 && spread !== null && spread <= lowSpreadLimit))
@@ -1387,13 +1454,15 @@ export class HeatingCircuitManager {
 			{ id: 'circuits_summary_json', name: 'Heating circuits summary JSON', type: 'string', role: 'json' },
 		];
 
-		for (const d of defs) {
-			await this.adapter.setObjectNotExistsAsync(`${BASE_FOLDER}.${d.id}`, {
-				type: 'state',
-				common: { name: d.name, type: d.type, role: d.role, unit: d.unit, read: true, write: false },
-				native: {},
-			});
-		}
+		await Promise.all(
+			defs.map(d =>
+				this.adapter.setObjectNotExistsAsync(`${BASE_FOLDER}.${d.id}`, {
+					type: 'state',
+					common: { name: d.name, type: d.type, role: d.role, unit: d.unit, read: true, write: false },
+					native: {},
+				}),
+			),
+		);
 	}
 
 	/**
@@ -1447,13 +1516,15 @@ export class HeatingCircuitManager {
 			},
 		];
 
-		for (const d of defs) {
-			await this.adapter.setObjectNotExistsAsync(`${base}.${d.id}`, {
-				type: 'state',
-				common: { name: d.name, type: d.type, role: d.role, unit: d.unit, read: true, write: false },
-				native: {},
-			});
-		}
+		await Promise.all(
+			defs.map(d =>
+				this.adapter.setObjectNotExistsAsync(`${base}.${d.id}`, {
+					type: 'state',
+					common: { name: d.name, type: d.type, role: d.role, unit: d.unit, read: true, write: false },
+					native: {},
+				}),
+			),
+		);
 	}
 
 	/**
@@ -1517,12 +1588,14 @@ export class HeatingCircuitManager {
 			{ id: 'recommendation', name: 'Balancing recommendation', type: 'string', role: 'text' },
 		];
 
-		for (const d of defs) {
-			await this.adapter.setObjectNotExistsAsync(`${base}.${d.id}`, {
-				type: 'state',
-				common: { name: d.name, type: d.type, role: d.role, unit: d.unit, read: true, write: false },
-				native: {},
-			});
-		}
+		await Promise.all(
+			defs.map(d =>
+				this.adapter.setObjectNotExistsAsync(`${base}.${d.id}`, {
+					type: 'state',
+					common: { name: d.name, type: d.type, role: d.role, unit: d.unit, read: true, write: false },
+					native: {},
+				}),
+			),
+		);
 	}
 }

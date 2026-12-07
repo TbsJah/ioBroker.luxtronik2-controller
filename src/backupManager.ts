@@ -12,31 +12,38 @@ const DTA_FILENAME_REGEX = /^dta_(?:live|history)_(\d{4})-(\d{2})-(\d{2})T(\d{2}
 /** Schutz vor parallelen Backup-Läufen je Adapter-Instanz */
 const runningBackups = new WeakSet<LuxtronikAdapter>();
 
+interface FetchDtaResult {
+	buffer: Buffer | null;
+	networkError?: string;
+}
+
 /**
  * Lädt eine DTA-Antwort mit harter Größenbegrenzung und Plausibilitätsprüfung (keine HTML-Fehlerseite).
+ * Unterscheidet zwischen Netzwerk-/Timeout-Fehlern und fehlenden/ungültigen Endpunkten.
  *
  * @param url Die abzurufende HTTP-URL auf dem Luxtronik-Webserver
- * @returns Buffer mit der gültigen DTA-Datei oder null bei ungültiger/fehlender Ressource
+ * @returns Ergebnisobjekt mit gültigem Buffer oder optionaler Netzwerk-Fehlermeldung
  */
-async function fetchDtaWithLimit(url: string): Promise<Buffer | null> {
+async function fetchDtaWithLimit(url: string): Promise<FetchDtaResult> {
 	let response: Response;
 	try {
 		response = await fetch(url, {
 			signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS),
 		});
-	} catch {
-		return null;
+	} catch (err: unknown) {
+		const msg = err instanceof Error ? err.message : String(err);
+		return { buffer: null, networkError: msg };
 	}
 
 	if (!response.ok) {
 		await response.body?.cancel().catch(() => undefined);
-		return null;
+		return { buffer: null };
 	}
 
 	const contentType = (response.headers?.get('content-type') || '').toLowerCase();
 	if (contentType.includes('text/html')) {
 		await response.body?.cancel().catch(() => undefined);
-		return null;
+		return { buffer: null };
 	}
 
 	const contentLengthHeader = response.headers?.get('content-length');
@@ -89,16 +96,16 @@ async function fetchDtaWithLimit(url: string): Promise<Buffer | null> {
 	}
 
 	if (buffer.byteLength < MIN_BACKUP_SIZE_BYTES) {
-		return null;
+		return { buffer: null };
 	}
 
 	// Zusätzlicher Schutz gegen HTML-Fehlerseiten mit Status 200 und fehlendem Content-Type
 	const headerPreview = buffer.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
 	if (headerPreview.startsWith('<!doctype html') || headerPreview.startsWith('<html')) {
-		return null;
+		return { buffer: null };
 	}
 
-	return buffer;
+	return { buffer };
 }
 
 /**
@@ -176,17 +183,21 @@ async function applyBackupRetention(adapter: LuxtronikAdapter, keepFileName: str
 					deletedCount++;
 				} catch (delErr: unknown) {
 					const delMsg = delErr instanceof Error ? delErr.message : String(delErr);
-					writeLog(`[Backup] Could not delete expired DTA backup '${entry.file}': ${delMsg}`, 'warn');
+					writeLog(
+						`[Backup] Could not delete expired DTA backup '${entry.file}': ${delMsg}`,
+						'warn',
+						adapter,
+					);
 				}
 			}
 		}
 
 		if (deletedCount > 0) {
-			writeLog(`[Backup] Retention policy removed ${deletedCount} old DTA backup file(s).`, 'info');
+			writeLog(`[Backup] Retention policy removed ${deletedCount} old DTA backup file(s).`, 'info', adapter);
 		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`[Backup] Retention check skipped due to directory read error: ${msg}`, 'warn');
+		writeLog(`[Backup] Retention check skipped due to directory read error: ${msg}`, 'warn', adapter);
 	}
 }
 
@@ -200,14 +211,24 @@ export function initAutoBackup(adapter: LuxtronikAdapter): void {
 	stopAutoBackup(adapter);
 
 	if (config.autoBackupActive && config.autoBackupCron) {
+		const cronExpr = String(config.autoBackupCron).trim();
 		try {
-			writeLog(`Initializing automated DTA backup with cron schedule: ${config.autoBackupCron}`, 'info');
-			adapter.backupJob = schedule.scheduleJob(String(config.autoBackupCron).trim(), async () => {
+			const job = schedule.scheduleJob(cronExpr, async () => {
 				await executeDtaBackup(adapter);
 			});
+			if (!job) {
+				writeLog(
+					`Failed to initialize automated DTA backup: Invalid cron expression '${cronExpr}'.`,
+					'error',
+					adapter,
+				);
+				return;
+			}
+			adapter.backupJob = job;
+			writeLog(`Initializing automated DTA backup with cron schedule: ${cronExpr}`, 'info', adapter);
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
-			writeLog(`Failed to initialize DTA backup cron (${config.autoBackupCron}): ${msg}`, 'error');
+			writeLog(`Failed to initialize DTA backup cron (${cronExpr}): ${msg}`, 'error', adapter);
 		}
 	}
 }
@@ -222,7 +243,7 @@ export function initAutoBackup(adapter: LuxtronikAdapter): void {
  */
 export async function executeDtaBackup(adapter: LuxtronikAdapter): Promise<void> {
 	if (runningBackups.has(adapter)) {
-		writeLog('Backup skipped: Another DTA backup is already in progress.', 'warn');
+		writeLog('Backup skipped: Another DTA backup is already in progress.', 'warn', adapter);
 		return;
 	}
 
@@ -231,23 +252,32 @@ export async function executeDtaBackup(adapter: LuxtronikAdapter): Promise<void>
 	const cleanHost = rawHost.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
 
 	if (!cleanHost) {
-		writeLog('Backup aborted: No IP address configured.', 'warn');
+		writeLog('Backup aborted: No IP address configured.', 'warn', adapter);
 		return;
 	}
 
 	runningBackups.add(adapter);
 	try {
-		writeLog('Fetching live DTA file (/NewProc)...', 'debug');
+		writeLog('Fetching live DTA file (/NewProc)...', 'debug', adapter);
 
 		let isLive = true;
 		// 1. NewProc liefert den DTA-Speicher als direkten Datei-Stream (mit 30s Timeout & 20 MB Limit)
-		let buffer = await fetchDtaWithLimit(`http://${cleanHost}/NewProc`);
+		const liveRes = await fetchDtaWithLimit(`http://${cleanHost}/NewProc`);
+		if (liveRes.networkError) {
+			throw new Error(`Network error reaching heat pump webserver (${cleanHost}): ${liveRes.networkError}`);
+		}
+
+		let buffer = liveRes.buffer;
 
 		// 2. Fallback auf /procdta, falls NewProc leer ist oder fehlt
 		if (!buffer) {
-			writeLog('/NewProc did not return a valid file. Trying /procdta...', 'debug');
+			writeLog('/NewProc did not return a valid file. Trying /procdta...', 'debug', adapter);
 			isLive = false;
-			buffer = await fetchDtaWithLimit(`http://${cleanHost}/procdta`);
+			const histRes = await fetchDtaWithLimit(`http://${cleanHost}/procdta`);
+			if (histRes.networkError) {
+				throw new Error(`Network error reaching heat pump webserver (${cleanHost}): ${histRes.networkError}`);
+			}
+			buffer = histRes.buffer;
 		}
 
 		if (!buffer) {
@@ -279,7 +309,7 @@ export async function executeDtaBackup(adapter: LuxtronikAdapter): Promise<void>
 		await applyBackupRetention(adapter, shortFileName);
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
-		writeLog(`Failed to execute automated DTA backup: ${msg}`, 'error');
+		writeLog(`Failed to execute automated DTA backup: ${msg}`, 'error', adapter);
 	} finally {
 		runningBackups.delete(adapter);
 	}
@@ -294,6 +324,6 @@ export function stopAutoBackup(adapter: LuxtronikAdapter): void {
 	if (adapter.backupJob) {
 		adapter.backupJob.cancel();
 		adapter.backupJob = null;
-		writeLog('Automated DTA backup schedule stopped.', 'debug');
+		writeLog('Automated DTA backup schedule stopped.', 'debug', adapter);
 	}
 }

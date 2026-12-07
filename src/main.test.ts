@@ -505,7 +505,12 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			states.set(getDpPath('Wamwassertemperatur_Ist'), { val: 42, ack: true, ts: 1, lc: 1, from: 'test' });
 			await handleZwangswarmwasser(adapter, `${adapter.namespace}.Actions.Zwangswarmwasser`);
 			assert.equal(syncCalls.length, 1);
-			assert.deepEqual(syncCalls[0], { key: 'temperature_hot_water_target', val: 45.5 });
+			assert.deepEqual(syncCalls[0], { key: 'temperature_hot_water_target', val: 50 });
+
+			states.set(getDpPath('Wamwassertemperatur_Ist'), { val: 49, ack: true, ts: 2, lc: 2, from: 'test' });
+			await handleZwangswarmwasser(adapter, `${adapter.namespace}.Actions.Zwangswarmwasser`);
+			assert.equal(syncCalls.length, 2);
+			assert.deepEqual(syncCalls[1], { key: 'temperature_hot_water_target', val: 52.5 });
 		});
 
 		it('aborts forced heating when return sensor is missing', async () => {
@@ -841,7 +846,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 
 		it('detects custom naming collisions on creation and prevents duplicate overwrite during polling', async () => {
-			const { adapter, objects, foreignStates, logs, extendObjectCalls } = registerMock({
+			const { adapter, objects, states, logs, extendObjectCalls } = registerMock({
 				custom_states: [
 					{
 						active: true,
@@ -881,7 +886,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			rawValues[11] = 800;
 			await updateCustomStates(adapter, rawValues, []);
 
-			assert.equal(foreignStates.get(`${adapter.namespace}.Custom.WW_Vorlauf`)?.val, 25);
+			assert.equal(states.get('Custom.WW_Vorlauf')?.val, 25);
 		});
 	});
 

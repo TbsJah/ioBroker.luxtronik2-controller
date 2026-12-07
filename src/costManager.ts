@@ -58,9 +58,19 @@ interface CostHistoryEntry {
 	thermal: number;
 }
 
+interface CostIdleCache {
+	lastDateStr: string;
+	pricingKey: string;
+	metersKey: string;
+}
+
 const CATEGORIES: CostCategory[] = ['Total', 'Heating', 'HotWater', 'Cooling'];
 const COST_BUCKET_PREFIX = 'hidden.cop_buckets';
+const MIN_PLAUSIBLE_PRICE_EUR = -2;
+const MAX_PLAUSIBLE_PRICE_EUR = 5;
+
 const ensuredObjectsByAdapter = new WeakSet<LuxtronikAdapter>();
+const idleCacheByAdapter = new WeakMap<LuxtronikAdapter, CostIdleCache>();
 
 function parseNumber(val: unknown, fallback: number): number {
 	if (typeof val === 'number' && Number.isFinite(val)) {
@@ -96,6 +106,16 @@ async function readStateNumber(adapter: LuxtronikAdapter, id: string): Promise<n
 	return Number.isFinite(num) ? num : null;
 }
 
+function isTargetStateAvailable(adapter: LuxtronikAdapter, dp: string | undefined): dp is string {
+	if (!dp) {
+		return false;
+	}
+	if (!adapter.createdStates || adapter.createdStates.size === 0) {
+		return true;
+	}
+	return adapter.createdStates.has(dp);
+}
+
 /**
  * Stellt einmalig pro Adapter-Start sicher, dass alle versteckten Kosten-Bucket-Objekte existieren.
  *
@@ -108,24 +128,28 @@ async function ensureCostBucketObjects(adapter: LuxtronikAdapter): Promise<void>
 
 	await adapter.setObjectNotExistsAsync('hidden', {
 		type: 'folder',
-		common: { name: 'Internal persistent adapter state' },
+		common: { name: 'Hidden System Data' },
 		native: {},
 	});
 	await adapter.setObjectNotExistsAsync(COST_BUCKET_PREFIX, {
-		type: 'channel',
-		common: { name: 'COP & Cost buckets' },
+		type: 'folder',
+		common: { name: 'COP Data Buckets' },
 		native: {},
 	});
-	await adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.cost_last_date`, {
-		type: 'state',
-		common: { name: 'Last cost rollover date', type: 'string', role: 'text', read: true, write: false },
-		native: {},
-	});
+
+	const objectOps: Promise<unknown>[] = [
+		adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.cost_last_date`, {
+			type: 'state',
+			common: { name: 'Last cost rollover date', type: 'string', role: 'text', read: true, write: false },
+			native: {},
+		}),
+	];
 
 	for (const cat of CATEGORIES) {
 		const numericIds = [
 			`${cat}_cost_absolute`,
 			`${cat}_cost_last_power`,
+			`${cat}_cost_last_thermal`,
 			`${cat}_cost_start_today`,
 			`${cat}_cost_start_month`,
 			`${cat}_cost_start_year`,
@@ -137,19 +161,24 @@ async function ensureCostBucketObjects(adapter: LuxtronikAdapter): Promise<void>
 			`${cat}_cost_thermal_start_year`,
 		];
 		for (const suffix of numericIds) {
-			await adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.${suffix}`, {
-				type: 'state',
-				common: { name: suffix, type: 'number', role: 'value', read: true, write: false },
-				native: {},
-			});
+			objectOps.push(
+				adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.${suffix}`, {
+					type: 'state',
+					common: { name: suffix, type: 'number', role: 'value', read: true, write: false },
+					native: {},
+				}),
+			);
 		}
-		await adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`, {
-			type: 'state',
-			common: { name: `${cat} 7d cost history`, type: 'string', role: 'json', read: true, write: false },
-			native: {},
-		});
+		objectOps.push(
+			adapter.setObjectNotExistsAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`, {
+				type: 'state',
+				common: { name: `${cat} 7d cost history`, type: 'string', role: 'json', read: true, write: false },
+				native: {},
+			}),
+		);
 	}
 
+	await Promise.all(objectOps);
 	ensuredObjectsByAdapter.add(adapter);
 }
 
@@ -176,10 +205,14 @@ async function resolveCurrentPricing(adapter: LuxtronikAdapter): Promise<CostSum
 			try {
 				const st = await adapter.getForeignStateAsync(oid);
 				const raw = parseNumber(st?.val, NaN);
-				if (Number.isFinite(raw) && raw >= -2 && raw <= 500) {
-					const unit = cfg.cop_price_unit === 'ct' ? 'ct' : 'eur';
-					const normalizedEur = unit === 'ct' ? raw / 100 : raw;
-					gridPriceEur = Math.max(0, normalizedEur);
+				const unit = cfg.cop_price_unit === 'ct' ? 'ct' : 'eur';
+				const normalizedEur = unit === 'ct' ? raw / 100 : raw;
+				if (
+					Number.isFinite(normalizedEur) &&
+					normalizedEur >= MIN_PLAUSIBLE_PRICE_EUR &&
+					normalizedEur <= MAX_PLAUSIBLE_PRICE_EUR
+				) {
+					gridPriceEur = normalizedEur;
 				} else {
 					usedFallbackPrice = true;
 				}
@@ -227,7 +260,7 @@ async function resolveCurrentPricing(adapter: LuxtronikAdapter): Promise<CostSum
 }
 
 function buildMetrics(costEur: number, powerKwh: number, thermalKwh: number): CostPeriodMetrics {
-	const safeCost = Math.max(0, roundTo(costEur, 2));
+	const safeCost = roundTo(costEur, 2);
 	const safePower = Math.max(0, roundTo(powerKwh, 2));
 	const safeThermal = Math.max(0, roundTo(thermalKwh, 2));
 
@@ -235,8 +268,8 @@ function buildMetrics(costEur: number, powerKwh: number, thermalKwh: number): Co
 		costEur: safeCost,
 		powerKwh: safePower,
 		thermalKwh: safeThermal,
-		heatCostCtPerKwh: safeThermal > 0.05 ? roundTo((Math.max(0, costEur) / safeThermal) * 100, 2) : null,
-		avgElecPriceCtPerKwh: safePower > 0.01 ? roundTo((Math.max(0, costEur) / safePower) * 100, 2) : null,
+		heatCostCtPerKwh: safeThermal > 0.05 ? roundTo((costEur / safeThermal) * 100, 2) : null,
+		avgElecPriceCtPerKwh: safePower > 0.01 ? roundTo((costEur / safePower) * 100, 2) : null,
 	};
 }
 
@@ -285,8 +318,39 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 		const pricing = await resolveCurrentPricing(adapter);
 		const now = new Date();
 		const todayStr = getLocalDateStr(now);
-		const lastDateState = await adapter.getStateAsync(`${COST_BUCKET_PREFIX}.cost_last_date`);
+
+		const [lastDateState, ...absValues] = await Promise.all([
+			adapter.getStateAsync(`${COST_BUCKET_PREFIX}.cost_last_date`),
+			...CATEGORIES.flatMap(cat => [
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_power_absolute`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_thermal_absolute`),
+			]),
+		]);
+
 		const lastDateStr = typeof lastDateState?.val === 'string' ? lastDateState.val.trim() : '';
+		const absByCategory = {} as Record<CostCategory, { power: number; thermal: number }>;
+		for (let i = 0; i < CATEGORIES.length; i++) {
+			const cat = CATEGORIES[i];
+			absByCategory[cat] = {
+				power: absValues[i * 2] ?? 0,
+				thermal: absValues[i * 2 + 1] ?? 0,
+			};
+		}
+
+		// Schnellpfad im Leerlauf: wenn Datum, alle Energie-Endloszähler und Preis/PV-Anteil unverändert sind,
+		// sparen wir sämtliche weiteren Bucket-Reads und DB-Writes.
+		const pricingKey = `${pricing.source}|${pricing.gridPriceEurPerKwh}|${pricing.feedInTariffEurPerKwh}|${pricing.pvTariffActive}|${pricing.currentPvShare}|${pricing.effectivePriceEurPerKwh}|${pricing.usedFallbackPrice}`;
+		const metersKey = CATEGORIES.map(c => `${absByCategory[c].power}:${absByCategory[c].thermal}`).join('|');
+		const prevCache = idleCacheByAdapter.get(adapter);
+		if (
+			prevCache &&
+			lastDateStr === todayStr &&
+			prevCache.lastDateStr === todayStr &&
+			prevCache.pricingKey === pricingKey &&
+			prevCache.metersKey === metersKey
+		) {
+			return;
+		}
 
 		const isNewDay = Boolean(lastDateStr) && lastDateStr !== todayStr;
 		const isNewMonth = isNewDay && lastDateStr.slice(0, 7) !== todayStr.slice(0, 7);
@@ -296,9 +360,8 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 
 		for (const cat of CATEGORIES) {
 			const [
-				absPower,
-				absThermal,
 				prevPower,
+				prevThermal,
 				prevCost,
 				startCostToday,
 				startCostMonth,
@@ -311,9 +374,8 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 				startThermalYear,
 				historyState,
 			] = await Promise.all([
-				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_power_absolute`),
-				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_thermal_absolute`),
 				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_last_power`),
+				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_last_thermal`),
 				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_absolute`),
 				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_start_today`),
 				readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_cost_start_month`),
@@ -327,8 +389,8 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 				adapter.getStateAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`),
 			]);
 
-			const curPower = absPower ?? 0;
-			const curThermal = absThermal ?? 0;
+			const curPower = absByCategory[cat].power;
+			const curThermal = absByCategory[cat].thermal;
 			const baseCost = prevCost ?? 0;
 
 			// Beim allerersten Start ohne Referenz kein historisches Riesendelta buchen
@@ -353,20 +415,20 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 				history = [{ date: todayStr, cost: nextCost, power: curPower, thermal: curThermal }];
 				historyChanged = true;
 			} else if (isNewDay) {
-				// Tageswechsel: aktuelle kumulative Werte als neuen Tagesstart und 7d-Stützpunkt sichern
+				// Tageswechsel: Stände VOR dem ersten Poll des neuen Tages als Tagesstart und 7d-Stützpunkt sichern
 				cStartToday = baseCost;
 				pStartToday = prevPower ?? curPower;
-				tStartToday = curThermal;
+				tStartToday = prevThermal ?? curThermal;
 
 				if (isNewMonth) {
 					cStartMonth = baseCost;
 					pStartMonth = prevPower ?? curPower;
-					tStartMonth = curThermal;
+					tStartMonth = prevThermal ?? curThermal;
 				}
 				if (isNewYear) {
 					cStartYear = baseCost;
 					pStartYear = prevPower ?? curPower;
-					tStartYear = curThermal;
+					tStartYear = prevThermal ?? curThermal;
 				}
 
 				history.push({
@@ -392,6 +454,10 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 				}),
 				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_last_power`, {
 					val: curPower,
+					ack: true,
+				}),
+				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_last_thermal`, {
+					val: curThermal,
 					ack: true,
 				}),
 				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_start_today`, {
@@ -470,22 +536,22 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 		const dpSummary = getDpPath('cost_summary_json');
 
 		const writes: Promise<unknown>[] = [];
-		if (dpCostToday) {
+		if (isTargetStateAvailable(adapter, dpCostToday)) {
 			writes.push(
 				adapter.setStateChangedAsync(dpCostToday, { val: categoryResults.Total.today.costEur, ack: true }),
 			);
 		}
-		if (dpCostMonth) {
+		if (isTargetStateAvailable(adapter, dpCostMonth)) {
 			writes.push(
 				adapter.setStateChangedAsync(dpCostMonth, { val: categoryResults.Total.month.costEur, ack: true }),
 			);
 		}
-		if (dpCostYear) {
+		if (isTargetStateAvailable(adapter, dpCostYear)) {
 			writes.push(
 				adapter.setStateChangedAsync(dpCostYear, { val: categoryResults.Total.year.costEur, ack: true }),
 			);
 		}
-		if (dpHeatToday) {
+		if (isTargetStateAvailable(adapter, dpHeatToday)) {
 			writes.push(
 				adapter.setStateChangedAsync(dpHeatToday, {
 					val: categoryResults.Total.today.heatCostCtPerKwh ?? 0,
@@ -493,7 +559,7 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 				}),
 			);
 		}
-		if (dpHeatMonth) {
+		if (isTargetStateAvailable(adapter, dpHeatMonth)) {
 			writes.push(
 				adapter.setStateChangedAsync(dpHeatMonth, {
 					val: categoryResults.Total.month.heatCostCtPerKwh ?? 0,
@@ -501,10 +567,16 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 				}),
 			);
 		}
-		if (dpSummary) {
+		if (isTargetStateAvailable(adapter, dpSummary)) {
 			writes.push(adapter.setStateChangedAsync(dpSummary, { val: JSON.stringify(summary), ack: true }));
 		}
 		await Promise.all(writes);
+
+		idleCacheByAdapter.set(adapter, {
+			lastDateStr: todayStr,
+			pricingKey,
+			metersKey,
+		});
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`[Cost] Error processing time-weighted energy costs: ${msg}`, 'error', adapter);
