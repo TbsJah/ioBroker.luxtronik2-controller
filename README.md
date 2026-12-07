@@ -106,9 +106,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 ### **WORK IN PROGRESS**
 
-## What's Changed
-
-### New Features & Refactoring
+_New Features & Refactoring_
 
 - Added **ioBroker MCP `sendTo('help')` support** (`src/help.ts`, `src/main.ts`, `io-package.json` `common.supportedMessages.help: true`) returning structured `{ help, commands }` metadata with read/write flags and unit tests (`src/help.test.ts`), plus an explicit error response for unknown `sendTo` commands
 
@@ -117,7 +115,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 * **Interactive Series Selection & Smooth Tooltip in `<luxtronik-history-chart>`:** Added individually toggleable series/bands via the clickable legend and optional `settings.visibleSeries`, plus `requestAnimationFrame`-throttled hover redraws with tooltip.
 * **Timer Table Generator (`src/mapping/tablesSettings.ts`):** Refactored the repetitive 5-slot DHW (`406..505`) and circulation (`507..606`) timer definitions into a type-safe `buildFiveSlotTimerEntries()` helper.
 
-### Bug Fixes & Improvements
+_Bug Fixes & Improvements_
 
 - **Mapping Cleanup (`src/mapping/settings.ts`, `src/mapping/info.ts`):** Removed duplicate entries (`flow_in_temp_max_allowed`, `energy_pool_input`, duplicate Modbus Holding 5 binding on `warmwater_temperature`) and changed read-only ventilation stages from `role: 'level'` to `role: 'value'`.
 - **Config Generator & i18n (`src/scripts/generateConfig.ts`, `admin/i18n/`):** Merged datapoint and Modbus generation into a single pass, added full `{ en, de }` labels for `heatingCircuitsPanel`, completed the English `objectsPanel` info text, and added missing i18n keys.
