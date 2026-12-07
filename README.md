@@ -103,6 +103,18 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+**Bug Fixes & Improvements**
+
+- Added **Heating Circuits & Hydraulic/Thermal Balancing** (`src/heatingCircuitManager.ts`, `<luxtronik-heating-circuits>`) supporting multiple manifolds, external return/supply/room sensors, loop transit times, frozen heating-cycle snapshots, automatic `l/h` to `l/min` conversion, and debounced sensor updates
+- Reworked the **Admin UI** into 6 structured tabs with a Beginner/Expert mode toggle, configuration & sensor validation (`src/configValidator.ts`), live PV balance SVG preview, and **History & Charts (InfluxDB / SQL)** auto-configuration (`src/historyConfigurator.ts`)
+- Expanded **`@iobroker/web-components`** with `<luxtronik-cycle-timeline>` (including `cycle_opt_status` / `adapter_override_state` / `cycle_optimization_active`), `<luxtronik-cop-cockpit>` (including Cooling/EER and time-weighted energy/heat costs), `<luxtronik-diagnostics-feed>` (including decision/simulation log tab, firmware update banner, and error descriptions), `<luxtronik-heatcurve-tuner>`, `<luxtronik-health-monitor>`, and `<luxtronik-schedule-radar>`
+- Enhanced **PV Surplus Management** (`src/pvManager.ts`) with midnight-aware night lock and night emergency stop, optional heat pump power compensation, separate grid import / battery discharge datapoints, sensor freshness checks, and a periodic watchdog
+- Improved **Cooling & ZWE Support** (`src/main.ts`, `src/mapping/settings.ts`, `src/mapping/info.ts`, `src/virtualStates.ts`): refined `visiIndex: 5` cooling detection without false positives, added cooling parameters (`P0110`, `P0850`, `P0851`), fixed `sync_modbus_holding_1` overwriting `temperature_target_return`, and added optional ZWE energy (`P1059` / `include_zwe_in_heating_energy`)
+- Hardened **Hardware Write Safety, ZIP Control, COP/Cost Accounting & Compact Mode** (`src/rawFunctions.ts`, `src/modbusManager.ts`, `src/zipManager.ts`, `src/copManager.ts`, `src/costManager.ts`, `src/decisionLogger.ts`, `src/backupManager.ts`, `src/notificationManager.ts`, `src/objectManager.ts`, `src/stateMapping.ts`, `src/svgGenerator.ts`, `src/updateManager.ts`, `src/utils.ts`, `src/logger.ts`): strict Int32/Int16 input validation and firmware protection checks, crash-safe ZIP persistence and feedback-loop-free stop retries, atomic COP reference rollbacks, time-weighted tariff/PV cost tracking, simulation-mode write blocking without runtime state side effects, per-instance state/logger isolation, optional timestamp-sorted DTA backup retention, and expanded Mocha regression tests
+
 ### 2.2.0 (2026-12-07)
 
 **New Features**
