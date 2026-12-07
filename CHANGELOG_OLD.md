@@ -23,6 +23,10 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.1.2 (2026-12-04)
+
+- Fix Checkbox, include_zwe_in_heating_energy
+
 ## 2.1.1 (2026-12-04)
 
 - Improved Admin UI layout (`src/scripts/generateConfig.ts`, `io-package.json`): moved the Beginner/Expert mode toggle (`expert_mode`, default `false`) and a prominent `Validate configuration & sensors` button into a top toolbar at the top of the _Connection_ tab, and added a dedicated validation button inside the PV panel
