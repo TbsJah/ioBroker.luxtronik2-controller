@@ -690,7 +690,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			this.modbusManager.isAvailable &&
 			config.modbus_active &&
 			definition.modbus &&
-			config[definition.modbus.configKey] === true,
+			config[definition.modbus.configKey] === true &&
+			this.modbusManager.supportsWrite(definition.modbus.register, definition.modbus.type === 'coil'),
 		);
 
 		const writeId = definition.luxWriteId ? parseInt(definition.luxWriteId, 10) : NaN;
@@ -2256,7 +2257,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				this.modbusManager.isAvailable &&
 				config.modbus_active &&
 				definition.modbus &&
-				config[definition.modbus.configKey] === true,
+				config[definition.modbus.configKey] === true &&
+				this.modbusManager.supportsWrite(definition.modbus.register, definition.modbus.type === 'coil'),
 			);
 
 			if (!definition.luxWriteId || (definition.write !== true && !isModbusEnabled)) {

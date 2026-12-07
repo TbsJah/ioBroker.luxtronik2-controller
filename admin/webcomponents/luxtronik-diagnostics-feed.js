@@ -41,6 +41,35 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 		this._activeTab = 'errors';
 	}
 
+	_parseTimestamp(raw) {
+		if (raw === null || raw === undefined || raw === '') {
+			return null;
+		}
+		if (raw instanceof Date) {
+			const ms = raw.getTime();
+			return Number.isFinite(ms) && ms > 0 ? ms : null;
+		}
+		if (typeof raw === 'number') {
+			if (!Number.isFinite(raw) || raw <= 0) {
+				return null;
+			}
+			return raw < 1e12 ? raw * 1000 : raw;
+		}
+		const str = String(raw).trim();
+		if (!str) {
+			return null;
+		}
+		if (/^\d+$/.test(str)) {
+			const num = Number(str);
+			if (!Number.isFinite(num) || num <= 0) {
+				return null;
+			}
+			return num < 1e12 ? num * 1000 : num;
+		}
+		const parsed = Date.parse(str);
+		return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+	}
+
 	_parseList(raw) {
 		if (!raw) {
 			return [];
@@ -121,13 +150,17 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 			.filter(Boolean);
 	}
 
-	_parseDecisions(raw) {
+	_parseDecisions(raw, maxCount) {
 		if (!raw || typeof raw !== 'string' || !raw.trim()) {
 			return [];
 		}
 		try {
 			const parsed = JSON.parse(raw);
-			return Array.isArray(parsed) ? parsed.filter(item => item && typeof item === 'object' && item.summary) : [];
+			if (!Array.isArray(parsed)) {
+				return [];
+			}
+			const valid = parsed.filter(item => item && typeof item === 'object' && item.summary);
+			return maxCount > 0 ? valid.slice(0, maxCount) : valid;
 		} catch {
 			return [];
 		}
@@ -389,8 +422,10 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 		const online = this._toBool(v.connected);
 		const errorList = this._parseList(v.errors);
 		const outageList = this._parseList(v.outages);
+		const parsedMax = this._toNum(this._settings?.maxDecisions);
+		const maxDecisions = parsedMax !== null && parsedMax > 0 ? Math.round(parsedMax) : 15;
 		const showDecisions = this._settings?.showDecisions !== false;
-		const decisionList = showDecisions ? this._parseDecisions(v.decisions) : [];
+		const decisionList = showDecisions ? this._parseDecisions(v.decisions, maxDecisions) : [];
 
 		if (!showDecisions && this._activeTab === 'decisions') {
 			this._activeTab = 'errors';
@@ -528,10 +563,10 @@ class LuxtronikDiagnosticsFeed extends LuxtronikBaseCard {
 			}
 		}
 
-		// Letzter Abruf
-		const ts = this._toNum(v.lastUpdate);
+		// Letzter Abruf (unterstützt ISO-Strings sowie Unix-Timestamps in s/ms)
+		const ts = this._parseTimestamp(v.lastUpdate);
 		r.lastUpdateText.textContent =
-			ts && ts > 0 ? `Abruf: ${new Date(ts).toLocaleTimeString('de-DE')}` : 'Letzter Abruf: –';
+			ts !== null ? `Abruf: ${new Date(ts).toLocaleTimeString('de-DE')}` : 'Letzter Abruf: –';
 	}
 }
 

@@ -236,6 +236,51 @@ function fetchUrl(
 }
 
 /**
+ * Wandelt HTML-Formatierungen aus dem Luxtronik-Firmware-Changelog in sauberen Mehrzeilen-Klartext um.
+ *
+ * @param raw - Roher Changelog-String (ggf. mit HTML-Tags und Entities).
+ * @returns Bereinigter Klartext ohne HTML-Tags.
+ */
+function sanitizeChangelogText(raw: string): string {
+	if (!raw) {
+		return '';
+	}
+
+	const namedEntities: Record<string, string> = {
+		'&nbsp;': ' ',
+		'&amp;': '&',
+		'&lt;': '<',
+		'&gt;': '>',
+		'&quot;': '"',
+		'&#39;': "'",
+		'&apos;': "'",
+		'&auml;': 'ä',
+		'&ouml;': 'ö',
+		'&uuml;': 'ü',
+		'&Auml;': 'Ä',
+		'&Ouml;': 'Ö',
+		'&Uuml;': 'Ü',
+		'&szlig;': 'ß',
+	};
+
+	return raw
+		.replace(/\r\n?/g, '\n')
+		.replace(/<br\s*\/?>/gi, '\n')
+		.replace(/<\/(p|div|h[1-6]|tr)>/gi, '\n')
+		.replace(/<li[^>]*>/gi, '- ')
+		.replace(/<\/li>/gi, '\n')
+		.replace(/<[^>]*>/g, '')
+		.replace(/&#(\d+);/g, (_, dec: string) => String.fromCharCode(Number(dec)))
+		.replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+		.replace(/&[a-z0-9#]+;/gi, match => namedEntities[match] ?? match)
+		.split('\n')
+		.map(line => line.trimEnd())
+		.join('\n')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+}
+
+/**
  * Führt die Firmware-Update-Prüfung durch.
  *
  * @param adapter Die aktuelle Instanz des ioBroker Adapters.
@@ -312,14 +357,13 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<vo
 			let cleanChangelog = 'Kein Changelog verfügbar.';
 			try {
 				const clResponse = await fetchUrl(`${CHANGELOG_URL}${downloadId}`, false, timeoutMs);
-				if (clResponse.data && clResponse.data.trim() !== '') {
+				const sanitizedChangelog = sanitizeChangelogText(clResponse.data);
+				if (sanitizedChangelog !== '') {
+					cleanChangelog = sanitizedChangelog;
 					await adapter.setStateChangedAsync(getDpPath('firmware_changelog'), {
-						val: clResponse.data,
+						val: cleanChangelog,
 						ack: true,
 					});
-
-					// HTML-Zeilenumbrüche für die Text-Benachrichtigung in echte Zeilenumbrüche (\n) umwandeln
-					cleanChangelog = clResponse.data.replace(/<br\s*\/?>/gi, '\n').trim();
 				}
 			} catch (clErr: unknown) {
 				const clMsg = clErr instanceof Error ? clErr.message : String(clErr);

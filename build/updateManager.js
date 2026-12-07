@@ -209,6 +209,31 @@ function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4) {
     req.end();
   });
 }
+function sanitizeChangelogText(raw) {
+  if (!raw) {
+    return "";
+  }
+  const namedEntities = {
+    "&nbsp;": " ",
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&#39;": "'",
+    "&apos;": "'",
+    "&auml;": "\xE4",
+    "&ouml;": "\xF6",
+    "&uuml;": "\xFC",
+    "&Auml;": "\xC4",
+    "&Ouml;": "\xD6",
+    "&Uuml;": "\xDC",
+    "&szlig;": "\xDF"
+  };
+  return raw.replace(/\r\n?/g, "\n").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|h[1-6]|tr)>/gi, "\n").replace(/<li[^>]*>/gi, "- ").replace(/<\/li>/gi, "\n").replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec))).replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/&[a-z0-9#]+;/gi, (match) => {
+    var _a;
+    return (_a = namedEntities[match]) != null ? _a : match;
+  }).split("\n").map((line) => line.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
 async function checkFirmwareUpdate(adapter) {
   const config = adapter.config;
   if (config.update_check_active !== true) {
@@ -259,12 +284,13 @@ async function checkFirmwareUpdate(adapter) {
       let cleanChangelog = "Kein Changelog verf\xFCgbar.";
       try {
         const clResponse = await fetchUrl(`${CHANGELOG_URL}${downloadId}`, false, timeoutMs);
-        if (clResponse.data && clResponse.data.trim() !== "") {
+        const sanitizedChangelog = sanitizeChangelogText(clResponse.data);
+        if (sanitizedChangelog !== "") {
+          cleanChangelog = sanitizedChangelog;
           await adapter.setStateChangedAsync((0, import_stateMapping.getDpPath)("firmware_changelog"), {
-            val: clResponse.data,
+            val: cleanChangelog,
             ack: true
           });
-          cleanChangelog = clResponse.data.replace(/<br\s*\/?>/gi, "\n").trim();
         }
       } catch (clErr) {
         const clMsg = clErr instanceof Error ? clErr.message : String(clErr);

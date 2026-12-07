@@ -27,9 +27,25 @@ __export(decisionLogger_exports, {
 module.exports = __toCommonJS(decisionLogger_exports);
 var import_logger = require("./logger");
 var import_stateMapping = require("./stateMapping");
-const MAX_DECISION_ENTRIES = 50;
 const DEDUPE_WINDOW_MS = 6e4;
 const decisionStates = /* @__PURE__ */ new WeakMap();
+const DEFAULT_MAX_DECISION_ENTRIES = 100;
+const DEFAULT_DECISION_RETENTION_HOURS = 48;
+const MIN_DECISION_ENTRIES = 10;
+const MAX_ALLOWED_DECISION_ENTRIES = 500;
+function getDecisionLogLimits(adapter) {
+  const cfg = adapter.config;
+  const rawMax = Number(cfg.decision_log_max_entries);
+  const maxEntries = Number.isFinite(rawMax) ? Math.min(MAX_ALLOWED_DECISION_ENTRIES, Math.max(MIN_DECISION_ENTRIES, Math.round(rawMax))) : DEFAULT_MAX_DECISION_ENTRIES;
+  const rawHours = Number(cfg.decision_log_retention_hours);
+  const retentionHours = Number.isFinite(rawHours) ? Math.min(720, Math.max(0, Math.round(rawHours))) : DEFAULT_DECISION_RETENTION_HOURS;
+  return { maxEntries, retentionMs: retentionHours * 3600 * 1e3 };
+}
+function pruneDecisionEntries(entries, maxEntries, retentionMs, now) {
+  const cutoff = retentionMs > 0 ? now - retentionMs : 0;
+  const filtered = cutoff > 0 ? entries.filter((item) => item.ts >= cutoff) : entries;
+  return filtered.slice(0, maxEntries);
+}
 function getDecisionState(adapter) {
   let state = decisionStates.get(adapter);
   if (!state) {
@@ -57,9 +73,14 @@ async function initDecisionLog(adapter) {
     if (existing && typeof existing.val === "string" && existing.val.trim() !== "") {
       const parsed = JSON.parse(existing.val);
       if (Array.isArray(parsed)) {
-        state.entries = parsed.filter(
+        const validEntries = parsed.filter(
           (item) => Boolean(item) && typeof item === "object" && typeof item.ts === "number" && typeof item.summary === "string"
-        ).slice(0, MAX_DECISION_ENTRIES);
+        );
+        const { maxEntries, retentionMs } = getDecisionLogLimits(adapter);
+        state.entries = pruneDecisionEntries(validEntries, maxEntries, retentionMs, Date.now());
+        if (state.entries.length !== validEntries.length) {
+          await adapter.setStateChangedAsync(dp, { val: JSON.stringify(state.entries), ack: true });
+        }
       }
     }
   } catch {
@@ -107,9 +128,8 @@ async function recordDecision(adapter, input) {
     ...input.reason !== void 0 ? { reason: input.reason } : {}
   };
   state.entries.unshift(entry);
-  if (state.entries.length > MAX_DECISION_ENTRIES) {
-    state.entries.length = MAX_DECISION_ENTRIES;
-  }
+  const { maxEntries, retentionMs } = getDecisionLogLimits(adapter);
+  state.entries = pruneDecisionEntries(state.entries, maxEntries, retentionMs, now);
   const dp = (0, import_stateMapping.getDpPath)("decision_log_json");
   if (!dp) {
     return;

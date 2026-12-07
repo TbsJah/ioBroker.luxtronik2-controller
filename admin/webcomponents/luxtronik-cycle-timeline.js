@@ -77,6 +77,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		this._decisionLogOpen = null;
 		this._decisionFilter = 'all';
 		this._lastDecisionRaw = null;
+		this._lastDecisionRangeKey = '';
 	}
 
 	connectedCallback() {
@@ -945,6 +946,8 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			}
 
 			this._renderTimeline();
+			this._renderTimeline();
+			this._renderDecisionLog(true);
 		} finally {
 			this._isFetching = false;
 		}
@@ -1052,35 +1055,45 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			this._decisionLogOpen = this._settings?.decisionLogDefaultOpen === true;
 		}
 
+		const rangeEnd = this._rangeEnd || Date.now();
+		const rangeStart = this._rangeStart || rangeEnd - this._hours * 3600 * 1000;
+		const rangeKey = `${this._hours}|${Math.floor(rangeStart / 30000)}`;
+
 		const raw = this._values.decisionLogJson;
-		if (!force && raw === this._lastDecisionRaw) {
+		if (!force && raw === this._lastDecisionRaw && rangeKey === this._lastDecisionRangeKey) {
 			return;
 		}
 		this._lastDecisionRaw = raw;
+		this._lastDecisionRangeKey = rangeKey;
 
-		let entries = [];
+		let allEntries = [];
 		if (typeof raw === 'string' && raw.trim()) {
 			try {
 				const parsed = JSON.parse(raw);
 				if (Array.isArray(parsed)) {
-					entries = parsed;
+					allEntries = parsed;
 				}
 			} catch {
-				entries = [];
+				allEntries = [];
 			}
 		}
 
+		const entries = allEntries.filter(
+			item => typeof item?.ts === 'number' && item.ts >= rangeStart && item.ts <= rangeEnd,
+		);
+
 		r.decisionChevron.textContent = this._decisionLogOpen ? '▾' : '▸';
-		r.decisionHeaderText.textContent = `Warum macht die Wärmepumpe das? (${entries.length})`;
+		r.decisionHeaderText.textContent = `Warum macht die Wärmepumpe das? (${entries.length} · ${this._hours}h)`;
 		r.decisionPanel.classList.toggle('hidden', !this._decisionLogOpen);
 
 		if (entries.length > 0 && entries[0]?.summary) {
-			const latestTime = entries[0].ts
-				? new Date(entries[0].ts).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
-				: '';
-			r.decisionPreview.textContent = latestTime ? `${latestTime} · ${entries[0].summary}` : entries[0].summary;
+			const latestTime = new Date(entries[0].ts).toLocaleTimeString('de-DE', {
+				hour: '2-digit',
+				minute: '2-digit',
+			});
+			r.decisionPreview.textContent = `${latestTime} · ${entries[0].summary}`;
 		} else {
-			r.decisionPreview.textContent = 'Noch keine Einträge';
+			r.decisionPreview.textContent = `Keine Einträge in den letzten ${this._hours}h`;
 		}
 
 		if (!this._decisionLogOpen) {

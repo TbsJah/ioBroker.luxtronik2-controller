@@ -1,0 +1,1180 @@
+/* global ResizeObserver */
+/**
+ * <luxtronik-history-chart>
+ * OpenDTA-inspiriertes Verlaufsdiagramm mit Dual-Y-Achse (Temperaturen & HUP-Spannung),
+ * Betriebsmodus- & ZIP-Hintergrundbändern, Live-Werten, klickbarer Legende
+ * und interaktivem Hover-Tooltip für `@iobroker/web-components`.
+ */
+import { LuxtronikBaseCard } from './luxtronik-base.js';
+
+const TIMEFRAMES = [
+	{ hours: 1, label: '1 Std', agg: 'onchange', count: 0 },
+	{ hours: 6, label: '6 Std', agg: 'minmax', count: 360 },
+	{ hours: 24, label: '24 Std', agg: 'minmax', count: 420 },
+	{ hours: 168, label: '7 Tage', agg: 'minmax', count: 450 },
+	{ hours: 720, label: '30 Tage', agg: 'minmax', count: 480 },
+];
+
+const LINE_SERIES = [
+	{
+		key: 'supplyTemp',
+		label: 'Vorlauf',
+		relId: 'Information.01_Temperatures.temperature_supply',
+		color: '#3b82f6',
+		axis: 'left',
+		unit: '°C',
+		width: 1.8,
+		stepped: false,
+		fill: null,
+	},
+	{
+		key: 'returnTemp',
+		label: 'Rücklauf',
+		relId: 'Information.01_Temperatures.temperature_return',
+		color: '#22c55e',
+		axis: 'left',
+		unit: '°C',
+		width: 1.8,
+		stepped: false,
+		fill: null,
+	},
+	{
+		key: 'returnTarget',
+		label: 'Rücklauf Soll',
+		relId: 'Information.01_Temperatures.temperature_target_return',
+		color: '#c98b93',
+		axis: 'left',
+		unit: '°C',
+		width: 1.25,
+		stepped: false,
+		fill: null,
+	},
+	{
+		key: 'wwTemp',
+		label: 'Warmwasser',
+		relId: 'Information.01_Temperatures.Wamwassertemperatur_Ist',
+		color: '#ef4444',
+		axis: 'left',
+		unit: '°C',
+		width: 1.3,
+		stepped: false,
+		fill: 'rgba(239, 68, 68, 0.08)',
+	},
+	{
+		key: 'outsideTemp',
+		label: 'Außentemperatur',
+		relId: 'Information.01_Temperatures.temperature_outside',
+		color: '#06b6d4',
+		axis: 'left',
+		unit: '°C',
+		width: 1.5,
+		stepped: false,
+		fill: null,
+	},
+	{
+		key: 'hupVoltage',
+		label: 'HUP',
+		relId: 'Settings.04_HUP.heating_system_circ_pump_voltage_nominal',
+		color: '#94a3b8',
+		axis: 'right',
+		unit: 'V',
+		width: 1.25,
+		stepped: true,
+		fill: null,
+	},
+];
+
+const BAND_SERIES = [
+	{ key: 'bm_hz', label: 'BM Heizen', modeCode: 0, color: '#eab308', fill: 'rgba(217, 119, 6, 0.16)' },
+	{ key: 'bm_ww', label: 'BM Warmwasser', modeCode: 1, color: '#818cf8', fill: 'rgba(99, 102, 241, 0.24)' },
+	{ key: 'bm_ab', label: 'BM Abtauen', modeCode: 4, color: '#60a5fa', fill: 'rgba(56, 189, 248, 0.24)' },
+	{ key: 'bm_zip', label: 'ZIP', isZip: true, color: '#14b8a6', fill: 'rgba(20, 184, 166, 0.28)' },
+];
+
+const MODE_LABELS = {
+	0: 'Heizen',
+	1: 'Warmwasser',
+	2: 'Schwimmbad / PV',
+	3: 'EVU-Sperre',
+	4: 'Abtauen',
+	5: 'Leerlauf',
+	6: '2. Erzeuger',
+	7: 'Kühlung',
+};
+
+class LuxtronikHistoryChart extends LuxtronikBaseCard {
+	static get stateMap() {
+		return {
+			supplyTemp: 'Information.01_Temperatures.temperature_supply',
+			returnTemp: 'Information.01_Temperatures.temperature_return',
+			returnTarget: 'Information.01_Temperatures.temperature_target_return',
+			wwTemp: 'Information.01_Temperatures.Wamwassertemperatur_Ist',
+			outsideTemp: 'Information.01_Temperatures.temperature_outside',
+			hupVoltage: 'Settings.04_HUP.heating_system_circ_pump_voltage_nominal',
+			modeCode: 'Information.08_OperatingState.WP_BZ_akt',
+			zipActive: 'Information.03_Outputs.Virtual_ZIP_Status',
+		};
+	}
+
+	constructor() {
+		super();
+		this._hours = 24;
+		this._hoursInitialized = false;
+		this._lastPrefix = '';
+		this._lastHistorySetting = '';
+		this._isFetching = false;
+		this._rangeStart = 0;
+		this._rangeEnd = 0;
+		this._seriesData = {};
+		this._modePoints = [];
+		this._zipPoints = [];
+		this._hiddenKeys = new Set();
+		this._hoverX = null;
+		this._plotRect = null;
+		this._refreshTimer = null;
+		this._resizeObserver = null;
+	}
+
+	connectedCallback() {
+		if (super.connectedCallback) {
+			super.connectedCallback();
+		}
+		this._refreshTimer = setInterval(() => {
+			void this._fetchHistory();
+		}, 60000);
+
+		if (typeof ResizeObserver !== 'undefined') {
+			this._resizeObserver = new ResizeObserver(() => {
+				this._drawChart();
+			});
+			const wrap = this.shadowRoot?.querySelector('[data-ref="chartWrap"]');
+			if (wrap) {
+				this._resizeObserver.observe(wrap);
+			}
+		}
+	}
+
+	disconnectedCallback() {
+		if (this._refreshTimer) {
+			clearInterval(this._refreshTimer);
+			this._refreshTimer = null;
+		}
+		if (this._resizeObserver) {
+			this._resizeObserver.disconnect();
+			this._resizeObserver = null;
+		}
+		if (super.disconnectedCallback) {
+			super.disconnectedCallback();
+		}
+	}
+
+	_renderBase() {
+		const tfButtons = TIMEFRAMES.map(
+			tf => `<button type="button" class="tf-btn" data-hours="${tf.hours}">${tf.label}</button>`,
+		).join('');
+
+		const tpl = document.createElement('template');
+		tpl.innerHTML = `
+			<style>
+				:host {
+					--lux-bg: #141923;
+					--lux-surface: #1b2230;
+					--lux-border: rgba(255, 255, 255, 0.11);
+					--lux-text: #e2e8f0;
+					--lux-muted: #94a3b8;
+					display: block;
+					width: 100%;
+					height: 100%;
+					box-sizing: border-box;
+					font-family: inherit;
+					color: var(--lux-text);
+				}
+
+				.card {
+					position: relative;
+					width: 100%;
+					height: 100%;
+					box-sizing: border-box;
+					background: var(--lux-bg);
+					border: 1px solid var(--lux-border);
+					border-radius: 10px;
+					padding: 10px 14px 10px;
+					display: flex;
+					flex-direction: column;
+					gap: 8px;
+					overflow: hidden;
+					user-select: none;
+				}
+
+				.top-bar {
+					display: flex;
+					justify-content: space-between;
+					align-items: flex-start;
+					gap: 10px;
+					flex-wrap: wrap;
+				}
+
+				.left-head {
+					display: flex;
+					flex-direction: column;
+					gap: 6px;
+				}
+
+				.title-row {
+					display: flex;
+					align-items: center;
+					gap: 8px;
+				}
+
+				.title {
+					font-size: 0.94rem;
+					font-weight: 600;
+					color: #f8fafc;
+				}
+
+				.status-note {
+					font-size: 0.72rem;
+					color: var(--lux-muted);
+				}
+
+				.tf-group {
+					display: inline-flex;
+					gap: 3px;
+					background: var(--lux-surface);
+					padding: 2px;
+					border-radius: 7px;
+					border: 1px solid var(--lux-border);
+					width: fit-content;
+				}
+
+				.tf-btn {
+					background: transparent;
+					border: none;
+					color: var(--lux-muted);
+					font-size: 0.72rem;
+					font-weight: 600;
+					padding: 3px 8px;
+					border-radius: 5px;
+					cursor: pointer;
+					transition: background 0.15s ease, color 0.15s ease;
+				}
+
+				.tf-btn:hover { color: #ffffff; }
+				.tf-btn.active { background: #2563eb; color: #ffffff; }
+
+				.live-readout {
+					display: flex;
+					flex-wrap: wrap;
+					align-items: center;
+					justify-content: flex-end;
+					gap: 8px;
+					font-size: 0.79rem;
+					font-weight: 700;
+					font-variant-numeric: tabular-nums;
+				}
+
+				.live-val { white-space: nowrap; }
+				.live-badge {
+					font-size: 0.73rem;
+					font-weight: 600;
+					opacity: 0.55;
+					white-space: nowrap;
+				}
+				.live-badge.active { opacity: 1; }
+
+				.legend {
+					display: flex;
+					flex-wrap: wrap;
+					justify-content: center;
+					align-items: center;
+					gap: 10px 14px;
+					font-size: 0.73rem;
+					color: #cbd5e1;
+				}
+
+				.leg-btn {
+					display: inline-flex;
+					align-items: center;
+					gap: 5px;
+					background: transparent;
+					border: none;
+					padding: 2px 4px;
+					border-radius: 5px;
+					color: inherit;
+					font: inherit;
+					cursor: pointer;
+					transition: opacity 0.15s ease, background 0.15s ease;
+				}
+
+				.leg-btn:hover { background: rgba(255, 255, 255, 0.06); }
+				.leg-btn.off { opacity: 0.34; text-decoration: line-through; }
+
+				.leg-line {
+					position: relative;
+					width: 16px;
+					height: 2px;
+					border-radius: 2px;
+					display: inline-block;
+				}
+
+				.leg-line::after {
+					content: '';
+					position: absolute;
+					top: 50%;
+					left: 50%;
+					width: 6px;
+					height: 6px;
+					border-radius: 50%;
+					transform: translate(-50%, -50%);
+					background: #f8fafc;
+					border: 2px solid currentColor;
+					box-sizing: border-box;
+				}
+
+				.leg-band {
+					width: 12px;
+					height: 10px;
+					border-radius: 3px;
+					border: 1px solid currentColor;
+					box-sizing: border-box;
+					display: inline-block;
+				}
+
+				.chart-wrap {
+					position: relative;
+					flex: 1;
+					min-height: 180px;
+					width: 100%;
+				}
+
+				canvas {
+					display: block;
+					width: 100%;
+					height: 100%;
+				}
+
+				.tooltip {
+					position: absolute;
+					min-width: 190px;
+					max-width: 250px;
+					background: rgba(17, 22, 32, 0.96);
+					border: 1px solid rgba(255, 255, 255, 0.18);
+					border-radius: 8px;
+					padding: 8px 10px;
+					box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+					font-size: 0.73rem;
+					line-height: 1.45;
+					pointer-events: none;
+					display: none;
+					z-index: 10;
+					font-variant-numeric: tabular-nums;
+				}
+
+				.tt-time {
+					font-size: 0.71rem;
+					font-weight: 700;
+					color: #f8fafc;
+					padding-bottom: 5px;
+					margin-bottom: 5px;
+					border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+				}
+
+				.tt-row {
+					display: flex;
+					justify-content: space-between;
+					align-items: center;
+					gap: 10px;
+				}
+
+				.tt-left {
+					display: inline-flex;
+					align-items: center;
+					gap: 6px;
+					color: #cbd5e1;
+				}
+
+				.tt-dot {
+					width: 8px;
+					height: 8px;
+					border-radius: 50%;
+					flex-shrink: 0;
+				}
+
+				.tt-val {
+					font-weight: 700;
+					color: #f8fafc;
+				}
+			</style>
+
+			<div class="card">
+				<div class="top-bar">
+					<div class="left-head">
+						<div class="title-row">
+							<span class="title" data-ref="title">Übersicht</span>
+							<span class="status-note" data-ref="statusNote"></span>
+						</div>
+						<div class="tf-group" data-ref="tfGroup">${tfButtons}</div>
+					</div>
+					<div class="live-readout" data-ref="liveReadout">
+						<span class="live-val" style="color:#3b82f6" data-ref="liveVl">–</span>
+						<span class="live-val" style="color:#22c55e" data-ref="liveRl">–</span>
+						<span class="live-val" style="color:#c98b93" data-ref="liveRlSoll">–</span>
+						<span class="live-val" style="color:#ef4444" data-ref="liveWw">–</span>
+						<span class="live-val" style="color:#06b6d4" data-ref="liveAt">–</span>
+						<span class="live-val" style="color:#94a3b8" data-ref="liveHup">–</span>
+						<span class="live-badge" style="color:#eab308" data-ref="liveHz">(HZ Aus)</span>
+						<span class="live-badge" style="color:#818cf8" data-ref="liveWwMode">(WW Aus)</span>
+						<span class="live-badge" style="color:#60a5fa" data-ref="liveAb">(AB Aus)</span>
+						<span class="live-badge" style="color:#14b8a6" data-ref="liveZip">(ZIP Aus)</span>
+					</div>
+				</div>
+
+				<div class="legend" data-ref="legend"></div>
+
+				<div class="chart-wrap" data-ref="chartWrap">
+					<canvas data-ref="canvas"></canvas>
+					<div class="tooltip" data-ref="tooltip"></div>
+				</div>
+			</div>
+		`;
+		this.shadowRoot.appendChild(tpl.content.cloneNode(true));
+
+		this._buildLegend();
+
+		const tfGroup = this.shadowRoot.querySelector('[data-ref="tfGroup"]');
+		tfGroup.addEventListener('click', ev => {
+			const btn = ev.target.closest('.tf-btn');
+			if (!btn) {
+				return;
+			}
+			const h = parseInt(btn.dataset.hours, 10);
+			if (h && h !== this._hours) {
+				this._hours = h;
+				this._syncTimeframeButtons();
+				void this._fetchHistory();
+			}
+		});
+
+		const wrap = this.shadowRoot.querySelector('[data-ref="chartWrap"]');
+		wrap.addEventListener('mousemove', ev => this._handleHover(ev));
+		wrap.addEventListener('mouseleave', () => this._hideHover());
+	}
+
+	_buildLegend() {
+		const legend = this.shadowRoot.querySelector('[data-ref="legend"]');
+		if (!legend) {
+			return;
+		}
+		while (legend.firstChild) {
+			legend.removeChild(legend.firstChild);
+		}
+
+		for (const s of LINE_SERIES) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'leg-btn';
+			btn.dataset.key = s.key;
+
+			const icon = document.createElement('span');
+			icon.className = 'leg-line';
+			icon.style.backgroundColor = s.color;
+			icon.style.color = s.color;
+
+			const txt = document.createElement('span');
+			txt.textContent = s.label;
+
+			btn.appendChild(icon);
+			btn.appendChild(txt);
+			btn.addEventListener('click', () => this._toggleSeries(s.key, btn));
+			legend.appendChild(btn);
+		}
+
+		for (const b of BAND_SERIES) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'leg-btn';
+			btn.dataset.key = b.key;
+
+			const icon = document.createElement('span');
+			icon.className = 'leg-band';
+			icon.style.backgroundColor = b.fill;
+			icon.style.color = b.color;
+
+			const txt = document.createElement('span');
+			txt.textContent = b.label;
+
+			btn.appendChild(icon);
+			btn.appendChild(txt);
+			btn.addEventListener('click', () => this._toggleSeries(b.key, btn));
+			legend.appendChild(btn);
+		}
+	}
+
+	_toggleSeries(key, btn) {
+		if (this._hiddenKeys.has(key)) {
+			this._hiddenKeys.delete(key);
+			btn.classList.remove('off');
+		} else {
+			this._hiddenKeys.add(key);
+			btn.classList.add('off');
+		}
+		this._drawChart();
+	}
+
+	_syncTimeframeButtons() {
+		const buttons = this.shadowRoot?.querySelectorAll('.tf-btn') || [];
+		for (const btn of buttons) {
+			btn.classList.toggle('active', parseInt(btn.dataset.hours, 10) === this._hours);
+		}
+	}
+
+	async _queryHistory(stateId, start, end, historyInstance, aggregate, count) {
+		if (!this.socket || typeof this.socket.getHistory !== 'function') {
+			return [];
+		}
+		const opts = {
+			start,
+			end,
+			aggregate: aggregate || 'onchange',
+			from: false,
+			ack: false,
+			q: false,
+		};
+		if (count && count > 0 && aggregate && aggregate !== 'onchange' && aggregate !== 'none') {
+			opts.count = count;
+		}
+		if (historyInstance) {
+			opts.instance = historyInstance;
+		}
+		try {
+			const res = await this.socket.getHistory(stateId, opts);
+			const list = Array.isArray(res) ? res : Array.isArray(res?.result) ? res.result : [];
+			return list
+				.filter(p => p && typeof p.ts === 'number' && p.val !== null && p.val !== undefined)
+				.sort((a, b) => a.ts - b.ts);
+		} catch {
+			return [];
+		}
+	}
+
+	async _fetchHistory() {
+		const prefix = this._getInstancePrefix();
+		const r = this._refs;
+		if (!prefix || !this.socket || this._isFetching) {
+			return;
+		}
+
+		this._isFetching = true;
+		const end = Date.now();
+		const start = end - this._hours * 3600 * 1000;
+		const tf = TIMEFRAMES.find(t => t.hours === this._hours) || TIMEFRAMES[2];
+
+		let historyInstance = String(this._settings?.historyInstance || '').trim();
+		if (!historyInstance && typeof this.socket.getObject === 'function') {
+			try {
+				const adapterObj = await this.socket.getObject(`system.adapter.${prefix}`);
+				if (adapterObj?.native?.history_auto_config && adapterObj?.native?.history_instance) {
+					historyInstance = String(adapterObj.native.history_instance).trim();
+				}
+			} catch {
+				// System-Standard-History nutzen
+			}
+		}
+
+		try {
+			const linePromises = LINE_SERIES.map(s =>
+				this._queryHistory(
+					`${prefix}.${s.relId}`,
+					start,
+					end,
+					historyInstance,
+					s.stepped ? 'onchange' : tf.agg,
+					s.stepped ? 0 : tf.count,
+				),
+			);
+
+			const modePromise = this._queryHistory(
+				`${prefix}.Information.08_OperatingState.WP_BZ_akt`,
+				start,
+				end,
+				historyInstance,
+				'onchange',
+				0,
+			);
+			const zipPromise = this._queryHistory(
+				`${prefix}.Information.03_Outputs.Virtual_ZIP_Status`,
+				start,
+				end,
+				historyInstance,
+				'onchange',
+				0,
+			);
+
+			const results = await Promise.all([...linePromises, modePromise, zipPromise]);
+			const nextData = {};
+			let totalPoints = 0;
+
+			for (let i = 0; i < LINE_SERIES.length; i++) {
+				const s = LINE_SERIES[i];
+				const pts = results[i].map(p => ({ ts: p.ts, val: this._toNum(p.val) })).filter(p => p.val !== null);
+				nextData[s.key] = pts;
+				totalPoints += pts.length;
+			}
+
+			this._seriesData = nextData;
+			this._modePoints = results[LINE_SERIES.length]
+				.map(p => ({ ts: p.ts, val: this._toNum(p.val) }))
+				.filter(p => p.val !== null);
+			this._zipPoints = results[LINE_SERIES.length + 1].map(p => ({
+				ts: p.ts,
+				val: this._toBool(p.val) ? 1 : 0,
+			}));
+			totalPoints += this._modePoints.length + this._zipPoints.length;
+
+			this._rangeStart = start;
+			this._rangeEnd = end;
+
+			if (r.statusNote) {
+				r.statusNote.textContent =
+					totalPoints === 0 ? 'Keine History-Daten gefunden (Logging im History-Tab aktivieren)' : '';
+			}
+
+			this._drawChart();
+		} finally {
+			this._isFetching = false;
+		}
+	}
+
+	_buildStepIntervals(points, liveVal, start, end) {
+		const cleaned = points.map(p => ({ ts: p.ts, val: p.val }));
+		if (liveVal !== null && liveVal !== undefined) {
+			const last = cleaned[cleaned.length - 1];
+			if (!last || last.val !== liveVal) {
+				cleaned.push({ ts: end, val: liveVal });
+			}
+		}
+		if (cleaned.length === 0) {
+			return [];
+		}
+
+		let curVal = cleaned[0].val;
+		let idx = 0;
+		for (let i = 0; i < cleaned.length; i++) {
+			if (cleaned[i].ts <= start) {
+				curVal = cleaned[i].val;
+				idx = i + 1;
+			} else {
+				break;
+			}
+		}
+
+		const intervals = [];
+		let cursor = start;
+		for (let i = idx; i < cleaned.length; i++) {
+			const pt = cleaned[i];
+			if (pt.ts > end) {
+				break;
+			}
+			if (pt.ts > cursor) {
+				intervals.push({ start: cursor, end: pt.ts, val: curVal });
+				cursor = pt.ts;
+			}
+			curVal = pt.val;
+		}
+		if (cursor < end) {
+			intervals.push({ start: cursor, end, val: curVal });
+		}
+		return intervals;
+	}
+
+	_getEffectivePoints(series) {
+		const raw = this._seriesData[series.key] || [];
+		const live = this._toNum(this._values[series.key]);
+		if (raw.length === 0) {
+			return [];
+		}
+		const pts = [...raw];
+		if (live !== null && this._rangeEnd > 0) {
+			const last = pts[pts.length - 1];
+			if (!last || this._rangeEnd - last.ts > 1000) {
+				pts.push({ ts: this._rangeEnd, val: live });
+			}
+		}
+		return pts;
+	}
+
+	_computeTempScale() {
+		let minVal = Infinity;
+		let maxVal = -Infinity;
+
+		for (const s of LINE_SERIES) {
+			if (s.axis !== 'left' || this._hiddenKeys.has(s.key)) {
+				continue;
+			}
+			const pts = this._getEffectivePoints(s);
+			for (const p of pts) {
+				if (p.ts < this._rangeStart || p.ts > this._rangeEnd) {
+					continue;
+				}
+				if (p.val < minVal) {
+					minVal = p.val;
+				}
+				if (p.val > maxVal) {
+					maxVal = p.val;
+				}
+			}
+		}
+
+		if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
+			return { min: 0, max: 60, step: 10 };
+		}
+
+		if (maxVal - minVal < 4) {
+			minVal -= 2;
+			maxVal += 2;
+		}
+
+		const pad = (maxVal - minVal) * 0.06;
+		const min = Math.floor((minVal - pad) * 2) / 2;
+		const max = Math.ceil((maxVal + pad) * 2) / 2;
+		const span = max - min;
+		const step = span > 50 ? 10 : span > 25 ? 5 : span > 10 ? 2 : 1;
+		return { min, max, step };
+	}
+
+	_drawChart() {
+		const r = this._refs;
+		if (!r.canvas || !r.chartWrap) {
+			return;
+		}
+
+		const width = r.chartWrap.clientWidth;
+		const height = r.chartWrap.clientHeight;
+		if (width < 40 || height < 40) {
+			return;
+		}
+
+		const dpr = Math.min(window.devicePixelRatio || 1, 2);
+		r.canvas.width = Math.round(width * dpr);
+		r.canvas.height = Math.round(height * dpr);
+
+		const ctx = r.canvas.getContext('2d');
+		if (!ctx) {
+			return;
+		}
+		ctx.scale(dpr, dpr);
+		ctx.clearRect(0, 0, width, height);
+
+		const hupSeries = LINE_SERIES.find(s => s.key === 'hupVoltage');
+		const showRightAxis =
+			hupSeries && !this._hiddenKeys.has('hupVoltage') && (this._seriesData.hupVoltage?.length || 0) > 0;
+
+		const padLeft = 52;
+		const padRight = showRightAxis ? 36 : 12;
+		const padTop = 8;
+		const padBottom = 24;
+		const plotW = Math.max(20, width - padLeft - padRight);
+		const plotH = Math.max(20, height - padTop - padBottom);
+
+		this._plotRect = { left: padLeft, top: padTop, width: plotW, height: plotH };
+
+		if (!this._rangeEnd || this._rangeEnd <= this._rangeStart) {
+			ctx.fillStyle = '#94a3b8';
+			ctx.font = '12px sans-serif';
+			ctx.textAlign = 'center';
+			ctx.fillText('Lade Verlaufsdaten...', width / 2, height / 2);
+			return;
+		}
+
+		const span = this._rangeEnd - this._rangeStart;
+		const xForTs = ts => padLeft + ((ts - this._rangeStart) / span) * plotW;
+
+		const tempScale = this._computeTempScale();
+		const yForTemp = val =>
+			padTop + plotH - ((val - tempScale.min) / Math.max(0.1, tempScale.max - tempScale.min)) * plotH;
+		const yForVolt = val => padTop + plotH - (Math.max(0, Math.min(10, val)) / 10) * plotH;
+
+		// 1. Rasterlinien & linke Y-Achse (Temperatur)
+		ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+		ctx.lineWidth = 1;
+		ctx.fillStyle = '#94a3b8';
+		ctx.font = '11px sans-serif';
+		ctx.textAlign = 'right';
+		ctx.textBaseline = 'middle';
+
+		const firstTick = Math.ceil(tempScale.min / tempScale.step) * tempScale.step;
+		for (let t = firstTick; t <= tempScale.max; t += tempScale.step) {
+			const y = Math.round(yForTemp(t)) + 0.5;
+			ctx.beginPath();
+			ctx.moveTo(padLeft, y);
+			ctx.lineTo(padLeft + plotW, y);
+			ctx.stroke();
+			ctx.fillText(`${t.toFixed(1)} °C`, padLeft - 7, y);
+		}
+
+		// Rahmen oben/unten
+		ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+		ctx.beginPath();
+		ctx.moveTo(padLeft, padTop + 0.5);
+		ctx.lineTo(padLeft + plotW, padTop + 0.5);
+		ctx.moveTo(padLeft, padTop + plotH + 0.5);
+		ctx.lineTo(padLeft + plotW, padTop + plotH + 0.5);
+		ctx.stroke();
+
+		// 2. Rechte Y-Achse (HUP 0..10 V)
+		if (showRightAxis) {
+			ctx.fillStyle = '#94a3b8';
+			ctx.textAlign = 'left';
+			for (let v = 0; v <= 10; v += 2) {
+				const y = yForVolt(v);
+				ctx.fillText(v.toFixed(1), padLeft + plotW + 7, y);
+			}
+		}
+
+		// 3. X-Achse (Zeitmarken)
+		const targetTicks = Math.max(3, Math.floor(plotW / 110));
+		const niceStepsMin = [5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440, 2880, 4320, 7200];
+		const rawStepMin = span / 60000 / targetTicks;
+		const stepMin = niceStepsMin.find(m => m >= rawStepMin) || 7200;
+		const stepMs = stepMin * 60000;
+		const firstX = Math.ceil(this._rangeStart / stepMs) * stepMs;
+
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'top';
+		for (let ts = firstX; ts <= this._rangeEnd; ts += stepMs) {
+			const x = xForTs(ts);
+			if (x < padLeft + 18 || x > padLeft + plotW - 18) {
+				continue;
+			}
+			const d = new Date(ts);
+			const isMidnight = d.getHours() === 0 && d.getMinutes() === 0;
+			let label;
+			if (this._hours >= 168) {
+				label = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.`;
+			} else if (isMidnight) {
+				label = `${d.getDate()}.${d.getMonth() + 1}.`;
+			} else {
+				label = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+			}
+			ctx.fillStyle = isMidnight ? '#e2e8f0' : '#94a3b8';
+			ctx.font = isMidnight ? 'bold 11px sans-serif' : '11px sans-serif';
+			ctx.fillText(label, x, padTop + plotH + 6);
+		}
+
+		// Clipping-Bereich für Plot
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(padLeft, padTop, plotW, plotH);
+		ctx.clip();
+
+		// 4. Hintergrund-Bänder: Betriebsmodus (WP_BZ_akt)
+		const liveMode = this._toNum(this._values.modeCode);
+		const modeIntervals = this._buildStepIntervals(this._modePoints, liveMode, this._rangeStart, this._rangeEnd);
+		for (const iv of modeIntervals) {
+			const band = BAND_SERIES.find(b => !b.isZip && b.modeCode === iv.val);
+			if (!band || this._hiddenKeys.has(band.key)) {
+				continue;
+			}
+			const x1 = xForTs(iv.start);
+			const x2 = xForTs(iv.end);
+			ctx.fillStyle = band.fill;
+			ctx.fillRect(x1, padTop, Math.max(1, x2 - x1), plotH);
+		}
+
+		// 5. Hintergrund-Bänder: ZIP (Zirkulation)
+		if (!this._hiddenKeys.has('bm_zip')) {
+			const liveZip = this._toBool(this._values.zipActive) ? 1 : 0;
+			const zipIntervals = this._buildStepIntervals(this._zipPoints, liveZip, this._rangeStart, this._rangeEnd);
+			const zipBand = BAND_SERIES.find(b => b.isZip);
+			const zipTop = padTop + plotH * 0.48;
+			const zipH = plotH * 0.52;
+			for (const iv of zipIntervals) {
+				if (iv.val !== 1) {
+					continue;
+				}
+				const x1 = xForTs(iv.start);
+				const x2 = xForTs(iv.end);
+				ctx.fillStyle = zipBand.fill;
+				ctx.fillRect(x1, zipTop, Math.max(1.5, x2 - x1), zipH);
+			}
+		}
+
+		// 6. Kurven zeichnen (Flächen zuerst, dann Linien)
+		for (const s of LINE_SERIES) {
+			if (this._hiddenKeys.has(s.key)) {
+				continue;
+			}
+			const pts = this._getEffectivePoints(s);
+			if (pts.length === 0) {
+				continue;
+			}
+			const yFn = s.axis === 'right' ? yForVolt : yForTemp;
+
+			// Optionale dezente Füllung (Warmwasser)
+			if (s.fill && pts.length >= 2) {
+				ctx.beginPath();
+				ctx.moveTo(xForTs(pts[0].ts), padTop + plotH);
+				for (const p of pts) {
+					ctx.lineTo(xForTs(p.ts), yFn(p.val));
+				}
+				ctx.lineTo(xForTs(pts[pts.length - 1].ts), padTop + plotH);
+				ctx.closePath();
+				ctx.fillStyle = s.fill;
+				ctx.fill();
+			}
+
+			ctx.beginPath();
+			ctx.strokeStyle = s.color;
+			ctx.lineWidth = s.width;
+			ctx.lineJoin = 'round';
+			ctx.lineCap = 'round';
+
+			if (s.stepped) {
+				let prevX = xForTs(pts[0].ts);
+				let prevY = yFn(pts[0].val);
+				ctx.moveTo(prevX, prevY);
+				for (let i = 1; i < pts.length; i++) {
+					const x = xForTs(pts[i].ts);
+					const y = yFn(pts[i].val);
+					ctx.lineTo(x, prevY);
+					ctx.lineTo(x, y);
+					prevX = x;
+					prevY = y;
+				}
+				if (prevX < padLeft + plotW) {
+					ctx.lineTo(padLeft + plotW, prevY);
+				}
+			} else {
+				ctx.moveTo(xForTs(pts[0].ts), yFn(pts[0].val));
+				for (let i = 1; i < pts.length; i++) {
+					ctx.lineTo(xForTs(pts[i].ts), yFn(pts[i].val));
+				}
+			}
+			ctx.stroke();
+		}
+
+		// 7. Vertikale Crosshair-Linie beim Hover
+		if (this._hoverX !== null && this._hoverX >= padLeft && this._hoverX <= padLeft + plotW) {
+			ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+			ctx.lineWidth = 1;
+			ctx.setLineDash([4, 4]);
+			ctx.beginPath();
+			ctx.moveTo(this._hoverX + 0.5, padTop);
+			ctx.lineTo(this._hoverX + 0.5, padTop + plotH);
+			ctx.stroke();
+			ctx.setLineDash([]);
+		}
+
+		ctx.restore();
+	}
+
+	_lookupValueAt(pts, ts, stepped) {
+		if (!pts || pts.length === 0) {
+			return null;
+		}
+		if (ts <= pts[0].ts) {
+			return pts[0].val;
+		}
+		if (ts >= pts[pts.length - 1].ts) {
+			return pts[pts.length - 1].val;
+		}
+		let lo = 0;
+		let hi = pts.length - 1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			if (pts[mid].ts <= ts) {
+				lo = mid + 1;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		const p1 = pts[Math.max(0, hi)];
+		const p2 = pts[Math.min(pts.length - 1, lo)];
+		if (stepped || !p2 || p2.ts === p1.ts) {
+			return p1.val;
+		}
+		const ratio = (ts - p1.ts) / (p2.ts - p1.ts);
+		return p1.val + (p2.val - p1.val) * ratio;
+	}
+
+	_handleHover(ev) {
+		const r = this._refs;
+		if (!this._plotRect || !this._rangeEnd || this._rangeEnd <= this._rangeStart) {
+			return;
+		}
+
+		const rect = r.chartWrap.getBoundingClientRect();
+		const x = ev.clientX - rect.left;
+		const y = ev.clientY - rect.top;
+		const p = this._plotRect;
+
+		if (x < p.left || x > p.left + p.width || y < p.top || y > p.top + p.height) {
+			this._hideHover();
+			return;
+		}
+
+		this._hoverX = x;
+		this._drawChart();
+
+		const ratio = (x - p.left) / p.width;
+		const ts = this._rangeStart + ratio * (this._rangeEnd - this._rangeStart);
+
+		const tt = r.tooltip;
+		while (tt.firstChild) {
+			tt.removeChild(tt.firstChild);
+		}
+
+		const timeDiv = document.createElement('div');
+		timeDiv.className = 'tt-time';
+		timeDiv.textContent = new Date(ts).toLocaleString('de-DE', {
+			day: '2-digit',
+			month: '2-digit',
+			hour: '2-digit',
+			minute: '2-digit',
+			second: '2-digit',
+		});
+		tt.appendChild(timeDiv);
+
+		for (const s of LINE_SERIES) {
+			if (this._hiddenKeys.has(s.key)) {
+				continue;
+			}
+			const pts = this._getEffectivePoints(s);
+			const val = this._lookupValueAt(pts, ts, s.stepped);
+			if (val === null) {
+				continue;
+			}
+			tt.appendChild(this._makeTooltipRow(s.color, s.label, `${val.toFixed(1)} ${s.unit}`));
+		}
+
+		const modeVal = this._lookupValueAt(this._modePoints, ts, true);
+		if (modeVal !== null) {
+			const band = BAND_SERIES.find(b => !b.isZip && b.modeCode === modeVal);
+			tt.appendChild(
+				this._makeTooltipRow(band ? band.color : '#64748b', 'Modus', MODE_LABELS[modeVal] || String(modeVal)),
+			);
+		}
+
+		const zipVal = this._lookupValueAt(this._zipPoints, ts, true);
+		if (zipVal !== null && !this._hiddenKeys.has('bm_zip')) {
+			tt.appendChild(this._makeTooltipRow('#14b8a6', 'ZIP', zipVal === 1 ? 'Aktiv' : 'Aus'));
+		}
+
+		tt.style.display = 'block';
+		const ttRect = tt.getBoundingClientRect();
+		let left = x + 14;
+		if (left + ttRect.width > rect.width - 6) {
+			left = x - ttRect.width - 14;
+		}
+		let top = Math.max(6, Math.min(rect.height - ttRect.height - 6, y - 20));
+		tt.style.left = `${Math.max(6, left).toFixed(0)}px`;
+		tt.style.top = `${top.toFixed(0)}px`;
+	}
+
+	_makeTooltipRow(color, label, valueText) {
+		const row = document.createElement('div');
+		row.className = 'tt-row';
+
+		const left = document.createElement('span');
+		left.className = 'tt-left';
+
+		const dot = document.createElement('span');
+		dot.className = 'tt-dot';
+		dot.style.backgroundColor = color;
+
+		left.appendChild(dot);
+		left.appendChild(document.createTextNode(label));
+
+		const val = document.createElement('span');
+		val.className = 'tt-val';
+		val.textContent = valueText;
+
+		row.appendChild(left);
+		row.appendChild(val);
+		return row;
+	}
+
+	_hideHover() {
+		if (this._hoverX !== null) {
+			this._hoverX = null;
+			this._drawChart();
+		}
+		if (this._refs.tooltip) {
+			this._refs.tooltip.style.display = 'none';
+		}
+	}
+
+	_updateLiveHeader() {
+		const r = this._refs;
+		const v = this._values;
+		const fmt = (raw, unit) => {
+			const n = this._toNum(raw);
+			return n === null ? '–' : `${n.toFixed(1)} ${unit}`;
+		};
+
+		r.liveVl.textContent = fmt(v.supplyTemp, '°C');
+		r.liveRl.textContent = fmt(v.returnTemp, '°C');
+		r.liveRlSoll.textContent = fmt(v.returnTarget, '°C');
+		r.liveWw.textContent = fmt(v.wwTemp, '°C');
+		r.liveAt.textContent = fmt(v.outsideTemp, '°C');
+		r.liveHup.textContent = fmt(v.hupVoltage, 'V');
+
+		const mode = this._toNum(v.modeCode);
+		const hzOn = mode === 0;
+		const wwOn = mode === 1;
+		const abOn = mode === 4;
+		const zipOn = this._toBool(v.zipActive);
+
+		r.liveHz.textContent = hzOn ? '(HZ Aktiv)' : '(HZ Aus)';
+		r.liveHz.classList.toggle('active', hzOn);
+
+		r.liveWwMode.textContent = wwOn ? '(WW Aktiv)' : '(WW Aus)';
+		r.liveWwMode.classList.toggle('active', wwOn);
+
+		r.liveAb.textContent = abOn ? '(AB Aktiv)' : '(AB Aus)';
+		r.liveAb.classList.toggle('active', abOn);
+
+		r.liveZip.textContent = zipOn ? '(ZIP Aktiv)' : '(ZIP Aus)';
+		r.liveZip.classList.toggle('active', zipOn);
+	}
+
+	_updateView() {
+		const r = this._refs;
+		if (!r.title) {
+			return;
+		}
+
+		r.title.textContent = this._settings?.title || 'Übersicht';
+
+		if (!this._hoursInitialized) {
+			const cfgHours = this._toNum(this._settings?.defaultHours);
+			if (cfgHours && TIMEFRAMES.some(tf => tf.hours === cfgHours)) {
+				this._hours = cfgHours;
+			}
+			this._hoursInitialized = true;
+			this._syncTimeframeButtons();
+		}
+
+		this._updateLiveHeader();
+
+		const prefix = this._getInstancePrefix();
+		const historySetting = String(this._settings?.historyInstance || '').trim();
+
+		if (!prefix) {
+			r.statusNote.textContent = 'Bitte Adapter-Instanz auswählen';
+			return;
+		}
+
+		if (prefix !== this._lastPrefix || historySetting !== this._lastHistorySetting) {
+			this._lastPrefix = prefix;
+			this._lastHistorySetting = historySetting;
+			void this._fetchHistory();
+		} else {
+			this._drawChart();
+		}
+	}
+}
+
+if (!customElements.get('luxtronik-history-chart')) {
+	customElements.define('luxtronik-history-chart', LuxtronikHistoryChart);
+}

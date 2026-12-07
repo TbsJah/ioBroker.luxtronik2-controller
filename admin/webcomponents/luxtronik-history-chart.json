@@ -1,0 +1,72 @@
+{
+	"manifestVersion": 1,
+	"tag": "luxtronik-history-chart",
+	"module": "./luxtronik-history-chart.js",
+	"name": {
+		"en": "Luxtronik Temperature & Mode History Chart",
+		"de": "Luxtronik Temperatur- & Modus-Verlaufschart"
+	},
+	"size": {
+		"width": 840,
+		"height": 380
+	},
+	"settings": {
+		"type": "panel",
+		"items": {
+			"instance": {
+				"type": "instance",
+				"adapter": "luxtronik2-controller",
+				"label": {
+					"en": "Adapter instance",
+					"de": "Adapter-Instanz"
+				}
+			},
+			"historyInstance": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "History / InfluxDB / SQL instance (optional, auto-detected)",
+					"de": "History- / InfluxDB- / SQL-Instanz (optional, sonst automatisch)"
+				}
+			},
+			"title": {
+				"type": "text",
+				"default": "Übersicht",
+				"label": {
+					"en": "Title",
+					"de": "Titel"
+				}
+			},
+			"defaultHours": {
+				"type": "select",
+				"default": "24",
+				"options": [
+					{
+						"label": { "en": "1 Hour", "de": "1 Std" },
+						"value": "1"
+					},
+					{
+						"label": { "en": "6 Hours", "de": "6 Std" },
+						"value": "6"
+					},
+					{
+						"label": { "en": "24 Hours", "de": "24 Std" },
+						"value": "24"
+					},
+					{
+						"label": { "en": "7 Days", "de": "7 Tage" },
+						"value": "168"
+					},
+					{
+						"label": { "en": "30 Days", "de": "30 Tage" },
+						"value": "720"
+					}
+				],
+				"label": {
+					"en": "Default timeframe",
+					"de": "Standard-Zeitraum"
+				}
+			}
+		}
+	}
+}

@@ -363,6 +363,26 @@ export class ModbusManager {
 	}
 
 	/**
+	 * Prüft, ob das angegebene klassische Register im aktuell erkannten Modbus-Protokoll schreibend unterstützt wird.
+	 *
+	 * @param register - Die zu prüfende Register- oder Coil-Adresse.
+	 * @param isCoil - Gibt an, ob es sich um einen Coil (true) oder ein Holding-Register (false) handelt.
+	 * @returns true, falls das Register im aktuellen Protokoll schreibbar ist.
+	 */
+	public supportsWrite(register: number, isCoil: boolean = false): boolean {
+		if (!this.isAvailable) {
+			return false;
+		}
+		if (this.protocolVersion === 'legacy') {
+			return true;
+		}
+		if (isCoil) {
+			return register === 7;
+		}
+		return register === 2 || register === 5 || register === 23 || register >= 10000;
+	}
+
+	/**
 	 * Schreibt einen flüchtigen Wert per Modbus TCP.
 	 * Übersetzt im SHI-Modus (V3.9x) automatisch die klassischen Register-Nummern auf 10000+
 	 * und setzt das erforderliche SHI-Mode-Register (10000 / 10005).

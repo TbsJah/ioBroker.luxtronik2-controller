@@ -12860,6 +12860,58 @@
 						}
 					}
 				},
+				"panel_decision_log": {
+					"type": "panel",
+					"label": "Decision & Simulation Log",
+					"collapsable": true,
+					"xs": 12,
+					"sm": 12,
+					"md": 12,
+					"lg": 12,
+					"xl": 12,
+					"items": {
+						"decisionLogInfo": {
+							"type": "staticText",
+							"text": "Configures how many rule decisions and simulation events are kept in Information.08_OperatingState.decision_log_json for the Timeline widget.",
+							"style": {
+								"marginBottom": "16px"
+							},
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"decision_log_max_entries": {
+							"type": "number",
+							"label": "Decision log: max. stored entries",
+							"help": "Maximum number of entries kept in decision_log_json (older entries are removed automatically).",
+							"default": 100,
+							"min": 10,
+							"max": 500,
+							"step": 10,
+							"xs": 12,
+							"sm": 6,
+							"md": 6,
+							"lg": 6,
+							"xl": 6
+						},
+						"decision_log_retention_hours": {
+							"type": "number",
+							"label": "Decision log: retention in hours (0 = count only)",
+							"help": "Automatically removes entries older than the specified number of hours. Set to 0 to limit only by entry count.",
+							"default": 48,
+							"min": 0,
+							"max": 720,
+							"step": 1,
+							"xs": 12,
+							"sm": 6,
+							"md": 6,
+							"lg": 6,
+							"xl": 6
+						}
+					}
+				},
 				"panel_backup": {
 					"type": "panel",
 					"label": "Backup & Diagnostics",

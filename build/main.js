@@ -559,7 +559,7 @@ class Luxtronik2Controller extends utils.Adapter {
       throw new Error(msg);
     }
     const isModbusEnabled = Boolean(
-      this.modbusManager && this.modbusManager.isAvailable && config.modbus_active && definition.modbus && config[definition.modbus.configKey] === true
+      this.modbusManager && this.modbusManager.isAvailable && config.modbus_active && definition.modbus && config[definition.modbus.configKey] === true && this.modbusManager.supportsWrite(definition.modbus.register, definition.modbus.type === "coil")
     );
     const writeId = definition.luxWriteId ? parseInt(definition.luxWriteId, 10) : NaN;
     const hardwareOutOfSync = !isModbusEnabled && !definition.isVirtual && !isNaN(writeId) && writeId < 9990 && this.currentRawParams.length > writeId && this.currentRawParams[writeId] !== Math.round(Number(valueToWrite));
@@ -1772,7 +1772,7 @@ class Luxtronik2Controller extends utils.Adapter {
         return;
       }
       const isModbusEnabled = Boolean(
-        this.modbusManager && this.modbusManager.isAvailable && config.modbus_active && definition.modbus && config[definition.modbus.configKey] === true
+        this.modbusManager && this.modbusManager.isAvailable && config.modbus_active && definition.modbus && config[definition.modbus.configKey] === true && this.modbusManager.supportsWrite(definition.modbus.register, definition.modbus.type === "coil")
       );
       if (!definition.luxWriteId || definition.write !== true && !isModbusEnabled) {
         return;

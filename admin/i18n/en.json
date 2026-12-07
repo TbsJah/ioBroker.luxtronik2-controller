@@ -1074,5 +1074,11 @@
 	"Retention period in days (0 = unlimited)": "Retention period in days (0 = unlimited)",
 	"Deletes DTA backups older than the specified number of days. Set to 0 to disable age-based cleanup.": "Deletes DTA backups older than the specified number of days. Set to 0 to disable age-based cleanup.",
 	"Include ZWE energy (P1059) in heating & total energy counters": "Include ZWE energy (P1059) in heating & total energy counters",
-	"Matches the Luxtronik WebUI energy monitor by adding the electric backup heater counter (P1059) to heating and total electrical/thermal energy. Note: Toggling this option causes a one-time offset shift in SQL/InfluxDB histories.": "Matches the Luxtronik WebUI energy monitor by adding the electric backup heater counter (P1059) to heating and total electrical/thermal energy. Note: Toggling this option causes a one-time offset shift in SQL/InfluxDB histories."
+	"Matches the Luxtronik WebUI energy monitor by adding the electric backup heater counter (P1059) to heating and total electrical/thermal energy. Note: Toggling this option causes a one-time offset shift in SQL/InfluxDB histories.": "Matches the Luxtronik WebUI energy monitor by adding the electric backup heater counter (P1059) to heating and total electrical/thermal energy. Note: Toggling this option causes a one-time offset shift in SQL/InfluxDB histories.",
+	"Decision & Simulation Log": "Decision & Simulation Log",
+	"Configures how many rule decisions and simulation events are kept in Information.08_OperatingState.decision_log_json for the Timeline widget.": "Configures how many rule decisions and simulation events are kept in Information.08_OperatingState.decision_log_json for the Timeline widget.",
+	"Decision log: max. stored entries": "Decision log: max. stored entries",
+	"Maximum number of entries kept in decision_log_json (older entries are removed automatically).": "Maximum number of entries kept in decision_log_json (older entries are removed automatically).",
+	"Decision log: retention in hours (0 = count only)": "Decision log: retention in hours (0 = count only)",
+	"Automatically removes entries older than the specified number of hours. Set to 0 to limit only by entry count.": "Automatically removes entries older than the specified number of hours. Set to 0 to limit only by entry count."
 }

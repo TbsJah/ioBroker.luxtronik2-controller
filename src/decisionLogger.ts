@@ -58,12 +58,42 @@ interface DecisionInstanceState {
 	writeChain: Promise<void>;
 }
 
-const MAX_DECISION_ENTRIES = 50;
 /** Unterdrückt identische wiederholte Blockier-/Skip-/Simulationsmeldungen innerhalb von 60 s */
 const DEDUPE_WINDOW_MS = 60_000;
 
 /** Instanz-isolierter Zustand für das Entscheidungsprotokoll (Compact-Modus-sicher) */
 const decisionStates = new WeakMap<LuxtronikAdapter, DecisionInstanceState>();
+
+const DEFAULT_MAX_DECISION_ENTRIES = 100;
+const DEFAULT_DECISION_RETENTION_HOURS = 48;
+const MIN_DECISION_ENTRIES = 10;
+const MAX_ALLOWED_DECISION_ENTRIES = 500;
+
+function getDecisionLogLimits(adapter: LuxtronikAdapter): { maxEntries: number; retentionMs: number } {
+	const cfg = adapter.config as unknown as Record<string, unknown>;
+	const rawMax = Number(cfg.decision_log_max_entries);
+	const maxEntries = Number.isFinite(rawMax)
+		? Math.min(MAX_ALLOWED_DECISION_ENTRIES, Math.max(MIN_DECISION_ENTRIES, Math.round(rawMax)))
+		: DEFAULT_MAX_DECISION_ENTRIES;
+
+	const rawHours = Number(cfg.decision_log_retention_hours);
+	const retentionHours = Number.isFinite(rawHours)
+		? Math.min(720, Math.max(0, Math.round(rawHours)))
+		: DEFAULT_DECISION_RETENTION_HOURS;
+
+	return { maxEntries, retentionMs: retentionHours * 3600 * 1000 };
+}
+
+function pruneDecisionEntries(
+	entries: DecisionLogEntry[],
+	maxEntries: number,
+	retentionMs: number,
+	now: number,
+): DecisionLogEntry[] {
+	const cutoff = retentionMs > 0 ? now - retentionMs : 0;
+	const filtered = cutoff > 0 ? entries.filter(item => item.ts >= cutoff) : entries;
+	return filtered.slice(0, maxEntries);
+}
 
 function getDecisionState(adapter: LuxtronikAdapter): DecisionInstanceState {
 	let state = decisionStates.get(adapter);
@@ -109,15 +139,20 @@ export async function initDecisionLog(adapter: LuxtronikAdapter): Promise<void> 
 		if (existing && typeof existing.val === 'string' && existing.val.trim() !== '') {
 			const parsed: unknown = JSON.parse(existing.val);
 			if (Array.isArray(parsed)) {
-				state.entries = parsed
-					.filter(
-						(item): item is DecisionLogEntry =>
-							Boolean(item) &&
-							typeof item === 'object' &&
-							typeof (item as DecisionLogEntry).ts === 'number' &&
-							typeof (item as DecisionLogEntry).summary === 'string',
-					)
-					.slice(0, MAX_DECISION_ENTRIES);
+				const validEntries = parsed.filter(
+					(item): item is DecisionLogEntry =>
+						Boolean(item) &&
+						typeof item === 'object' &&
+						typeof (item as DecisionLogEntry).ts === 'number' &&
+						typeof (item as DecisionLogEntry).summary === 'string',
+				);
+				const { maxEntries, retentionMs } = getDecisionLogLimits(adapter);
+				state.entries = pruneDecisionEntries(validEntries, maxEntries, retentionMs, Date.now());
+
+				// Falls beim Start alte/überzählige Einträge weggefallen sind, State direkt bereinigen
+				if (state.entries.length !== validEntries.length) {
+					await adapter.setStateChangedAsync(dp, { val: JSON.stringify(state.entries), ack: true });
+				}
 			}
 		}
 	} catch {
@@ -178,10 +213,8 @@ export async function recordDecision(adapter: LuxtronikAdapter, input: DecisionI
 	};
 
 	state.entries.unshift(entry);
-	if (state.entries.length > MAX_DECISION_ENTRIES) {
-		state.entries.length = MAX_DECISION_ENTRIES;
-	}
-
+	const { maxEntries, retentionMs } = getDecisionLogLimits(adapter);
+	state.entries = pruneDecisionEntries(state.entries, maxEntries, retentionMs, now);
 	const dp = getDpPath('decision_log_json');
 	if (!dp) {
 		return;
