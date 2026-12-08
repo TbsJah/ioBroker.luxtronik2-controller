@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.3.3 (2026-12-08)
 
 - Fixed `info.lastUpdate` state type mismatch in `src/main.ts` by writing a formatted timestamp string instead of a numeric Unix timestamp
 - Enhanced `<luxtronik-history-chart>` (`admin/webcomponents/luxtronik-history-chart.js` / `.json`): added configurable colors and opacity/alpha per line, area fill, and operating mode/ZIP band, added Cooling (`bm_kl`, `modeCode: 7`) support in the legend, live header, and tooltip, switched the card background to transparent, and improved history loading performance (`limit: 2000`, reduced `minmax` buckets, cached history instance, non-blocking `_fetchSeq`, lazy-loaded hidden series)
@@ -155,21 +154,6 @@ _Bug Fixes & Improvements_
 - Enhanced **PV Surplus Management** (`src/pvManager.ts`) with midnight-aware night lock and night emergency stop, optional heat pump power compensation, separate grid import / battery discharge datapoints, sensor freshness checks, and a periodic watchdog
 - Improved **Cooling & ZWE Support** (`src/main.ts`, `src/mapping/settings.ts`, `src/mapping/info.ts`, `src/virtualStates.ts`): refined `visiIndex: 5` cooling detection without false positives, added cooling parameters (`P0110`, `P0850`, `P0851`), fixed `sync_modbus_holding_1` overwriting `temperature_target_return`, and added optional ZWE energy (`P1059` / `include_zwe_in_heating_energy`)
 - Hardened **Hardware Write Safety, ZIP Control, COP/Cost Accounting & Compact Mode** (`src/rawFunctions.ts`, `src/modbusManager.ts`, `src/zipManager.ts`, `src/copManager.ts`, `src/costManager.ts`, `src/decisionLogger.ts`, `src/backupManager.ts`, `src/notificationManager.ts`, `src/objectManager.ts`, `src/stateMapping.ts`, `src/svgGenerator.ts`, `src/updateManager.ts`, `src/utils.ts`, `src/logger.ts`): strict Int32/Int16 input validation and firmware protection checks, crash-safe ZIP persistence and feedback-loop-free stop retries, atomic COP reference rollbacks, time-weighted tariff/PV cost tracking, simulation-mode write blocking without runtime state side effects, per-instance state/logger isolation, optional timestamp-sorted DTA backup retention, and expanded Mocha regression tests
-
-### 2.2.0 (2026-12-07)
-
-**New Features**
-
-- **New Web Component `<luxtronik-history-chart>`:** Added an OpenDTA-inspired dual-Y-axis history chart for Aura, VIS-2, and WebUI showing core temperatures (Supply, Return, Return Target, DHW, Outside) and stepped HUP voltage alongside operating mode (`Heizen`, `Warmwasser`, `Abtauen`) and `ZIP` background bands, selectable timeframes (`1h`–`30d`), live header readout, clickable legend, auto-detected History/InfluxDB/SQL instance, and hover tooltip.
-- **Configurable Decision Log Retention:** Added `decision_log_max_entries` (default `100`, range `10–500`) and `decision_log_retention_hours` (default `48`, range `0–720`) under **System & Maintenance → Decision & Simulation Log** to automatically prune `Information.08_OperatingState.decision_log_json` on startup and on each new entry.
-- **Configurable Decisions Limit in Diagnostics Feed:** Added `maxDecisions` (default `15`, range `5–100`) to `<luxtronik-diagnostics-feed>` to keep the Decisions tab compact.
-
-**Bug Fixes & Improvements**
-
-- **V3.9x SHI Modbus Write Fallback:** Added `ModbusManager.supportsWrite()` and updated `main.ts` (`syncConfigValue` & `onStateChange`) so classic operating modes (`heating_operation_mode`, `warmwater_operation_mode`) and heating curve settings (`heating_curve_end_point`, `heating_curve_parallel_offset`) without a writable SHI register automatically fall back to native TCP port `8889`.
-- **Timeline Decision Log Filtering:** `<luxtronik-cycle-timeline>` now filters the collapsible decision log dynamically to match the active timeframe (`1h`–`24h`).
-- **Diagnostics Feed Timestamp Fix:** Fixed `info.lastUpdate` showing `01:00:02` in `<luxtronik-diagnostics-feed>` by parsing ISO date strings as well as Unix timestamps via `_parseTimestamp()`.
-- **Clean Firmware Changelog:** Added `sanitizeChangelogText()` in `src/updateManager.ts` to strip HTML markup (e.g. `<br />`) and decode HTML entities in `Information.12_SystemInfo.firmware_changelog` and update notifications.
 
 ## License
 
