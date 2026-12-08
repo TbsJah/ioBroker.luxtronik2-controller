@@ -141,6 +141,17 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		this._resizeObserver = null;
 	}
 
+	set socket(value) {
+		super.socket = value;
+		if (this._connected && this._rendered) {
+			this._updateView();
+		}
+	}
+
+	get socket() {
+		return super.socket;
+	}
+
 	connectedCallback() {
 		if (super.connectedCallback) {
 			super.connectedCallback();
@@ -1302,6 +1313,13 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		if (!prefix) {
 			if (r.statusNote) {
 				r.statusNote.textContent = 'Bitte Adapter-Instanz auswählen';
+			}
+			return;
+		}
+
+		if (!this.socket) {
+			if (r.statusNote) {
+				r.statusNote.textContent = 'Verbinde…';
 			}
 			return;
 		}

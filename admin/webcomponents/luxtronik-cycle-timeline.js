@@ -68,6 +68,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		this._rangeEnd = 0;
 		this._lastPrefix = '';
 		this._lastTrack3Id = '';
+		this._lastHistorySetting = '';
 		this._subscribedTrack3Id = '';
 		this._track3Handler = null;
 		this._track3LiveVal = null;
@@ -76,10 +77,24 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		this._fetchSeq = 0;
 		this._cachedHistoryInstance = null;
 		this._cachedHistoryPrefix = '';
+		this._hasLoadedHistory = false;
+		this._loggingCheckKey = '';
+		this._loggingConfigured = null;
 		this._decisionLogOpen = null;
 		this._decisionFilter = 'all';
 		this._lastDecisionRaw = null;
 		this._lastDecisionRangeKey = '';
+	}
+
+	set socket(value) {
+		super.socket = value;
+		if (this._connected && this._rendered) {
+			this._updateView();
+		}
+	}
+
+	get socket() {
+		return super.socket;
 	}
 
 	connectedCallback() {
@@ -768,7 +783,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 	_resolveTrack3FullId(prefix) {
 		const raw = String(this._settings?.track3State || '').trim();
-		if (!raw) {
+		if (!raw || raw.toLowerCase() === 'auto') {
 			return `${prefix}.${DEFAULT_TRACK3_RELATIVE}`;
 		}
 		if (/^[a-z0-9_-]+\.\d+\./i.test(raw)) {
@@ -829,6 +844,40 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
 		}
 		return { label: str, color: EXTRA_PALETTE[hash % EXTRA_PALETTE.length] };
+	}
+
+	async _isHistoryLoggingConfigured(prefix, historyInstance) {
+		const cacheKey = `${prefix}|${historyInstance}`;
+		if (this._loggingCheckKey === cacheKey && this._loggingConfigured !== null) {
+			return this._loggingConfigured;
+		}
+		if (!this.socket || typeof this.socket.getObject !== 'function') {
+			return null;
+		}
+		try {
+			const [objMode, objVd1] = await Promise.all([
+				this.socket.getObject(`${prefix}.Information.08_OperatingState.WP_BZ_akt`),
+				this.socket.getObject(`${prefix}.Information.03_Outputs.VD1out`),
+			]);
+			const hasEnabledCustom = obj => {
+				const custom = obj?.common?.custom;
+				if (!custom || typeof custom !== 'object') {
+					return false;
+				}
+				if (historyInstance) {
+					return custom[historyInstance]?.enabled === true;
+				}
+				return Object.values(custom).some(
+					entry => entry && typeof entry === 'object' && entry.enabled === true,
+				);
+			};
+			const configured = hasEnabledCustom(objMode) || hasEnabledCustom(objVd1);
+			this._loggingCheckKey = cacheKey;
+			this._loggingConfigured = configured;
+			return configured;
+		} catch {
+			return null;
+		}
 	}
 
 	async _queryStateHistory(stateId, start, end, historyInstance) {
@@ -978,14 +1027,37 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			{ name: '3. Adapter-Eingriff', segments: this._buildSegments(2, h3, live3, start, end) },
 		];
 
-		const totalPoints = h1.length + h2.length + h3.length;
-		if (r.statusNote) {
-			r.statusNote.textContent =
-				totalPoints === 0 ? 'Keine History-Daten (History-Logging für WP_BZ_akt / VD1out aktivieren)' : '';
-		}
-
 		this._renderTimeline();
 		this._renderDecisionLog(true);
+
+		const totalPoints = h1.length + h2.length + h3.length;
+		if (totalPoints > 0) {
+			this._hasLoadedHistory = true;
+			if (r.statusNote) {
+				r.statusNote.textContent = '';
+			}
+			return;
+		}
+
+		const hasLive = this._values.vd1 !== undefined || this._values.modeCode !== undefined;
+		let noteText = '';
+		if (this._hasLoadedHistory) {
+			noteText = 'Keine Zustandsänderungen im Zeitraum';
+		} else {
+			const isLoggingConfigured = await this._isHistoryLoggingConfigured(prefix, historyInstance);
+			if (!this._connected || seq !== this._fetchSeq) {
+				return;
+			}
+			if (isLoggingConfigured === false) {
+				noteText = 'History-Logging für WP_BZ_akt / VD1out aktivieren';
+			} else if (hasLive) {
+				noteText = 'Keine Zustandsänderungen im Zeitraum';
+			}
+		}
+
+		if (r.statusNote) {
+			r.statusNote.textContent = noteText;
+		}
 	}
 
 	_renderTimeline() {
@@ -1403,6 +1475,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 		const prefix = this._getInstancePrefix();
 		const track3Id = prefix ? this._resolveTrack3FullId(prefix) : '';
+		const historySetting = String(this._settings?.historyInstance || '').trim();
 
 		if (!prefix) {
 			if (r.statusNote) {
@@ -1412,11 +1485,29 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			return;
 		}
 
+		if (!this.socket) {
+			if (r.statusNote) {
+				r.statusNote.textContent = 'Verbinde…';
+			}
+			this._renderDecisionLog(false);
+			return;
+		}
+
 		this._ensureTrack3Subscribed(prefix);
 
-		if (prefix !== this._lastPrefix || track3Id !== this._lastTrack3Id) {
+		if (
+			prefix !== this._lastPrefix ||
+			track3Id !== this._lastTrack3Id ||
+			historySetting !== this._lastHistorySetting
+		) {
+			if (prefix !== this._lastPrefix || historySetting !== this._lastHistorySetting) {
+				this._hasLoadedHistory = false;
+				this._loggingConfigured = null;
+				this._loggingCheckKey = '';
+			}
 			this._lastPrefix = prefix;
 			this._lastTrack3Id = track3Id;
+			this._lastHistorySetting = historySetting;
 			void this._fetchHistory();
 		} else {
 			this._updateLiveSegment();

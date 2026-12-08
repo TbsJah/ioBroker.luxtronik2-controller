@@ -103,6 +103,20 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+_Bug Fixes & Performance (`<luxtronik-history-chart>` & `<luxtronik-cycle-timeline>`)_
+
+- **Fixed unresponsive controls in `<luxtronik-cycle-timeline>`:** Moved event listener binding for timeframe buttons (`1h`–`24h`), hover tooltip, and decision log toggle/filters from `_renderBase()` into `_collectRefs()` so DOM refs are initialized before listeners attach.
+- **Faster history loading in `<luxtronik-history-chart>` & `<luxtronik-cycle-timeline>`:**
+    - Added `limit: 2000` to `getHistory()` queries and reduced `minmax` bucket counts (`160`–`240`) for noticeably faster SQL/InfluxDB/History responses.
+    - Replaced the blocking `_isFetching` lock with a request sequence counter (`_fetchSeq`) so timeframe switches are never dropped while a previous query is still in flight.
+    - Cached the auto-detected history instance per adapter prefix instead of calling `getObject()` on every refresh.
+    - Skipped querying hidden series in `<luxtronik-history-chart>` and fetch them on demand when re-enabled via the legend.
+- **Fixed initial-load race condition (`settings` before `socket`):** Overrode `set socket()` and guarded `_updateView()` until `this.socket` is available so both widgets load automatically on first render instead of sticking on `"Bitte Adapter-Instanz auswählen"` until a timeframe button is clicked.
+- **Accurate idle-period status in `<luxtronik-cycle-timeline>`:** Verified `common.custom` history configuration via `getObject()` when `0` history points return, displaying `"Keine Zustandsänderungen im Zeitraum"` instead of a false logging warning during pure idle windows.
+
 ### 2.3.1 (2026-12-07)
 
 - **Hardened `<luxtronik-schedule-radar>` (`admin/webcomponents/luxtronik-schedule-radar.js`):** Added null/undefined guards on DOM element references (`clock`, `meta_*`, `state_*`, `now_*`, `blocks_*`, `slots_*`), replaced `parseFloat()`/`isNaN()` in `_toMinutes()` with strict finite number validation, and switched timeline block updates to `DocumentFragment` + `replaceChildren()` with `globalThis` timer management.
