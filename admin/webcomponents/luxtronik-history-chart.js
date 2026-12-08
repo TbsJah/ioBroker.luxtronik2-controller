@@ -2,8 +2,8 @@
 /**
  * <luxtronik-history-chart>
  * OpenDTA-inspiriertes Verlaufsdiagramm mit Dual-Y-Achse (Temperaturen & HUP-Spannung),
- * Betriebsmodus- & ZIP-Hintergrundbändern, Live-Werten, einzeln wählbarer Legende
- * und interaktivem Hover-Tooltip für `@iobroker/web-components`.
+ * konfigurierbaren Farben & Transparenzen für Linien, Flächen und Betriebsmodus-/ZIP-Bändern
+ * (inkl. Kühlen bei aktivem Betrieb), Live-Werten, wählbarer Legende und Hover-Tooltip.
  */
 import { LuxtronikBaseCard } from './luxtronik-base.js';
 
@@ -20,75 +20,151 @@ const LINE_SERIES = [
 		key: 'supplyTemp',
 		label: 'Vorlauf',
 		relId: 'Information.01_Temperatures.temperature_supply',
-		color: '#3b82f6',
+		defaultColor: '#3b82f6',
+		defaultAlpha: 1,
+		colorOpt: 'colorSupply',
+		alphaOpt: 'alphaSupply',
 		axis: 'left',
 		unit: '°C',
 		width: 1.8,
 		stepped: false,
-		fill: null,
+		hasFill: false,
+		defaultFillAlpha: 0,
+		fillAlphaOpt: null,
 	},
 	{
 		key: 'returnTemp',
 		label: 'Rücklauf',
 		relId: 'Information.01_Temperatures.temperature_return',
-		color: '#22c55e',
+		defaultColor: '#22c55e',
+		defaultAlpha: 1,
+		colorOpt: 'colorReturn',
+		alphaOpt: 'alphaReturn',
 		axis: 'left',
 		unit: '°C',
 		width: 1.8,
 		stepped: false,
-		fill: null,
+		hasFill: false,
+		defaultFillAlpha: 0,
+		fillAlphaOpt: null,
 	},
 	{
 		key: 'returnTarget',
 		label: 'Rücklauf Soll',
 		relId: 'Information.01_Temperatures.temperature_target_return',
-		color: '#c98b93',
+		defaultColor: '#c98b93',
+		defaultAlpha: 1,
+		colorOpt: 'colorReturnTarget',
+		alphaOpt: 'alphaReturnTarget',
 		axis: 'left',
 		unit: '°C',
 		width: 1.25,
 		stepped: false,
-		fill: null,
+		hasFill: false,
+		defaultFillAlpha: 0,
+		fillAlphaOpt: null,
 	},
 	{
 		key: 'wwTemp',
 		label: 'Warmwasser',
 		relId: 'Information.01_Temperatures.Wamwassertemperatur_Ist',
-		color: '#ef4444',
+		defaultColor: '#ef4444',
+		defaultAlpha: 1,
+		colorOpt: 'colorWw',
+		alphaOpt: 'alphaWw',
 		axis: 'left',
 		unit: '°C',
 		width: 1.3,
 		stepped: false,
-		fill: 'rgba(239, 68, 68, 0.08)',
+		hasFill: true,
+		defaultFillAlpha: 0.08,
+		fillAlphaOpt: 'alphaWwFill',
 	},
 	{
 		key: 'outsideTemp',
 		label: 'Außentemperatur',
 		relId: 'Information.01_Temperatures.temperature_outside',
-		color: '#06b6d4',
+		defaultColor: '#06b6d4',
+		defaultAlpha: 1,
+		colorOpt: 'colorOutside',
+		alphaOpt: 'alphaOutside',
 		axis: 'left',
 		unit: '°C',
 		width: 1.5,
 		stepped: false,
-		fill: null,
+		hasFill: false,
+		defaultFillAlpha: 0,
+		fillAlphaOpt: null,
 	},
 	{
 		key: 'hupVoltage',
 		label: 'HUP',
 		relId: 'Settings.04_HUP.heating_system_circ_pump_voltage_nominal',
-		color: '#94a3b8',
+		defaultColor: '#94a3b8',
+		defaultAlpha: 1,
+		colorOpt: 'colorHup',
+		alphaOpt: 'alphaHup',
 		axis: 'right',
 		unit: 'V',
 		width: 1.25,
 		stepped: true,
-		fill: null,
+		hasFill: false,
+		defaultFillAlpha: 0,
+		fillAlphaOpt: null,
 	},
 ];
 
 const BAND_SERIES = [
-	{ key: 'bm_hz', label: 'BM Heizen', modeCode: 0, color: '#eab308', fill: 'rgba(217, 119, 6, 0.16)' },
-	{ key: 'bm_ww', label: 'BM Warmwasser', modeCode: 1, color: '#818cf8', fill: 'rgba(99, 102, 241, 0.24)' },
-	{ key: 'bm_ab', label: 'BM Abtauen', modeCode: 4, color: '#60a5fa', fill: 'rgba(56, 189, 248, 0.24)' },
-	{ key: 'bm_zip', label: 'ZIP', isZip: true, color: '#14b8a6', fill: 'rgba(20, 184, 166, 0.28)' },
+	{
+		key: 'bm_hz',
+		label: 'BM Heizen',
+		modeCode: 0,
+		defaultColor: '#eab308',
+		defaultAlpha: 0.16,
+		colorOpt: 'colorBandHeating',
+		alphaOpt: 'alphaBandHeating',
+		coolingOnly: false,
+	},
+	{
+		key: 'bm_ww',
+		label: 'BM Warmwasser',
+		modeCode: 1,
+		defaultColor: '#818cf8',
+		defaultAlpha: 0.24,
+		colorOpt: 'colorBandWw',
+		alphaOpt: 'alphaBandWw',
+		coolingOnly: false,
+	},
+	{
+		key: 'bm_ab',
+		label: 'BM Abtauen',
+		modeCode: 4,
+		defaultColor: '#60a5fa',
+		defaultAlpha: 0.24,
+		colorOpt: 'colorBandDefrost',
+		alphaOpt: 'alphaBandDefrost',
+		coolingOnly: false,
+	},
+	{
+		key: 'bm_kl',
+		label: 'BM Kühlen',
+		modeCode: 7,
+		defaultColor: '#38bdf8',
+		defaultAlpha: 0.22,
+		colorOpt: 'colorBandCooling',
+		alphaOpt: 'alphaBandCooling',
+		coolingOnly: true,
+	},
+	{
+		key: 'bm_zip',
+		label: 'ZIP',
+		isZip: true,
+		defaultColor: '#14b8a6',
+		defaultAlpha: 0.28,
+		colorOpt: 'colorBandZip',
+		alphaOpt: 'alphaBandZip',
+		coolingOnly: false,
+	},
 ];
 
 const ALL_SELECTABLE_KEYS = new Set([...LINE_SERIES.map(s => s.key), ...BAND_SERIES.map(b => b.key)]);
@@ -101,8 +177,40 @@ const MODE_LABELS = {
 	4: 'Abtauen',
 	5: 'Leerlauf',
 	6: '2. Erzeuger',
-	7: 'Kühlung',
+	7: 'Kühlen',
 };
+
+function parseColorRgba(colorStr, fallbackHex, alpha) {
+	const clampedAlpha = Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 1));
+	const raw = String(colorStr || '').trim();
+
+	const hexMatch = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw);
+	if (hexMatch) {
+		let h = hexMatch[1];
+		if (h.length === 3) {
+			h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+		}
+		const r = parseInt(h.slice(0, 2), 16);
+		const g = parseInt(h.slice(2, 4), 16);
+		const b = parseInt(h.slice(4, 6), 16);
+		return `rgba(${r}, ${g}, ${b}, ${clampedAlpha})`;
+	}
+
+	const rgbMatch = /^rgba?\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})(?:\s*,\s*[0-9.]+)?\s*\)$/i.exec(
+		raw,
+	);
+	if (rgbMatch) {
+		const r = Math.min(255, parseInt(rgbMatch[1], 10));
+		const g = Math.min(255, parseInt(rgbMatch[2], 10));
+		const b = Math.min(255, parseInt(rgbMatch[3], 10));
+		return `rgba(${r}, ${g}, ${b}, ${clampedAlpha})`;
+	}
+
+	if (fallbackHex && fallbackHex !== raw) {
+		return parseColorRgba(fallbackHex, null, clampedAlpha);
+	}
+	return `rgba(148, 163, 184, ${clampedAlpha})`;
+}
 
 class LuxtronikHistoryChart extends LuxtronikBaseCard {
 	static get stateMap() {
@@ -125,6 +233,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		this._selectionInitialized = false;
 		this._lastPrefix = '';
 		this._lastHistorySetting = '';
+		this._lastStyleKey = '';
 		this._fetchSeq = 0;
 		this._cachedHistoryInstance = null;
 		this._cachedHistoryPrefix = '';
@@ -200,6 +309,86 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		}
 	}
 
+	_getLineStyle(s) {
+		const cfg = this._settings || {};
+		const baseColor = String(cfg[s.colorOpt] || s.defaultColor).trim() || s.defaultColor;
+		const rawAlpha = this._toNum(cfg[s.alphaOpt]);
+		const alpha = rawAlpha !== null ? Math.max(0.05, Math.min(1, rawAlpha)) : s.defaultAlpha;
+
+		let fill = null;
+		if (s.hasFill && s.fillAlphaOpt) {
+			const rawFillAlpha = this._toNum(cfg[s.fillAlphaOpt]);
+			const fillAlpha = rawFillAlpha !== null ? Math.max(0, Math.min(0.9, rawFillAlpha)) : s.defaultFillAlpha;
+			if (fillAlpha > 0) {
+				fill = parseColorRgba(baseColor, s.defaultColor, fillAlpha);
+			}
+		}
+
+		return {
+			baseColor,
+			alpha,
+			stroke: parseColorRgba(baseColor, s.defaultColor, alpha),
+			fill,
+		};
+	}
+
+	_getBandStyle(b) {
+		const cfg = this._settings || {};
+		const baseColor = String(cfg[b.colorOpt] || b.defaultColor).trim() || b.defaultColor;
+		const rawAlpha = this._toNum(cfg[b.alphaOpt]);
+		const alpha = rawAlpha !== null ? Math.max(0, Math.min(0.95, rawAlpha)) : b.defaultAlpha;
+
+		return {
+			baseColor,
+			alpha,
+			stroke: parseColorRgba(baseColor, b.defaultColor, Math.min(1, Math.max(0.45, alpha * 2.2))),
+			fill: parseColorRgba(baseColor, b.defaultColor, alpha),
+		};
+	}
+
+	_isCoolingVisible() {
+		const liveMode = this._toNum(this._values.modeCode);
+		if (liveMode === 7) {
+			return true;
+		}
+		if (this._modePoints.some(p => p.val === 7)) {
+			return true;
+		}
+		const rawSel = this._settings?.visibleSeries;
+		if (
+			typeof rawSel === 'string' &&
+			rawSel
+				.split(',')
+				.map(x => x.trim())
+				.includes('bm_kl')
+		) {
+			return true;
+		}
+		if (Array.isArray(rawSel) && rawSel.map(x => String(x).trim()).includes('bm_kl')) {
+			return true;
+		}
+		return false;
+	}
+
+	_getVisibleBands() {
+		const coolingVis = this._isCoolingVisible();
+		return BAND_SERIES.filter(b => !b.coolingOnly || coolingVis);
+	}
+
+	_computeStyleSignature() {
+		const cfg = this._settings || {};
+		const parts = [this._isCoolingVisible() ? 'cool1' : 'cool0'];
+		for (const s of LINE_SERIES) {
+			parts.push(
+				`${s.key}:${cfg[s.colorOpt] ?? ''}:${cfg[s.alphaOpt] ?? ''}:${s.fillAlphaOpt ? (cfg[s.fillAlphaOpt] ?? '') : ''}`,
+			);
+		}
+		for (const b of BAND_SERIES) {
+			parts.push(`${b.key}:${cfg[b.colorOpt] ?? ''}:${cfg[b.alphaOpt] ?? ''}`);
+		}
+		return parts.join('|');
+	}
+
 	_applyInitialSeriesSelection() {
 		if (this._selectionInitialized) {
 			return;
@@ -249,17 +438,16 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		tpl.innerHTML = `
 			<style>
 				:host {
-					--lux-bg: #141923;
-					--lux-surface: #1b2230;
-					--lux-border: rgba(255, 255, 255, 0.11);
-					--lux-text: #e2e8f0;
-					--lux-muted: #94a3b8;
+					--lux-surface: rgba(127, 127, 127, 0.12);
+					--lux-border: rgba(127, 127, 127, 0.24);
+					--lux-text: currentColor;
+					--lux-muted: rgba(148, 163, 184, 0.9);
 					display: block;
 					width: 100%;
 					height: 100%;
 					box-sizing: border-box;
 					font-family: inherit;
-					color: var(--lux-text);
+					color: inherit;
 				}
 
 				.card {
@@ -267,7 +455,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 					width: 100%;
 					height: 100%;
 					box-sizing: border-box;
-					background: var(--lux-bg);
+					background: transparent;
 					border: 1px solid var(--lux-border);
 					border-radius: 10px;
 					padding: 10px 14px 10px;
@@ -353,6 +541,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 					white-space: nowrap;
 				}
 				.live-badge.active { opacity: 1; }
+				.hidden { display: none !important; }
 
 				.legend {
 					display: flex;
@@ -491,16 +680,17 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 						<div class="tf-group" data-ref="tfGroup">${tfButtons}</div>
 					</div>
 					<div class="live-readout" data-ref="liveReadout">
-						<span class="live-val" style="color:#3b82f6" data-ref="liveVl">–</span>
-						<span class="live-val" style="color:#22c55e" data-ref="liveRl">–</span>
-						<span class="live-val" style="color:#c98b93" data-ref="liveRlSoll">–</span>
-						<span class="live-val" style="color:#ef4444" data-ref="liveWw">–</span>
-						<span class="live-val" style="color:#06b6d4" data-ref="liveAt">–</span>
-						<span class="live-val" style="color:#94a3b8" data-ref="liveHup">–</span>
-						<span class="live-badge" style="color:#eab308" data-ref="liveHz">(HZ Aus)</span>
-						<span class="live-badge" style="color:#818cf8" data-ref="liveWwMode">(WW Aus)</span>
-						<span class="live-badge" style="color:#60a5fa" data-ref="liveAb">(AB Aus)</span>
-						<span class="live-badge" style="color:#14b8a6" data-ref="liveZip">(ZIP Aus)</span>
+						<span class="live-val" data-ref="liveVl">–</span>
+						<span class="live-val" data-ref="liveRl">–</span>
+						<span class="live-val" data-ref="liveRlSoll">–</span>
+						<span class="live-val" data-ref="liveWw">–</span>
+						<span class="live-val" data-ref="liveAt">–</span>
+						<span class="live-val" data-ref="liveHup">–</span>
+						<span class="live-badge" data-ref="liveHz">(HZ Aus)</span>
+						<span class="live-badge" data-ref="liveWwMode">(WW Aus)</span>
+						<span class="live-badge" data-ref="liveAb">(AB Aus)</span>
+						<span class="live-badge hidden" data-ref="liveKl">(KL Aus)</span>
+						<span class="live-badge" data-ref="liveZip">(ZIP Aus)</span>
 					</div>
 				</div>
 
@@ -548,8 +738,10 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			return;
 		}
 		const frag = document.createDocumentFragment();
+		const bands = this._getVisibleBands();
 
 		for (const s of LINE_SERIES) {
+			const st = this._getLineStyle(s);
 			const btn = document.createElement('button');
 			btn.type = 'button';
 			btn.className = 'leg-btn';
@@ -558,8 +750,8 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 
 			const icon = document.createElement('span');
 			icon.className = 'leg-line';
-			icon.style.backgroundColor = s.color;
-			icon.style.color = s.color;
+			icon.style.backgroundColor = st.stroke;
+			icon.style.color = st.stroke;
 
 			const txt = document.createElement('span');
 			txt.textContent = s.label;
@@ -570,7 +762,8 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			frag.appendChild(btn);
 		}
 
-		for (const b of BAND_SERIES) {
+		for (const b of bands) {
+			const st = this._getBandStyle(b);
 			const btn = document.createElement('button');
 			btn.type = 'button';
 			btn.className = 'leg-btn';
@@ -579,8 +772,8 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 
 			const icon = document.createElement('span');
 			icon.className = 'leg-band';
-			icon.style.backgroundColor = b.fill;
-			icon.style.color = b.color;
+			icon.style.backgroundColor = st.fill;
+			icon.style.borderColor = st.stroke;
 
 			const txt = document.createElement('span');
 			txt.textContent = b.label;
@@ -691,8 +884,9 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		}
 
 		const activeLines = LINE_SERIES.filter(s => !this._hiddenKeys.has(s.key));
-		const needMode = BAND_SERIES.some(b => !b.isZip && !this._hiddenKeys.has(b.key));
-		const needZip = !this._hiddenKeys.has('bm_zip');
+		const visibleBands = this._getVisibleBands();
+		const needMode = visibleBands.some(b => !b.isZip && !this._hiddenKeys.has(b.key));
+		const needZip = visibleBands.some(b => b.isZip && !this._hiddenKeys.has(b.key));
 
 		const linePromises = activeLines.map(s =>
 			this._queryHistory(
@@ -757,6 +951,9 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 
 		this._rangeStart = start;
 		this._rangeEnd = end;
+
+		this._buildLegend();
+		this._updateLiveHeader();
 
 		if (r.statusNote) {
 			r.statusNote.textContent =
@@ -983,35 +1180,36 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		ctx.rect(padLeft, padTop, plotW, plotH);
 		ctx.clip();
 
+		const visibleBands = this._getVisibleBands();
 		const liveMode = this._toNum(this._values.modeCode);
 		const modeIntervals = this._buildStepIntervals(this._modePoints, liveMode, this._rangeStart, this._rangeEnd);
 		for (const iv of modeIntervals) {
-			const band = BAND_SERIES.find(b => !b.isZip && b.modeCode === iv.val);
+			const band = visibleBands.find(b => !b.isZip && b.modeCode === iv.val);
 			if (!band || this._hiddenKeys.has(band.key)) {
 				continue;
 			}
+			const st = this._getBandStyle(band);
 			const x1 = xForTs(iv.start);
 			const x2 = xForTs(iv.end);
-			ctx.fillStyle = band.fill;
+			ctx.fillStyle = st.fill;
 			ctx.fillRect(x1, padTop, Math.max(1, x2 - x1), plotH);
 		}
 
-		if (!this._hiddenKeys.has('bm_zip')) {
+		const zipBand = visibleBands.find(b => b.isZip);
+		if (zipBand && !this._hiddenKeys.has(zipBand.key)) {
 			const liveZip = this._toBool(this._values.zipActive) ? 1 : 0;
 			const zipIntervals = this._buildStepIntervals(this._zipPoints, liveZip, this._rangeStart, this._rangeEnd);
-			const zipBand = BAND_SERIES.find(b => b.isZip);
-			if (zipBand) {
-				const zipTop = padTop + plotH * 0.48;
-				const zipH = plotH * 0.52;
-				for (const iv of zipIntervals) {
-					if (iv.val !== 1) {
-						continue;
-					}
-					const x1 = xForTs(iv.start);
-					const x2 = xForTs(iv.end);
-					ctx.fillStyle = zipBand.fill;
-					ctx.fillRect(x1, zipTop, Math.max(1.5, x2 - x1), zipH);
+			const st = this._getBandStyle(zipBand);
+			const zipTop = padTop + plotH * 0.48;
+			const zipH = plotH * 0.52;
+			for (const iv of zipIntervals) {
+				if (iv.val !== 1) {
+					continue;
 				}
+				const x1 = xForTs(iv.start);
+				const x2 = xForTs(iv.end);
+				ctx.fillStyle = st.fill;
+				ctx.fillRect(x1, zipTop, Math.max(1.5, x2 - x1), zipH);
 			}
 		}
 
@@ -1023,9 +1221,10 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			if (pts.length === 0) {
 				continue;
 			}
+			const st = this._getLineStyle(s);
 			const yFn = s.axis === 'right' ? yForVolt : yForTemp;
 
-			if (s.fill && pts.length >= 2) {
+			if (st.fill && pts.length >= 2) {
 				ctx.beginPath();
 				ctx.moveTo(xForTs(pts[0].ts), padTop + plotH);
 				for (const p of pts) {
@@ -1033,12 +1232,12 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 				}
 				ctx.lineTo(xForTs(pts[pts.length - 1].ts), padTop + plotH);
 				ctx.closePath();
-				ctx.fillStyle = s.fill;
+				ctx.fillStyle = st.fill;
 				ctx.fill();
 			}
 
 			ctx.beginPath();
-			ctx.strokeStyle = s.color;
+			ctx.strokeStyle = st.stroke;
 			ctx.lineWidth = s.width;
 			ctx.lineJoin = 'round';
 			ctx.lineCap = 'round';
@@ -1143,6 +1342,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 
 		const tt = r.tooltip;
 		const frag = document.createDocumentFragment();
+		const visibleBands = this._getVisibleBands();
 
 		const timeDiv = document.createElement('div');
 		timeDiv.className = 'tt-time';
@@ -1164,27 +1364,25 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			if (val === null) {
 				continue;
 			}
-			frag.appendChild(this._makeTooltipRow(s.color, s.label, `${val.toFixed(1)} ${s.unit}`));
+			const st = this._getLineStyle(s);
+			frag.appendChild(this._makeTooltipRow(st.stroke, s.label, `${val.toFixed(1)} ${s.unit}`));
 		}
 
 		const modeVal = this._lookupValueAt(this._modePoints, ts, true);
 		if (modeVal !== null) {
-			const band = BAND_SERIES.find(b => !b.isZip && b.modeCode === modeVal);
-			const bandKey = band?.key;
-			if (!bandKey || !this._hiddenKeys.has(bandKey)) {
-				frag.appendChild(
-					this._makeTooltipRow(
-						band ? band.color : '#64748b',
-						'Modus',
-						MODE_LABELS[modeVal] || String(modeVal),
-					),
-				);
+			const band = visibleBands.find(b => !b.isZip && b.modeCode === modeVal);
+			if (!band || !this._hiddenKeys.has(band.key)) {
+				const dotColor = band ? this._getBandStyle(band).stroke : '#64748b';
+				frag.appendChild(this._makeTooltipRow(dotColor, 'Modus', MODE_LABELS[modeVal] || String(modeVal)));
 			}
 		}
 
+		const zipBand = visibleBands.find(b => b.isZip);
 		const zipVal = this._lookupValueAt(this._zipPoints, ts, true);
-		if (zipVal !== null && !this._hiddenKeys.has('bm_zip')) {
-			frag.appendChild(this._makeTooltipRow('#14b8a6', 'ZIP', zipVal === 1 ? 'Aktiv' : 'Aus'));
+		if (zipBand && zipVal !== null && !this._hiddenKeys.has(zipBand.key)) {
+			frag.appendChild(
+				this._makeTooltipRow(this._getBandStyle(zipBand).stroke, 'ZIP', zipVal === 1 ? 'Aktiv' : 'Aus'),
+			);
 		}
 
 		tt.replaceChildren(frag);
@@ -1244,45 +1442,56 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			return n === null ? '–' : `${n.toFixed(1)} ${unit}`;
 		};
 
-		if (r.liveVl) {
-			r.liveVl.textContent = fmt(v.supplyTemp, '°C');
-		}
-		if (r.liveRl) {
-			r.liveRl.textContent = fmt(v.returnTemp, '°C');
-		}
-		if (r.liveRlSoll) {
-			r.liveRlSoll.textContent = fmt(v.returnTarget, '°C');
-		}
-		if (r.liveWw) {
-			r.liveWw.textContent = fmt(v.wwTemp, '°C');
-		}
-		if (r.liveAt) {
-			r.liveAt.textContent = fmt(v.outsideTemp, '°C');
-		}
-		if (r.liveHup) {
-			r.liveHup.textContent = fmt(v.hupVoltage, 'V');
-		}
+		const lineByKey = Object.fromEntries(LINE_SERIES.map(s => [s.key, s]));
+		const applyLineHeader = (el, key, raw, unit) => {
+			if (!el) {
+				return;
+			}
+			el.textContent = fmt(raw, unit);
+			el.style.color = this._getLineStyle(lineByKey[key]).stroke;
+		};
+
+		applyLineHeader(r.liveVl, 'supplyTemp', v.supplyTemp, '°C');
+		applyLineHeader(r.liveRl, 'returnTemp', v.returnTemp, '°C');
+		applyLineHeader(r.liveRlSoll, 'returnTarget', v.returnTarget, '°C');
+		applyLineHeader(r.liveWw, 'wwTemp', v.wwTemp, '°C');
+		applyLineHeader(r.liveAt, 'outsideTemp', v.outsideTemp, '°C');
+		applyLineHeader(r.liveHup, 'hupVoltage', v.hupVoltage, 'V');
 
 		const mode = this._toNum(v.modeCode);
 		const hzOn = mode === 0;
 		const wwOn = mode === 1;
 		const abOn = mode === 4;
+		const klOn = mode === 7;
 		const zipOn = this._toBool(v.zipActive);
+		const coolingVis = this._isCoolingVisible();
+
+		const bandByKey = Object.fromEntries(BAND_SERIES.map(b => [b.key, b]));
 
 		if (r.liveHz) {
 			r.liveHz.textContent = hzOn ? '(HZ Aktiv)' : '(HZ Aus)';
+			r.liveHz.style.color = this._getBandStyle(bandByKey.bm_hz).stroke;
 			r.liveHz.classList.toggle('active', hzOn);
 		}
 		if (r.liveWwMode) {
 			r.liveWwMode.textContent = wwOn ? '(WW Aktiv)' : '(WW Aus)';
+			r.liveWwMode.style.color = this._getBandStyle(bandByKey.bm_ww).stroke;
 			r.liveWwMode.classList.toggle('active', wwOn);
 		}
 		if (r.liveAb) {
 			r.liveAb.textContent = abOn ? '(AB Aktiv)' : '(AB Aus)';
+			r.liveAb.style.color = this._getBandStyle(bandByKey.bm_ab).stroke;
 			r.liveAb.classList.toggle('active', abOn);
+		}
+		if (r.liveKl) {
+			r.liveKl.classList.toggle('hidden', !coolingVis);
+			r.liveKl.textContent = klOn ? '(KL Aktiv)' : '(KL Aus)';
+			r.liveKl.style.color = this._getBandStyle(bandByKey.bm_kl).stroke;
+			r.liveKl.classList.toggle('active', klOn);
 		}
 		if (r.liveZip) {
 			r.liveZip.textContent = zipOn ? '(ZIP Aktiv)' : '(ZIP Aus)';
+			r.liveZip.style.color = this._getBandStyle(bandByKey.bm_zip).stroke;
 			r.liveZip.classList.toggle('active', zipOn);
 		}
 	}
@@ -1303,6 +1512,12 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			}
 			this._hoursInitialized = true;
 			this._syncTimeframeButtons();
+		}
+
+		const styleSig = this._computeStyleSignature();
+		if (styleSig !== this._lastStyleKey) {
+			this._lastStyleKey = styleSig;
+			this._buildLegend();
 		}
 
 		this._updateLiveHeader();

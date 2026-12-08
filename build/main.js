@@ -1340,7 +1340,7 @@ class Luxtronik2Controller extends utils.Adapter {
         this.telemetryErrorCount = 0;
         this.offlineNotified = false;
         await this.setStateChangedAsync("info.connection", { val: true, ack: true });
-        await this.setState("info.lastUpdate", { val: Date.now(), ack: true });
+        await this.setState("info.lastUpdate", { val: (/* @__PURE__ */ new Date()).toLocaleString("de-DE"), ack: true });
       } else {
         this.telemetryErrorCount++;
         this.errorCount++;
