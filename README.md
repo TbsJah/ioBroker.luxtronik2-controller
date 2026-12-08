@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.3.2 (2026-12-08)
 
 _Bug Fixes & Performance (`<luxtronik-history-chart>` & `<luxtronik-cycle-timeline>`)_
 
@@ -164,10 +163,6 @@ _Bug Fixes & Improvements_
 - **Timeline Decision Log Filtering:** `<luxtronik-cycle-timeline>` now filters the collapsible decision log dynamically to match the active timeframe (`1h`–`24h`).
 - **Diagnostics Feed Timestamp Fix:** Fixed `info.lastUpdate` showing `01:00:02` in `<luxtronik-diagnostics-feed>` by parsing ISO date strings as well as Unix timestamps via `_parseTimestamp()`.
 - **Clean Firmware Changelog:** Added `sanitizeChangelogText()` in `src/updateManager.ts` to strip HTML markup (e.g. `<br />`) and decode HTML entities in `Information.12_SystemInfo.firmware_changelog` and update notifications.
-
-### 2.1.6 (2026-12-07)
-
-- Fixed recurring `Confirmed energy counter reset` log entries for `thermalenergy_total` (and `energy_total`) caused by `updateData()` overwriting the summed total with a `0` raw value before `calculateTotalThermalEnergy()` / `calculateTotalEnergy()` restored it
 
 ## License
 

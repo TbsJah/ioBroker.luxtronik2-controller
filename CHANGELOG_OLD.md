@@ -23,6 +23,10 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.1.6 (2026-12-07)
+
+- Fixed recurring `Confirmed energy counter reset` log entries for `thermalenergy_total` (and `energy_total`) caused by `updateData()` overwriting the summed total with a `0` raw value before `calculateTotalThermalEnergy()` / `calculateTotalEnergy()` restored it
+
 ## 2.1.5 (2026-12-06)
 
 - Fixed `Information.08_OperatingState.opStateHeatingString` to reflect the active Modbus heating parallel shift (`Holding 23` / SHI `10002`) when `sync_modbus_holding_23` is enabled, instead of displaying a stale controller EEPROM offset (`rawParams[1]`) on Legacy Modbus systems (e.g. V2.90.1)
