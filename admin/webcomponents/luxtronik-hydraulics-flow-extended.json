@@ -1,0 +1,342 @@
+{
+	"manifestVersion": 1,
+	"tag": "luxtronik-hydraulics-flow-extended",
+	"module": "./luxtronik-hydraulics-flow-extended.js",
+	"name": {
+		"en": "Luxtronik Hydraulics & Energy Flow (Extended)",
+		"de": "Luxtronik Hydraulik- & Energiefluss (Extended)"
+	},
+	"size": {
+		"width": 940,
+		"height": 680
+	},
+	"settings": {
+		"type": "panel",
+		"items": {
+			"instance": {
+				"type": "instance",
+				"adapter": "luxtronik2-controller",
+				"label": {
+					"en": "Adapter instance",
+					"de": "Adapter-Instanz"
+				}
+			},
+			"title": {
+				"type": "text",
+				"default": "Wärmepumpe · Hydraulik & Energiefluss",
+				"label": {
+					"en": "Title",
+					"de": "Titel"
+				}
+			},
+			"cardBackground": {
+				"type": "select",
+				"default": "dark-slate",
+				"options": [
+					{
+						"label": { "en": "Dark Slate (Blueprint)", "de": "Dark Slate (Hydraulik-Look)" },
+						"value": "dark-slate"
+					},
+					{
+						"label": { "en": "Transparent (Host Theme)", "de": "Transparent (Dashboard-Theme)" },
+						"value": "transparent"
+					},
+					{ "label": { "en": "Deep Carbon", "de": "Deep Carbon (Dunkel)" }, "value": "carbon" }
+				],
+				"label": {
+					"en": "Card style",
+					"de": "Karten-Design"
+				}
+			},
+			"showHeader": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show status header bar",
+					"de": "Status-Kopfleiste anzeigen"
+				}
+			},
+			"showTelemetryBadges": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show detailed WP telemetry (Hz, HG, HD/ND, COP, runtime)",
+					"de": "Detail-Telemetrie in WP-Box anzeigen (Hz, HG, HD/ND, COP, Laufzeit)"
+				}
+			},
+			"showZwe": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show backup heater (ZWE) & defrost info",
+					"de": "Heizstab (ZWE) & Abtau-Info anzeigen"
+				}
+			},
+			"showBuffer": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show buffer tank",
+					"de": "Pufferspeicher im Schema anzeigen"
+				}
+			},
+			"bufferLabel": {
+				"type": "text",
+				"default": "Puffer",
+				"label": {
+					"en": "Buffer tank label",
+					"de": "Beschriftung Pufferspeicher"
+				}
+			},
+			"showDhw": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show hot water tank (DHW)",
+					"de": "Warmwasserspeicher anzeigen"
+				}
+			},
+			"showZip": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show circulation loop (ZIP) with click trigger",
+					"de": "Zirkulationsschleife (ZIP) mit Klick-Start anzeigen"
+				}
+			},
+			"hcCircuit1Enabled": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show heating circuit 1 in diagram",
+					"de": "Heizkreis 1 im Hydraulik-Schema anzeigen"
+				}
+			},
+			"hcCircuit1Label": {
+				"type": "text",
+				"default": "Fußbodenheizung",
+				"label": {
+					"en": "Heating circuit 1 label",
+					"de": "Name Heizkreis 1 (z. B. Fußboden EG)"
+				}
+			},
+			"hcCircuit1Type": {
+				"type": "select",
+				"default": "floor",
+				"options": [
+					{
+						"label": { "en": "Underfloor heating (coil)", "de": "Fußbodenheizung (Schlange)" },
+						"value": "floor"
+					},
+					{ "label": { "en": "Radiators", "de": "Heizkörper" }, "value": "radiator" }
+				],
+				"label": {
+					"en": "Heating circuit 1 icon",
+					"de": "Symbol Heizkreis 1"
+				}
+			},
+			"hcCircuit1Manifold": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Circuit 1 manifold filter (optional, e.g. EG)",
+					"de": "Verteiler-Filter Heizkreis 1 (optional, z. B. EG · leer = automatisch)"
+				}
+			},
+			"hcCircuit2Enabled": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show heating circuit 2 in diagram (auto-hides if only 1 manifold & empty)",
+					"de": "Heizkreis 2 im Hydraulik-Schema anzeigen"
+				}
+			},
+			"hcCircuit2Label": {
+				"type": "text",
+				"default": "Heizkörper OG",
+				"label": {
+					"en": "Heating circuit 2 label",
+					"de": "Name Heizkreis 2 (z. B. Heizkörper OG / Fußboden OG)"
+				}
+			},
+			"hcCircuit2Type": {
+				"type": "select",
+				"default": "radiator",
+				"options": [
+					{ "label": { "en": "Radiators", "de": "Heizkörper" }, "value": "radiator" },
+					{
+						"label": { "en": "Underfloor heating (coil)", "de": "Fußbodenheizung (Schlange)" },
+						"value": "floor"
+					}
+				],
+				"label": {
+					"en": "Heating circuit 2 icon",
+					"de": "Symbol Heizkreis 2"
+				}
+			},
+			"hcCircuit2Manifold": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Circuit 2 manifold filter (optional, e.g. OG)",
+					"de": "Verteiler-Filter Heizkreis 2 (optional, z. B. OG · leer = 2. Verteiler)"
+				}
+			},
+			"showCircuitDetails": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show individual heating circuits bar (from 18_HeatingCircuits)",
+					"de": "Einzel-Heizkreisläufe unter dem Schema anzeigen (aus 18_HeatingCircuits)"
+				}
+			},
+			"circuitDetailsDefaultOpen": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Expand heating circuits section by default",
+					"de": "Einzel-Heizkreisläufe standardmäßig ausgeklappt"
+				}
+			},
+			"hcDataMode": {
+				"type": "select",
+				"default": "live",
+				"options": [
+					{ "label": { "en": "Live values", "de": "Live-Werte" }, "value": "live" },
+					{
+						"label": { "en": "Last stable snapshot", "de": "Letzter stabiler Snapshot" },
+						"value": "snapshot"
+					}
+				],
+				"label": {
+					"en": "Default heating circuit view",
+					"de": "Standard-Ansicht Heizkreisläufe"
+				}
+			},
+			"showEnergyFooter": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show PV, battery & smart meter footer",
+					"de": "PV-, Speicher- & Zähler-Fußleiste anzeigen"
+				}
+			},
+			"systemPressureDp": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Optional: System pressure datapoint (bar)",
+					"de": "Optional: Anlagendruck-Datenpunkt (bar, volle OID)"
+				}
+			},
+			"bufferTempDp": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Optional: Buffer tank temperature datapoint (°C)",
+					"de": "Optional: Pufferspeicher-Temperatur (volle OID)"
+				}
+			},
+			"zipTempDp": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Optional: Circulation line temperature datapoint (°C)",
+					"de": "Optional: Zirkulationsleitungs-Temperatur (volle OID)"
+				}
+			},
+			"batterySocDp": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Optional: Battery SOC datapoint (%)",
+					"de": "Optional: Batteriespeicher-SOC (%, volle OID)"
+				}
+			},
+			"smartMeterImportDp": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Optional: Smart meter 1.8.0 grid import (kWh)",
+					"de": "Optional: Smartmeter 1.8.0 Bezug (kWh, volle OID)"
+				}
+			},
+			"smartMeterExportDp": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Optional: Smart meter 2.8.0 grid export (kWh)",
+					"de": "Optional: Smartmeter 2.8.0 Einspeisung (kWh, volle OID)"
+				}
+			},
+			"animateFlow": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Animate flow lines & fans",
+					"de": "Flusslinien, Pumpen & Ventilator animieren"
+				}
+			},
+			"animationSpeed": {
+				"type": "select",
+				"default": "auto",
+				"options": [
+					{
+						"label": {
+							"en": "Auto (scales with compressor/flow)",
+							"de": "Automatisch (nach Frequenz/Durchfluss)"
+						},
+						"value": "auto"
+					},
+					{ "label": { "en": "Slow", "de": "Langsam" }, "value": "slow" },
+					{ "label": { "en": "Normal", "de": "Normal" }, "value": "normal" },
+					{ "label": { "en": "Fast", "de": "Schnell" }, "value": "fast" }
+				],
+				"label": {
+					"en": "Animation speed",
+					"de": "Animationsgeschwindigkeit"
+				}
+			},
+			"colorSupply": {
+				"type": "color",
+				"default": "#f97316",
+				"label": {
+					"en": "Supply pipe color (Vorlauf)",
+					"de": "Farbe Vorlauf"
+				}
+			},
+			"colorReturn": {
+				"type": "color",
+				"default": "#3b82f6",
+				"label": {
+					"en": "Return pipe color (Rücklauf)",
+					"de": "Farbe Rücklauf"
+				}
+			},
+			"colorDefrost": {
+				"type": "color",
+				"default": "#38bdf8",
+				"label": {
+					"en": "Defrost flow color",
+					"de": "Farbe Abtauen"
+				}
+			},
+			"colorCooling": {
+				"type": "color",
+				"default": "#06b6d4",
+				"label": {
+					"en": "Cooling flow color",
+					"de": "Farbe Kühlen"
+				}
+			},
+			"colorZip": {
+				"type": "color",
+				"default": "#a855f7",
+				"label": {
+					"en": "Circulation loop color (ZIP)",
+					"de": "Farbe Zirkulation (ZIP)"
+				}
+			}
+		}
+	}
+}

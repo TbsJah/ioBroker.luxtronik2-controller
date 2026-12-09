@@ -103,6 +103,17 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- Added new fully configurable `@iobroker/web-components` widget `<luxtronik-hydraulics-flow-extended>` (`admin/webcomponents/luxtronik-hydraulics-flow-extended.js` / `.json`) featuring an animated hydraulic & energy flow SVG (heat pump with inverter-scaled fan, 3-way valve, HUP, optional buffer tank, DHW tank with active coil & ZIP loop, 1–2 configurable heating circuit blocks, detailed WP telemetry, collapsible individual heating circuit balancing cards from `Information.18_HeatingCircuits`, PV/battery/smart meter footer, and interactive quick actions for 1× DHW heating, ZIP Start/Stop, 1× forced heating, and Cooling Auto/Off)
+- Hardened core TCP, Modbus, cost & shutdown handling (`src/rawFunctions.ts`, `src/main.ts`, `src/costManager.ts`, `src/modbusManager.ts`, `src/zipManager.ts`, `src/updateManager.ts`, `src/virtualStates.ts`, `src/mapping/info.ts`):
+    - Blocked placeholder parameter IDs (`>= 9000`) in `rawFunctions.ts`, added per-adapter TCP socket tracking with `abortAllTcpConnections()` on `onUnload()`, and enforced `V1.90.0`/`V2.90.0` firmware write protection consistently in `writeRawParameter()`
+    - Fixed `thermalenergy_ZWE1` (`P1059`) scaling factor (`10` instead of `100`), `opStateHotWaterString` using `BUPout` (index `38`), string-to-number scaling in `onStateChange()`, `Virtual_ZIP_Status` recovery preservation on startup, and manual `check_firmware` trigger support
+    - Enforced a true rolling 7-calendar-day window in `costManager.ts` (pruning stale entries after multi-day pauses) and avoided touching leftover actor relays during ZIP stop in non-actor modes
+- Fixed Web Component edge cases (`luxtronik-base.js`, `luxtronik-history-chart.js`, `luxtronik-cycle-timeline.js`): added subscription sequence guards against stale `getState()` responses, fixed `requestAnimationFrame` hover throttling and light/dark theme contrast in `<luxtronik-history-chart>`, cleared cached series on instance change, and fixed Track-3 resubscription on socket change and sliding-window segment clamping in `<luxtronik-cycle-timeline>`
+- Expanded automated regression test suite (`src/main.test.ts`) to cover mapping validation, placeholder ID blocking, `V2.90.1` write allowance, custom factor parsing, `opStateHotWaterString`, ZIP mode-switch safety, and `costManager.ts` rollback & 7-day pruning
+
 ### 2.3.5 (2026-12-09)
 
 _Backend Bug Fixes & Hardening_
