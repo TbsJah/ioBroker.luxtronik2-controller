@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.4.0 (2026-12-09)
 
 - Added new fully configurable `@iobroker/web-components` widget `<luxtronik-hydraulics-flow-extended>` (`admin/webcomponents/luxtronik-hydraulics-flow-extended.js` / `.json`) featuring an animated hydraulic & energy flow SVG (heat pump with inverter-scaled fan, 3-way valve, HUP, optional buffer tank, DHW tank with active coil & ZIP loop, 1–2 configurable heating circuit blocks, detailed WP telemetry, collapsible individual heating circuit balancing cards from `Information.18_HeatingCircuits`, PV/battery/smart meter footer, and interactive quick actions for 1× DHW heating, ZIP Start/Stop, 1× forced heating, and Cooling Auto/Off)
 - Hardened core TCP, Modbus, cost & shutdown handling (`src/rawFunctions.ts`, `src/main.ts`, `src/costManager.ts`, `src/modbusManager.ts`, `src/zipManager.ts`, `src/updateManager.ts`, `src/virtualStates.ts`, `src/mapping/info.ts`):
@@ -165,11 +164,6 @@ _Bug Fixes & Performance (`<luxtronik-history-chart>` & `<luxtronik-cycle-timeli
     - Skipped querying hidden series in `<luxtronik-history-chart>` and fetch them on demand when re-enabled via the legend.
 - **Fixed initial-load race condition (`settings` before `socket`):** Overrode `set socket()` and guarded `_updateView()` until `this.socket` is available so both widgets load automatically on first render instead of sticking on `"Bitte Adapter-Instanz auswählen"` until a timeframe button is clicked.
 - **Accurate idle-period status in `<luxtronik-cycle-timeline>`:** Verified `common.custom` history configuration via `getObject()` when `0` history points return, displaying `"Keine Zustandsänderungen im Zeitraum"` instead of a false logging warning during pure idle windows.
-
-### 2.3.1 (2026-12-07)
-
-- **Hardened `<luxtronik-schedule-radar>` (`admin/webcomponents/luxtronik-schedule-radar.js`):** Added null/undefined guards on DOM element references (`clock`, `meta_*`, `state_*`, `now_*`, `blocks_*`, `slots_*`), replaced `parseFloat()`/`isNaN()` in `_toMinutes()` with strict finite number validation, and switched timeline block updates to `DocumentFragment` + `replaceChildren()` with `globalThis` timer management.
-- **Hardened `<luxtronik-status-card>` (`admin/webcomponents/luxtronik-status-card.js`):** Added `this._connected` guards on asynchronous `getState()` and `subscribeState` callbacks so detached components cannot trigger late UI updates, added null guards on `this._refs.*` elements, and enforced strict finite number parsing in `_toNum()`.
 
 ## License
 
