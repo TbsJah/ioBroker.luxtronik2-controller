@@ -39,23 +39,49 @@ function parseConfigNumber(val, fallback) {
   return fallback;
 }
 async function handleHupOptimization(adapter, istHeizen, spreizung, hupAktiv, lastPumpOptimization) {
+  var _a;
   const config = adapter.config;
   if (!istHeizen || config.hup_optimierung_aktiv !== true || !Number.isFinite(spreizung) || !Number.isFinite(hupAktiv)) {
     return lastPumpOptimization;
   }
+  let maxPwmSpeed = null;
   try {
     const maxPwmState = await adapter.getStateAsync((0, import_stateMapping.getDpPath)("heating_max_circ_pump_speed"));
-    if (maxPwmState && typeof maxPwmState.val === "number" && maxPwmState.val > 0) {
-      if (adapter.isDebugLogActive) {
-        (0, import_logger.writeLog)(
-          "HUP: PWM-Pumpe erkannt (max_speed > 0). 0-10V Optimierung wird \xFCbersprungen.",
-          "debug",
-          adapter
-        );
+    if (maxPwmState && maxPwmState.val !== null && maxPwmState.val !== void 0 && maxPwmState.val !== "") {
+      const parsed = parseConfigNumber(maxPwmState.val, NaN);
+      if (Number.isFinite(parsed)) {
+        maxPwmSpeed = parsed;
       }
-      return lastPumpOptimization;
     }
   } catch {
+  }
+  if (maxPwmSpeed === null) {
+    const pwmLuxId = (0, import_stateMapping.getLuxIdByKey)("heating_max_circ_pump_speed");
+    const rawIdx = pwmLuxId >= 0 ? pwmLuxId : 1032;
+    const rawVal = (_a = adapter.currentRawParams) == null ? void 0 : _a[rawIdx];
+    if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+      maxPwmSpeed = rawVal;
+    }
+  }
+  if (maxPwmSpeed === null) {
+    if (adapter.isDebugLogActive) {
+      (0, import_logger.writeLog)(
+        "HUP: Pumpentyp nicht bestimmbar (weder Drehzahl-State noch Rohparameter P1032 verf\xFCgbar). 0-10V Optimierung wird \xFCbersprungen.",
+        "debug",
+        adapter
+      );
+    }
+    return lastPumpOptimization;
+  }
+  if (maxPwmSpeed > 0) {
+    if (adapter.isDebugLogActive) {
+      (0, import_logger.writeLog)(
+        `HUP: PWM-Pumpe erkannt (max_speed=${maxPwmSpeed} > 0). 0-10V Optimierung wird \xFCbersprungen.`,
+        "debug",
+        adapter
+      );
+    }
+    return lastPumpOptimization;
   }
   const now = Date.now();
   const intervalMin = Math.max(1, parseConfigNumber(config.hup_interval_min, 10));

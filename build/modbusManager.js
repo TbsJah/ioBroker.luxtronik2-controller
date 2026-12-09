@@ -34,6 +34,7 @@ module.exports = __toCommonJS(modbusManager_exports);
 var import_modbus_serial = __toESM(require("modbus-serial"));
 var import_decisionLogger = require("./decisionLogger");
 var import_logger = require("./logger");
+var import_utils = require("./utils");
 const INT16_MIN = -32768;
 const INT16_MAX = 32767;
 class ModbusManager {
@@ -54,7 +55,7 @@ class ModbusManager {
   constructor(adapter) {
     this.adapter = adapter;
     const rawHost = typeof adapter.config.host === "string" ? adapter.config.host.trim() : "";
-    this.host = rawHost || "192.168.178.81";
+    this.host = rawHost || "127.0.0.1";
     const parsedPort = Number(adapter.config.modbus_port);
     this.port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 502;
   }
@@ -85,9 +86,7 @@ class ModbusManager {
     } catch {
     }
     if (wasOpen) {
-      await new Promise((resolve) => {
-        this.adapter.setTimeout(resolve, 50);
-      });
+      await (0, import_utils.delay)(this.adapter, 50);
     }
   }
   /**

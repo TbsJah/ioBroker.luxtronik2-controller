@@ -87,6 +87,9 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 	}
 
 	set socket(value) {
+		if (this.socket !== value) {
+			this._unsubscribeTrack3();
+		}
 		super.socket = value;
 		if (this._connected && this._rendered) {
 			this._updateView();
@@ -182,7 +185,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			if (typeof this.socket.getState === 'function') {
 				Promise.resolve(this.socket.getState(fullId))
 					.then(state => {
-						if (!this._connected || !state) {
+						if (!this._connected || this._subscribedTrack3Id !== fullId || !state) {
 							return;
 						}
 						this._track3LiveVal = state.val;
@@ -1086,12 +1089,18 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			const segs = this._tracks[t]?.segments || [];
 			for (let s = 0; s < segs.length; s++) {
 				const seg = segs[s];
+				const visStart = Math.max(seg.start, this._rangeStart);
+				const visEnd = Math.min(seg.end, this._rangeEnd);
+				if (visEnd <= visStart) {
+					continue;
+				}
+
 				if (!legendMap.has(seg.label)) {
 					legendMap.set(seg.label, seg.color);
 				}
 
-				const leftPct = ((seg.start - this._rangeStart) / span) * 100;
-				const widthPct = ((seg.end - seg.start) / span) * 100;
+				const leftPct = ((visStart - this._rangeStart) / span) * 100;
+				const widthPct = ((visEnd - visStart) / span) * 100;
 				const pxWidth = (widthPct / 100) * laneWidth;
 
 				const el = document.createElement('div');

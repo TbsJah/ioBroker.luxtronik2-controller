@@ -1200,7 +1200,7 @@ const INFO_MAPPING = {
     type: "number",
     luxWriteId: "1059",
     unit: "kWh",
-    factor: 100,
+    factor: 10,
     dataSource: "raw_parameter",
     visiIndex: 324
   },

@@ -438,10 +438,10 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		tpl.innerHTML = `
 			<style>
 				:host {
-					--lux-surface: rgba(127, 127, 127, 0.12);
+					--lux-surface: rgba(127, 127, 127, 0.11);
+					--lux-surface-hover: rgba(127, 127, 127, 0.2);
 					--lux-border: rgba(127, 127, 127, 0.24);
-					--lux-text: currentColor;
-					--lux-muted: rgba(148, 163, 184, 0.9);
+					--lux-border-hover: rgba(127, 127, 127, 0.42);
 					display: block;
 					width: 100%;
 					height: 100%;
@@ -489,12 +489,12 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 				.title {
 					font-size: 0.94rem;
 					font-weight: 600;
-					color: #f8fafc;
+					color: inherit;
 				}
 
 				.status-note {
 					font-size: 0.72rem;
-					color: var(--lux-muted);
+					opacity: 0.72;
 				}
 
 				.tf-group {
@@ -510,17 +510,18 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 				.tf-btn {
 					background: transparent;
 					border: none;
-					color: var(--lux-muted);
+					color: inherit;
+					opacity: 0.72;
 					font-size: 0.72rem;
 					font-weight: 600;
 					padding: 3px 8px;
 					border-radius: 5px;
 					cursor: pointer;
-					transition: background 0.15s ease, color 0.15s ease;
+					transition: background 0.15s ease, opacity 0.15s ease, color 0.15s ease;
 				}
 
-				.tf-btn:hover { color: #ffffff; }
-				.tf-btn.active { background: #2563eb; color: #ffffff; }
+				.tf-btn:hover { opacity: 1; }
+				.tf-btn.active { background: #2563eb; color: #ffffff; opacity: 1; }
 
 				.live-readout {
 					display: flex;
@@ -550,15 +551,15 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 					align-items: center;
 					gap: 8px 12px;
 					font-size: 0.73rem;
-					color: #cbd5e1;
+					color: inherit;
 				}
 
 				.leg-btn {
 					display: inline-flex;
 					align-items: center;
 					gap: 5px;
-					background: rgba(255, 255, 255, 0.03);
-					border: 1px solid rgba(255, 255, 255, 0.08);
+					background: var(--lux-surface);
+					border: 1px solid var(--lux-border);
 					padding: 2px 7px;
 					border-radius: 6px;
 					color: inherit;
@@ -568,8 +569,8 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 				}
 
 				.leg-btn:hover {
-					background: rgba(255, 255, 255, 0.09);
-					border-color: rgba(255, 255, 255, 0.22);
+					background: var(--lux-surface-hover);
+					border-color: var(--lux-border-hover);
 				}
 				.leg-btn.off { opacity: 0.36; text-decoration: line-through; }
 
@@ -590,7 +591,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 					height: 6px;
 					border-radius: 50%;
 					transform: translate(-50%, -50%);
-					background: #f8fafc;
+					background: #ffffff;
 					border: 2px solid currentColor;
 					box-sizing: border-box;
 				}
@@ -622,6 +623,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 					min-width: 195px;
 					max-width: 260px;
 					background: rgba(17, 22, 32, 0.96);
+					color: #f8fafc;
 					border: 1px solid rgba(255, 255, 255, 0.18);
 					border-radius: 8px;
 					padding: 8px 10px;
@@ -719,6 +721,9 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 				const h = parseInt(btn.dataset.hours, 10);
 				if (Number.isFinite(h) && h > 0 && h !== this._hours) {
 					this._hours = h;
+					this._seriesData = {};
+					this._modePoints = [];
+					this._zipPoints = [];
 					this._syncTimeframeButtons();
 					void this._fetchHistory();
 				}
@@ -964,6 +969,10 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 	}
 
 	_buildStepIntervals(points, liveVal, start, end) {
+		if (!Array.isArray(points) || points.length === 0) {
+			return [];
+		}
+
 		const cleaned = points.map(p => ({ ts: p.ts, val: p.val }));
 		if (liveVal !== null && liveVal !== undefined) {
 			const last = cleaned[cleaned.length - 1];
@@ -971,11 +980,8 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 				cleaned.push({ ts: end, val: liveVal });
 			}
 		}
-		if (cleaned.length === 0) {
-			return [];
-		}
 
-		let curVal = cleaned[0].val;
+		let curVal = null;
 		let idx = 0;
 		for (let i = 0; i < cleaned.length; i++) {
 			if (cleaned[i].ts <= start) {
@@ -987,19 +993,24 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		}
 
 		const intervals = [];
-		let cursor = start;
+		let cursor = curVal !== null ? start : (cleaned[idx]?.ts ?? end);
+		if (curVal === null && idx < cleaned.length) {
+			curVal = cleaned[idx].val;
+			idx++;
+		}
+
 		for (let i = idx; i < cleaned.length; i++) {
 			const pt = cleaned[i];
 			if (pt.ts > end) {
 				break;
 			}
-			if (pt.ts > cursor) {
+			if (pt.ts > cursor && curVal !== null) {
 				intervals.push({ start: cursor, end: pt.ts, val: curVal });
 				cursor = pt.ts;
 			}
 			curVal = pt.val;
 		}
-		if (cursor < end) {
+		if (cursor < end && curVal !== null) {
 			intervals.push({ start: cursor, end, val: curVal });
 		}
 		return intervals;
@@ -1083,6 +1094,10 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		ctx.scale(dpr, dpr);
 		ctx.clearRect(0, 0, width, height);
 
+		const hostTextColor =
+			(typeof globalThis.getComputedStyle === 'function' ? globalThis.getComputedStyle(this).color : '') ||
+			'#94a3b8';
+
 		const hupSeries = LINE_SERIES.find(s => s.key === 'hupVoltage');
 		const showRightAxis =
 			hupSeries && !this._hiddenKeys.has('hupVoltage') && (this._seriesData.hupVoltage?.length || 0) > 0;
@@ -1097,10 +1112,13 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		this._plotRect = { left: padLeft, top: padTop, width: plotW, height: plotH };
 
 		if (!this._rangeEnd || this._rangeEnd <= this._rangeStart) {
-			ctx.fillStyle = '#94a3b8';
+			ctx.save();
+			ctx.fillStyle = hostTextColor;
+			ctx.globalAlpha = 0.68;
 			ctx.font = '12px sans-serif';
 			ctx.textAlign = 'center';
 			ctx.fillText('Lade Verlaufsdaten...', width / 2, height / 2);
+			ctx.restore();
 			return;
 		}
 
@@ -1112,9 +1130,8 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			padTop + plotH - ((val - tempScale.min) / Math.max(0.1, tempScale.max - tempScale.min)) * plotH;
 		const yForVolt = val => padTop + plotH - (Math.max(0, Math.min(10, val)) / 10) * plotH;
 
-		ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+		ctx.strokeStyle = 'rgba(127, 127, 127, 0.16)';
 		ctx.lineWidth = 1;
-		ctx.fillStyle = '#94a3b8';
 		ctx.font = '11px sans-serif';
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
@@ -1126,10 +1143,15 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			ctx.moveTo(padLeft, y);
 			ctx.lineTo(padLeft + plotW, y);
 			ctx.stroke();
+
+			ctx.save();
+			ctx.fillStyle = hostTextColor;
+			ctx.globalAlpha = 0.68;
 			ctx.fillText(`${t.toFixed(1)} °C`, padLeft - 7, y);
+			ctx.restore();
 		}
 
-		ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+		ctx.strokeStyle = 'rgba(127, 127, 127, 0.28)';
 		ctx.beginPath();
 		ctx.moveTo(padLeft, padTop + 0.5);
 		ctx.lineTo(padLeft + plotW, padTop + 0.5);
@@ -1138,12 +1160,15 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		ctx.stroke();
 
 		if (showRightAxis) {
-			ctx.fillStyle = '#94a3b8';
+			ctx.save();
+			ctx.fillStyle = hostTextColor;
+			ctx.globalAlpha = 0.68;
 			ctx.textAlign = 'left';
 			for (let v = 0; v <= 10; v += 2) {
 				const y = yForVolt(v);
 				ctx.fillText(v.toFixed(1), padLeft + plotW + 7, y);
 			}
+			ctx.restore();
 		}
 
 		const targetTicks = Math.max(3, Math.floor(plotW / 110));
@@ -1170,9 +1195,12 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 			} else {
 				label = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 			}
-			ctx.fillStyle = isMidnight ? '#e2e8f0' : '#94a3b8';
+			ctx.save();
+			ctx.fillStyle = hostTextColor;
+			ctx.globalAlpha = isMidnight ? 0.95 : 0.68;
 			ctx.font = isMidnight ? 'bold 11px sans-serif' : '11px sans-serif';
 			ctx.fillText(label, x, padTop + plotH + 6);
+			ctx.restore();
 		}
 
 		ctx.save();
@@ -1267,7 +1295,7 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		}
 
 		if (this._hoverX !== null && this._hoverX >= padLeft && this._hoverX <= padLeft + plotW) {
-			ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+			ctx.strokeStyle = 'rgba(127, 127, 127, 0.55)';
 			ctx.lineWidth = 1;
 			ctx.setLineDash([4, 4]);
 			ctx.beginPath();
@@ -1326,13 +1354,15 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		}
 
 		this._hoverX = x;
-		if (!this._hoverRaf && typeof requestAnimationFrame === 'function') {
-			this._hoverRaf = requestAnimationFrame(() => {
-				this._hoverRaf = null;
-				if (this._connected) {
-					this._drawChart();
-				}
-			});
+		if (typeof requestAnimationFrame === 'function') {
+			if (!this._hoverRaf) {
+				this._hoverRaf = requestAnimationFrame(() => {
+					this._hoverRaf = null;
+					if (this._connected) {
+						this._drawChart();
+					}
+				});
+			}
 		} else {
 			this._drawChart();
 		}
@@ -1540,6 +1570,13 @@ class LuxtronikHistoryChart extends LuxtronikBaseCard {
 		}
 
 		if (prefix !== this._lastPrefix || historySetting !== this._lastHistorySetting) {
+			this._seriesData = {};
+			this._modePoints = [];
+			this._zipPoints = [];
+			if (prefix !== this._lastPrefix) {
+				this._cachedHistoryInstance = null;
+				this._cachedHistoryPrefix = '';
+			}
 			this._lastPrefix = prefix;
 			this._lastHistorySetting = historySetting;
 			void this._fetchHistory();

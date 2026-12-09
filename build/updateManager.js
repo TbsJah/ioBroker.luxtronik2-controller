@@ -97,9 +97,12 @@ function getFirmwareDownloadId(installedVersion) {
   return null;
 }
 function isVersionNewer(availableVersion, currentVersion) {
-  const normalize = (v) => v.replace(/^[^\d]+/, "");
-  const v1Parts = normalize(availableVersion).split(".").map(Number);
-  const v2Parts = normalize(currentVersion).split(".").map(Number);
+  const parseParts = (v) => {
+    var _a, _b;
+    return ((_b = (_a = v.match(/\d+(?:\.\d+)*/)) == null ? void 0 : _a[0]) != null ? _b : "").split(".").filter(Boolean).map(Number);
+  };
+  const v1Parts = parseParts(availableVersion);
+  const v2Parts = parseParts(currentVersion);
   for (let i = 0; i < Math.max(v1Parts.length, v2Parts.length); i++) {
     const part1 = Number.isFinite(v1Parts[i]) ? v1Parts[i] : 0;
     const part2 = Number.isFinite(v2Parts[i]) ? v2Parts[i] : 0;
@@ -237,9 +240,9 @@ function sanitizeChangelogText(raw) {
     return (_b = (_a = namedEntities[match]) != null ? _a : namedEntities[match.toLowerCase()]) != null ? _b : match;
   }).split("\n").map((line) => line.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
-async function checkFirmwareUpdate(adapter) {
+async function checkFirmwareUpdate(adapter, manualTrigger = false) {
   const config = adapter.config;
-  if (config.update_check_active !== true) {
+  if (!manualTrigger && config.update_check_active !== true) {
     return;
   }
   const parsedTimeoutSec = config.update_check_timeout ? Number(config.update_check_timeout) : 120;
@@ -272,6 +275,7 @@ async function checkFirmwareUpdate(adapter) {
     }
     const availableDp = (0, import_stateMapping.getDpPath)("firmware_available");
     const updateStateDp = (0, import_stateMapping.getDpPath)("firmware_update_available");
+    const changelogDp = (0, import_stateMapping.getDpPath)("firmware_changelog");
     await ensureNotifiedVersionState(adapter);
     const [oldAvailableState, oldUpdateState, lastNotifiedState] = await Promise.all([
       adapter.getStateAsync(availableDp),
@@ -290,10 +294,12 @@ async function checkFirmwareUpdate(adapter) {
         const sanitizedChangelog = sanitizeChangelogText(clResponse.data);
         if (sanitizedChangelog !== "") {
           cleanChangelog = sanitizedChangelog;
-          await adapter.setStateChangedAsync((0, import_stateMapping.getDpPath)("firmware_changelog"), {
-            val: cleanChangelog,
-            ack: true
-          });
+          if (changelogDp) {
+            await adapter.setStateChangedAsync(changelogDp, {
+              val: cleanChangelog,
+              ack: true
+            });
+          }
         }
       } catch (clErr) {
         const clMsg = clErr instanceof Error ? clErr.message : String(clErr);
@@ -332,6 +338,9 @@ Bitte das Update manuell \xFCber den USB-Stick installieren.`
         );
       }
     } else {
+      if (changelogDp) {
+        await adapter.setStateChangedAsync(changelogDp, { val: "", ack: true });
+      }
       (0, import_logger.writeLog)(`Firmware ist auf dem neuesten Stand (${currentFirmware}).`, "debug", adapter);
     }
   } catch (err) {

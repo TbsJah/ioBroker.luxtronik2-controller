@@ -287,14 +287,14 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
     const stateHeatingMap = import_codes.STATE_HEATING[lang] || import_codes.STATE_HEATING.en;
     const Absenkung = ((_a = rawParams[(0, import_stateMapping.getLuxIdByKey)("deltaHeatingReduction")]) != null ? _a : 0) / 10;
     const AbsenkungMax = ((_b = rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdTemperatureSetBack")]) != null ? _b : 0) / 10;
-    const R\u00FCcklaufSollMin = ((_c = rawParams[(0, import_stateMapping.getLuxIdByKey)("returnTemperatureTargetMin")]) != null ? _c : 15) / 10;
+    const R\u00FCcklaufSollMin = ((_c = rawParams[(0, import_stateMapping.getLuxIdByKey)("returnTemperatureTargetMin")]) != null ? _c : 150) / 10;
     const BetriebsartHeizung = (_d = rawParams[(0, import_stateMapping.getLuxIdByKey)("heating_operation_mode")]) != null ? _d : 0;
     const Au\u00DFentemperatur = ((_e = rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_outside")]) != null ? _e : 0) / 10;
     const HeatingLimit = (_f = rawParams[(0, import_stateMapping.getLuxIdByKey)("heatingLimit")]) != null ? _f : 0;
     const opStateHeatingVal = (_g = rawValues[(0, import_stateMapping.getLuxIdByKey)("opStateHeating")]) != null ? _g : 3;
-    const Mitteltemperatur = ((_h = rawValues[(0, import_stateMapping.getLuxIdByKey)("Mitteltemperatur")]) != null ? _h : 15) / 10;
-    const thresholdHeatingLimit = ((_i = rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdHeatingLimit")]) != null ? _i : 15) / 10;
-    const temperature_target_return = ((_j = rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_target_return")]) != null ? _j : 15) / 10;
+    const Mitteltemperatur = ((_h = rawValues[(0, import_stateMapping.getLuxIdByKey)("Mitteltemperatur")]) != null ? _h : 150) / 10;
+    const thresholdHeatingLimit = ((_i = rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdHeatingLimit")]) != null ? _i : 150) / 10;
+    const temperature_target_return = ((_j = rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_target_return")]) != null ? _j : 150) / 10;
     const Parallelverschiebung = ((_k = rawParams[(0, import_stateMapping.getLuxIdByKey)("heating_temperature")]) != null ? _k : 0) / 10;
     const isAtHeatingLimit = HeatingLimit === 1 && Mitteltemperatur >= thresholdHeatingLimit;
     let heatingStr = stateHeatingMap[opStateHeatingVal] || `Unknown (${opStateHeatingVal})`;
@@ -384,7 +384,7 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
     if (dpState && adapter.createdStates.has(dpState)) {
       await adapter.setStateChangedAsync(dpState, extStateStr, true);
     }
-    const hotWaterBoilerValve = rawValues[(0, import_stateMapping.getLuxIdByKey)("hotWaterBoilerValve")] || 0;
+    const hotWaterBoilerValve = rawValues[resolveLuxId("BUPout", 38)] || 0;
     const opStateHotWaterOriginal = rawValues[124];
     let hotWaterStr = "Unknown";
     if (opStateHotWaterOriginal === 0) {

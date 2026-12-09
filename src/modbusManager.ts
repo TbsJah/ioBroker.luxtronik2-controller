@@ -2,6 +2,7 @@ import ModbusRTU from 'modbus-serial';
 import { isSimulationMode, recordDecision } from './decisionLogger';
 import { writeLog } from './logger';
 import type { LuxtronikAdapter } from './types';
+import { delay } from './utils';
 
 const INT16_MIN = -32768;
 const INT16_MAX = 32767;
@@ -38,7 +39,7 @@ export class ModbusManager {
 	constructor(adapter: LuxtronikAdapter) {
 		this.adapter = adapter;
 		const rawHost = typeof adapter.config.host === 'string' ? adapter.config.host.trim() : '';
-		this.host = rawHost || '192.168.178.81';
+		this.host = rawHost || '127.0.0.1';
 
 		const parsedPort = Number(adapter.config.modbus_port);
 		this.port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 502;
@@ -74,9 +75,7 @@ export class ModbusManager {
 			/* ignore close errors */
 		}
 		if (wasOpen) {
-			await new Promise<void>(resolve => {
-				this.adapter.setTimeout(resolve, 50);
-			});
+			await delay(this.adapter, 50);
 		}
 	}
 

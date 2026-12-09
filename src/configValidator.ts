@@ -421,6 +421,7 @@ export async function validateAdapterConfig(
 		const prodUnit = cleanStr(cfg.pv_production_unit) === 'kW' ? 'kW' : 'W';
 
 		const gridDp = cleanStr(cfg.pv_feed_in_dp);
+		const gridImportDp = cleanStr(cfg.pv_grid_import_dp);
 		if (!gridDp) {
 			findings.push({
 				severity: 'error',
@@ -437,10 +438,10 @@ export async function validateAdapterConfig(
 				expectedType: 'number',
 				expectedUnit: gridUnit,
 				maxAgeSec,
+				ignoreStaleWhenZero: Boolean(gridImportDp),
 			});
 		}
 
-		const gridImportDp = cleanStr(cfg.pv_grid_import_dp);
 		if (gridImportDp) {
 			sensorChecks.push({
 				category: 'PV',

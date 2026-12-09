@@ -7,6 +7,8 @@ import type { LuxtronikAdapter } from './types';
 export type CostCategory = 'Total' | 'Heating' | 'HotWater' | 'Cooling';
 /** Betrachteter Zeitraum für Energiekosten */
 export type CostTimeframe = 'today' | '7d' | 'month' | 'year';
+/** Status der PV-Deckungsermittlung */
+export type PvShareStatus = 'measured' | 'unknown_fallback' | 'inactive';
 
 /** Kennzahlen zu Kosten und erzeugter/bezogener Energie für einen bestimmten Zeitraum */
 export interface CostPeriodMetrics {
@@ -42,6 +44,10 @@ export interface CostSummarySnapshot {
 		pvTariffActive: boolean;
 		/** Berechneter PV-Deckungsanteil (0..1) */
 		currentPvShare: number;
+		/** Status der PV-Deckungsermittlung ('measured', 'unknown_fallback' oder 'inactive') */
+		pvShareStatus: PvShareStatus;
+		/** true, wenn die PV-Deckung mangels frischer/vollständiger Sensordaten nicht gemessen werden konnte */
+		usedFallbackPvShare: boolean;
 		/** Zeitgewichteter effektiver Strompreis in €/kWh */
 		effectivePriceEurPerKwh: number;
 		/** Gibt an, ob mangels externer Daten auf den Fallback-Preis zurückgegriffen wurde */
@@ -62,6 +68,18 @@ interface CostIdleCache {
 	lastDateStr: string;
 	pricingKey: string;
 	metersKey: string;
+}
+
+interface PlannedCostWrite {
+	id: string;
+	prevVal: ioBroker.StateValue;
+	nextVal: ioBroker.StateValue;
+	phase: 'data' | 'reference';
+}
+
+interface AppliedCostWrite {
+	id: string;
+	prevVal: ioBroker.StateValue;
 }
 
 const CATEGORIES: CostCategory[] = ['Total', 'Heating', 'HotWater', 'Cooling'];
@@ -183,8 +201,10 @@ async function ensureCostBucketObjects(adapter: LuxtronikAdapter): Promise<void>
 }
 
 /**
- * Ermittelt den aktuellen Netzstrompreis (€/kWh), den geschätzten PV-Eigenverbrauchsanteil (0..1)
+ * Ermittelt den aktuellen Netzstrompreis (€/kWh), den gemessenen PV-Eigenverbrauchsanteil (0..1)
  * und den daraus resultierenden effektiven Arbeitspreis (inkl. optionaler entgangener Einspeisevergütung).
+ * Bei unzureichenden oder veralteten Sensordaten wird keine vollständige PV-Deckung unterstellt,
+ * sondern ausdrücklich auf den Netzstrom-Fallback zurückgegriffen.
  *
  * @param adapter Die laufende Adapter-Instanz.
  * @returns Aktuelle Preis- und PV-Gewichtungsparameter.
@@ -225,22 +245,47 @@ async function resolveCurrentPricing(adapter: LuxtronikAdapter): Promise<CostSum
 	}
 
 	let currentPvShare = 0;
+	let pvShareStatus: PvShareStatus = 'inactive';
+	let usedFallbackPvShare = false;
+
 	if (pvTariffActive) {
 		const pvSnap = getPvStatusSnapshot(adapter);
 		if (pvSnap.enabled && pvSnap.sensors.mandatoryFresh) {
 			if (pvSnap.surplus.netGridW >= 0) {
-				// Kein Netzbezug: 100 % der WP-Leistung stammt aus PV / Batterie
+				// Kein Netzbezug: 100 % der WP-Leistung stammt nachweislich aus PV / Batterie
 				currentPvShare = 1;
+				pvShareStatus = 'measured';
 			} else if (pvSnap.sensors.wpConfigured && pvSnap.surplus.wpPowerW > 50) {
-				// Mischbetrieb: Netzbezug anteilig von der WP-Leistung abziehen
+				// Mischbetrieb: Netzbezug anteilig von der gemessenen WP-Leistung abziehen
 				const gridImportW = Math.abs(pvSnap.surplus.netGridW);
 				const gridShare = Math.min(1, gridImportW / pvSnap.surplus.wpPowerW);
 				currentPvShare = roundTo(Math.max(0, 1 - gridShare), 3);
-			} else if (isPvBoostActive(adapter)) {
-				currentPvShare = 1;
+				pvShareStatus = 'measured';
+			} else {
+				// Netzbezug liegt vor, aber WP-Leistung ist unbekannt/zu gering -> keine 100-%-Deckung annehmen
+				currentPvShare = 0;
+				pvShareStatus = 'unknown_fallback';
+				usedFallbackPvShare = true;
+				if (isPvBoostActive(adapter)) {
+					writeLog(
+						'[Cost] PV coverage unknown during active PV boost (grid import present without valid WP power measurement). Falling back to grid tariff (currentPvShare=0).',
+						'debug',
+						adapter,
+					);
+				}
 			}
-		} else if (isPvBoostActive(adapter)) {
-			currentPvShare = 1;
+		} else {
+			// PV-Management deaktiviert oder Pflichtsensoren veraltet/fehlend -> konservativer Netzstrom-Fallback
+			currentPvShare = 0;
+			pvShareStatus = 'unknown_fallback';
+			usedFallbackPvShare = true;
+			if (isPvBoostActive(adapter)) {
+				writeLog(
+					'[Cost] PV coverage unknown during active PV boost (PV sensors missing or stale). Falling back to grid tariff (currentPvShare=0).',
+					'debug',
+					adapter,
+				);
+			}
 		}
 	}
 
@@ -254,6 +299,8 @@ async function resolveCurrentPricing(adapter: LuxtronikAdapter): Promise<CostSum
 		feedInTariffEurPerKwh: roundTo(feedInTariffEur, 4),
 		pvTariffActive,
 		currentPvShare: roundTo(currentPvShare, 3),
+		pvShareStatus,
+		usedFallbackPvShare,
 		effectivePriceEurPerKwh: roundTo(effectivePriceEur, 4),
 		usedFallbackPrice,
 	};
@@ -300,6 +347,45 @@ function parseHistory(raw: ioBroker.State | null | undefined): CostHistoryEntry[
 }
 
 /**
+ * Schreibt zuerst alle Kosten-/Snapshot-/Ausgabe-States ('data') und erst nach deren
+ * vollständigem Erfolg die Zähler- und Datumsreferenzen ('reference').
+ * Schlägt ein beliebiger Schreibzugriff fehl, werden alle bereits geschriebenen States
+ * in umgekehrter Reihenfolge auf ihre Ausgangswerte zurückgesetzt, sodass der nächste
+ * Poll die Kostenbuchung vollständig und verlustfrei wiederholen kann.
+ *
+ * @param adapter Die laufende Adapter-Instanz.
+ * @param plannedWrites Geplante State-Änderungen mit Vorher-/Nachher-Werten.
+ */
+async function executeAtomicCostWrites(adapter: LuxtronikAdapter, plannedWrites: PlannedCostWrite[]): Promise<void> {
+	const appliedWrites: AppliedCostWrite[] = [];
+	const dataWrites = plannedWrites.filter(w => w.phase === 'data' && w.prevVal !== w.nextVal);
+	const refWrites = plannedWrites.filter(w => w.phase === 'reference' && w.prevVal !== w.nextVal);
+
+	try {
+		for (const write of dataWrites) {
+			await adapter.setState(write.id, { val: write.nextVal, ack: true });
+			appliedWrites.push({ id: write.id, prevVal: write.prevVal });
+		}
+
+		for (const write of refWrites) {
+			await adapter.setState(write.id, { val: write.nextVal, ack: true });
+			appliedWrites.push({ id: write.id, prevVal: write.prevVal });
+		}
+	} catch (err: unknown) {
+		for (let i = appliedWrites.length - 1; i >= 0; i--) {
+			const entry = appliedWrites[i];
+			try {
+				await adapter.setState(entry.id, { val: entry.prevVal, ack: true });
+			} catch (rbErr: unknown) {
+				const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
+				writeLog(`[Cost] Rollback failed for state '${entry.id}': ${rbMsg}`, 'error', adapter);
+			}
+		}
+		throw err;
+	}
+}
+
+/**
  * Berechnet zeitgewichtete Strom- und Wärmekosten anhand der neuen Energie-Deltas
  * aus `hidden.cop_buckets.<Kategorie>_power_absolute` / `_thermal_absolute` und
  * publiziert sowohl Einzel-States als auch `cost_summary_json` für `<luxtronik-cop-cockpit>`.
@@ -318,6 +404,7 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 		const pricing = await resolveCurrentPricing(adapter);
 		const now = new Date();
 		const todayStr = getLocalDateStr(now);
+		const cutoff7dStr = getLocalDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6));
 
 		const [lastDateState, ...absValues] = await Promise.all([
 			adapter.getStateAsync(`${COST_BUCKET_PREFIX}.cost_last_date`),
@@ -328,21 +415,31 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 		]);
 
 		const lastDateStr = typeof lastDateState?.val === 'string' ? lastDateState.val.trim() : '';
-		const absByCategory = {} as Record<CostCategory, { power: number; thermal: number }>;
+		const absByCategory = {} as Record<CostCategory, { power: number | null; thermal: number | null }>;
+		let hasMissingMeter = false;
+
 		for (let i = 0; i < CATEGORIES.length; i++) {
 			const cat = CATEGORIES[i];
+			const powerVal = absValues[i * 2];
+			const thermalVal = absValues[i * 2 + 1];
+			if (powerVal === null || thermalVal === null) {
+				hasMissingMeter = true;
+			}
 			absByCategory[cat] = {
-				power: absValues[i * 2] ?? 0,
-				thermal: absValues[i * 2 + 1] ?? 0,
+				power: powerVal,
+				thermal: thermalVal,
 			};
 		}
 
 		// Schnellpfad im Leerlauf: wenn Datum, alle Energie-Endloszähler und Preis/PV-Anteil unverändert sind,
 		// sparen wir sämtliche weiteren Bucket-Reads und DB-Writes.
-		const pricingKey = `${pricing.source}|${pricing.gridPriceEurPerKwh}|${pricing.feedInTariffEurPerKwh}|${pricing.pvTariffActive}|${pricing.currentPvShare}|${pricing.effectivePriceEurPerKwh}|${pricing.usedFallbackPrice}`;
-		const metersKey = CATEGORIES.map(c => `${absByCategory[c].power}:${absByCategory[c].thermal}`).join('|');
+		const pricingKey = `${pricing.source}|${pricing.gridPriceEurPerKwh}|${pricing.feedInTariffEurPerKwh}|${pricing.pvTariffActive}|${pricing.currentPvShare}|${pricing.pvShareStatus}|${pricing.effectivePriceEurPerKwh}|${pricing.usedFallbackPrice}`;
+		const metersKey = CATEGORIES.map(
+			c => `${absByCategory[c].power ?? 'null'}:${absByCategory[c].thermal ?? 'null'}`,
+		).join('|');
 		const prevCache = idleCacheByAdapter.get(adapter);
 		if (
+			!hasMissingMeter &&
 			prevCache &&
 			lastDateStr === todayStr &&
 			prevCache.lastDateStr === todayStr &&
@@ -357,6 +454,7 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 		const isNewYear = isNewDay && lastDateStr.slice(0, 4) !== todayStr.slice(0, 4);
 
 		const categoryResults = {} as Record<CostCategory, Record<CostTimeframe, CostPeriodMetrics>>;
+		const plannedWrites: PlannedCostWrite[] = [];
 
 		for (const cat of CATEGORIES) {
 			const [
@@ -389,135 +487,199 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 				adapter.getStateAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`),
 			]);
 
-			const curPower = absByCategory[cat].power;
-			const curThermal = absByCategory[cat].thermal;
+			const rawPower = absByCategory[cat].power;
+			const rawThermal = absByCategory[cat].thermal;
 			const baseCost = prevCost ?? 0;
 
-			// Beim allerersten Start ohne Referenz kein historisches Riesendelta buchen
-			const deltaPower = prevPower !== null && curPower > prevPower ? curPower - prevPower : 0;
+			// Fehlender Zählerstand (null) wird strikt von echtem Zählerstand 0 unterschieden:
+			// Kein Delta buchen und bestehende Referenz unverändert erhalten.
+			const deltaPower =
+				rawPower !== null && prevPower !== null && rawPower > prevPower ? rawPower - prevPower : 0;
 			const deltaCost = deltaPower * pricing.effectivePriceEurPerKwh;
 			const nextCost = roundTo(baseCost + deltaCost, 6);
+
+			const effectivePower = rawPower ?? prevPower ?? 0;
+			const effectiveThermal = rawThermal ?? prevThermal ?? 0;
 
 			let cStartToday = startCostToday ?? nextCost;
 			let cStartMonth = startCostMonth ?? nextCost;
 			let cStartYear = startCostYear ?? nextCost;
-			let pStartToday = startPowerToday ?? curPower;
-			let pStartMonth = startPowerMonth ?? curPower;
-			let pStartYear = startPowerYear ?? curPower;
-			let tStartToday = startThermalToday ?? curThermal;
-			let tStartMonth = startThermalMonth ?? curThermal;
-			let tStartYear = startThermalYear ?? curThermal;
+			let pStartToday = startPowerToday ?? effectivePower;
+			let pStartMonth = startPowerMonth ?? effectivePower;
+			let pStartYear = startPowerYear ?? effectivePower;
+			let tStartToday = startThermalToday ?? effectiveThermal;
+			let tStartMonth = startThermalMonth ?? effectiveThermal;
+			let tStartYear = startThermalYear ?? effectiveThermal;
 
+			const prevHistoryStr = typeof historyState?.val === 'string' ? historyState.val : '';
 			let history = parseHistory(historyState);
 			let historyChanged = false;
 
 			if (!lastDateStr) {
-				history = [{ date: todayStr, cost: nextCost, power: curPower, thermal: curThermal }];
+				history = [{ date: todayStr, cost: nextCost, power: effectivePower, thermal: effectiveThermal }];
 				historyChanged = true;
 			} else if (isNewDay) {
 				// Tageswechsel: Stände VOR dem ersten Poll des neuen Tages als Tagesstart und 7d-Stützpunkt sichern
 				cStartToday = baseCost;
-				pStartToday = prevPower ?? curPower;
-				tStartToday = prevThermal ?? curThermal;
+				pStartToday = prevPower ?? effectivePower;
+				tStartToday = prevThermal ?? effectiveThermal;
 
 				if (isNewMonth) {
 					cStartMonth = baseCost;
-					pStartMonth = prevPower ?? curPower;
-					tStartMonth = prevThermal ?? curThermal;
+					pStartMonth = prevPower ?? effectivePower;
+					tStartMonth = prevThermal ?? effectiveThermal;
 				}
 				if (isNewYear) {
 					cStartYear = baseCost;
-					pStartYear = prevPower ?? curPower;
-					tStartYear = prevThermal ?? curThermal;
+					pStartYear = prevPower ?? effectivePower;
+					tStartYear = prevThermal ?? effectiveThermal;
 				}
 
-				history.push({
-					date: todayStr,
-					cost: cStartToday,
-					power: pStartToday,
-					thermal: tStartToday,
-				});
-				if (history.length > 7) {
-					history = history.slice(history.length - 7);
+				if (history.length === 0 || history[history.length - 1].date !== todayStr) {
+					history.push({
+						date: todayStr,
+						cost: cStartToday,
+						power: pStartToday,
+						thermal: tStartToday,
+					});
+					historyChanged = true;
 				}
+			}
+
+			// Echtes 7-Kalendertage-Fenster erzwingen: nach mehrtägigen Pausen fallen Einträge älter als today - 6 Tage heraus
+			const recentHistory = history.filter(e => e.date >= cutoff7dStr);
+			const trimmedHistory =
+				recentHistory.length > 7 ? recentHistory.slice(recentHistory.length - 7) : recentHistory;
+			if (trimmedHistory.length !== history.length) {
+				history = trimmedHistory;
 				historyChanged = true;
-			} else if (history.length === 0) {
+			}
+
+			if (history.length === 0) {
 				history = [{ date: todayStr, cost: cStartToday, power: pStartToday, thermal: tStartToday }];
 				historyChanged = true;
 			}
 
-			// Persistente Kosten-Buckets aktualisieren
-			await Promise.all([
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_absolute`, {
-					val: nextCost,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_last_power`, {
-					val: curPower,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_last_thermal`, {
-					val: curThermal,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_start_today`, {
-					val: cStartToday,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_start_month`, {
-					val: cStartMonth,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_start_year`, {
-					val: cStartYear,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_power_start_today`, {
-					val: pStartToday,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_power_start_month`, {
-					val: pStartMonth,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_power_start_year`, {
-					val: pStartYear,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_today`, {
-					val: tStartToday,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_month`, {
-					val: tStartMonth,
-					ack: true,
-				}),
-				adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_year`, {
-					val: tStartYear,
-					ack: true,
-				}),
-				...(historyChanged
-					? [
-							adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`, {
-								val: JSON.stringify(history),
-								ack: true,
-							}),
-						]
-					: []),
-			]);
+			// Phase 'data': Kosten-Buckets und Snapshots (werden vor den Referenzen geschrieben)
+			plannedWrites.push(
+				{
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_absolute`,
+					prevVal: prevCost,
+					nextVal: nextCost,
+					phase: 'data',
+				},
+				{
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_start_today`,
+					prevVal: startCostToday,
+					nextVal: cStartToday,
+					phase: 'data',
+				},
+				{
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_start_month`,
+					prevVal: startCostMonth,
+					nextVal: cStartMonth,
+					phase: 'data',
+				},
+				{
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_start_year`,
+					prevVal: startCostYear,
+					nextVal: cStartYear,
+					phase: 'data',
+				},
+				{
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_power_start_today`,
+					prevVal: startPowerToday,
+					nextVal: pStartToday,
+					phase: 'data',
+				},
+				{
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_power_start_month`,
+					prevVal: startPowerMonth,
+					nextVal: pStartMonth,
+					phase: 'data',
+				},
+				{
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_power_start_year`,
+					prevVal: startPowerYear,
+					nextVal: pStartYear,
+					phase: 'data',
+				},
+				{
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_today`,
+					prevVal: startThermalToday,
+					nextVal: tStartToday,
+					phase: 'data',
+				},
+				{
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_month`,
+					prevVal: startThermalMonth,
+					nextVal: tStartMonth,
+					phase: 'data',
+				},
+				{
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_thermal_start_year`,
+					prevVal: startThermalYear,
+					nextVal: tStartYear,
+					phase: 'data',
+				},
+			);
+
+			if (historyChanged) {
+				plannedWrites.push({
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_history_7d`,
+					prevVal: prevHistoryStr,
+					nextVal: JSON.stringify(history),
+					phase: 'data',
+				});
+			}
+
+			// Phase 'reference': Zählerreferenzen nur bei gültigem Messwert (nicht null) und erst nach allen 'data'-Writes aktualisieren
+			if (rawPower !== null) {
+				plannedWrites.push({
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_last_power`,
+					prevVal: prevPower,
+					nextVal: rawPower,
+					phase: 'reference',
+				});
+			}
+			if (rawThermal !== null) {
+				plannedWrites.push({
+					id: `${COST_BUCKET_PREFIX}.${cat}_cost_last_thermal`,
+					prevVal: prevThermal,
+					nextVal: rawThermal,
+					phase: 'reference',
+				});
+			}
 
 			const oldest7d = history[0] ?? { cost: cStartToday, power: pStartToday, thermal: tStartToday };
 
 			categoryResults[cat] = {
-				today: buildMetrics(nextCost - cStartToday, curPower - pStartToday, curThermal - tStartToday),
-				'7d': buildMetrics(nextCost - oldest7d.cost, curPower - oldest7d.power, curThermal - oldest7d.thermal),
-				month: buildMetrics(nextCost - cStartMonth, curPower - pStartMonth, curThermal - tStartMonth),
-				year: buildMetrics(nextCost - cStartYear, curPower - pStartYear, curThermal - tStartYear),
+				today: buildMetrics(
+					nextCost - cStartToday,
+					effectivePower - pStartToday,
+					effectiveThermal - tStartToday,
+				),
+				'7d': buildMetrics(
+					nextCost - oldest7d.cost,
+					effectivePower - oldest7d.power,
+					effectiveThermal - oldest7d.thermal,
+				),
+				month: buildMetrics(
+					nextCost - cStartMonth,
+					effectivePower - pStartMonth,
+					effectiveThermal - tStartMonth,
+				),
+				year: buildMetrics(nextCost - cStartYear, effectivePower - pStartYear, effectiveThermal - tStartYear),
 			};
 		}
 
 		if (!lastDateStr || isNewDay) {
-			await adapter.setStateChangedAsync(`${COST_BUCKET_PREFIX}.cost_last_date`, { val: todayStr, ack: true });
+			plannedWrites.push({
+				id: `${COST_BUCKET_PREFIX}.cost_last_date`,
+				prevVal: lastDateStr,
+				nextVal: todayStr,
+				phase: 'reference',
+			});
 		}
 
 		const summary: CostSummarySnapshot = {
@@ -535,48 +697,38 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 		const dpHeatMonth = getDpPath('heat_cost_per_kwh_month');
 		const dpSummary = getDpPath('cost_summary_json');
 
-		const writes: Promise<unknown>[] = [];
-		if (isTargetStateAvailable(adapter, dpCostToday)) {
-			writes.push(
-				adapter.setStateChangedAsync(dpCostToday, { val: categoryResults.Total.today.costEur, ack: true }),
-			);
-		}
-		if (isTargetStateAvailable(adapter, dpCostMonth)) {
-			writes.push(
-				adapter.setStateChangedAsync(dpCostMonth, { val: categoryResults.Total.month.costEur, ack: true }),
-			);
-		}
-		if (isTargetStateAvailable(adapter, dpCostYear)) {
-			writes.push(
-				adapter.setStateChangedAsync(dpCostYear, { val: categoryResults.Total.year.costEur, ack: true }),
-			);
-		}
-		if (isTargetStateAvailable(adapter, dpHeatToday)) {
-			writes.push(
-				adapter.setStateChangedAsync(dpHeatToday, {
-					val: categoryResults.Total.today.heatCostCtPerKwh ?? 0,
-					ack: true,
-				}),
-			);
-		}
-		if (isTargetStateAvailable(adapter, dpHeatMonth)) {
-			writes.push(
-				adapter.setStateChangedAsync(dpHeatMonth, {
-					val: categoryResults.Total.month.heatCostCtPerKwh ?? 0,
-					ack: true,
-				}),
-			);
-		}
-		if (isTargetStateAvailable(adapter, dpSummary)) {
-			writes.push(adapter.setStateChangedAsync(dpSummary, { val: JSON.stringify(summary), ack: true }));
-		}
-		await Promise.all(writes);
+		const outputSpecs: Array<{ dp: string | undefined; nextVal: ioBroker.StateValue }> = [
+			{ dp: dpCostToday, nextVal: categoryResults.Total.today.costEur },
+			{ dp: dpCostMonth, nextVal: categoryResults.Total.month.costEur },
+			{ dp: dpCostYear, nextVal: categoryResults.Total.year.costEur },
+			{ dp: dpHeatToday, nextVal: categoryResults.Total.today.heatCostCtPerKwh ?? 0 },
+			{ dp: dpHeatMonth, nextVal: categoryResults.Total.month.heatCostCtPerKwh ?? 0 },
+			{ dp: dpSummary, nextVal: JSON.stringify(summary) },
+		];
 
-		idleCacheByAdapter.set(adapter, {
-			lastDateStr: todayStr,
-			pricingKey,
-			metersKey,
-		});
+		const activeOutputs = outputSpecs.filter((o): o is { dp: string; nextVal: ioBroker.StateValue } =>
+			isTargetStateAvailable(adapter, o.dp),
+		);
+		const prevOutputStates = await Promise.all(activeOutputs.map(o => adapter.getStateAsync(o.dp)));
+
+		for (let i = 0; i < activeOutputs.length; i++) {
+			plannedWrites.push({
+				id: activeOutputs[i].dp,
+				prevVal: prevOutputStates[i]?.val ?? null,
+				nextVal: activeOutputs[i].nextVal,
+				phase: 'data',
+			});
+		}
+
+		await executeAtomicCostWrites(adapter, plannedWrites);
+
+		if (!hasMissingMeter) {
+			idleCacheByAdapter.set(adapter, {
+				lastDateStr: todayStr,
+				pricingKey,
+				metersKey,
+			});
+		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`[Cost] Error processing time-weighted energy costs: ${msg}`, 'error', adapter);

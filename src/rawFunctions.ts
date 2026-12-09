@@ -20,11 +20,47 @@ const CONSTANTS = {
 	DELAY_RECONNECT: 1000,
 	INT32_MIN: -2147483648,
 	INT32_MAX: 2147483647,
-	MAX_PARAM_ID: 10000,
+	/** Blockt Platzhalter-IDs >= 9000 (z. B. 9991..9999) vor nativen TCP-Schreibzugriffen */
+	MAX_PARAM_ID: 8999,
 };
 
-/** Gemeinsame TCP-Warteschlange je Adapter-Instanz: verhindert parallele Reads und Writes auf Port 8889 ohne erzwungene Timeout-Umgehung */
+/** Gemeinsame TCP-Warteschlange je Adapter-Instanz: verhindert parallele Reads und Writes auf Port 8889 */
 const tcpOperationQueues = new WeakMap<LuxtronikAdapter, Promise<void>>();
+
+/** Aktive TCP-Sockets je Adapter-Instanz für sofortigen Abbruch bei onUnload() */
+const activeTcpSockets = new WeakMap<LuxtronikAdapter, Set<net.Socket>>();
+
+function trackTcpSocket(adapter: LuxtronikAdapter, socket: net.Socket): () => void {
+	let set = activeTcpSockets.get(adapter);
+	if (!set) {
+		set = new Set<net.Socket>();
+		activeTcpSockets.set(adapter, set);
+	}
+	set.add(socket);
+	return () => {
+		set?.delete(socket);
+	};
+}
+
+/**
+ * Bricht alle aktuell laufenden TCP-Verbindungen (Port 8889) einer Adapter-Instanz sofort ab (z. B. bei onUnload).
+ *
+ * @param adapter Die ioBroker Adapter-Instanz
+ */
+export function abortAllTcpConnections(adapter: LuxtronikAdapter): void {
+	const set = activeTcpSockets.get(adapter);
+	if (!set) {
+		return;
+	}
+	for (const socket of set) {
+		try {
+			socket.destroy(new Error('TCP connection aborted due to adapter shutdown.'));
+		} catch {
+			// Socket bereits geschlossen
+		}
+	}
+	set.clear();
+}
 
 /**
  * Liefert Host und validierten TCP-Port aus der Adapter-Konfiguration.
@@ -62,8 +98,43 @@ function enqueueTcpOperation<T>(adapter: LuxtronikAdapter, task: () => Promise<T
 }
 
 // =========================================================
-// ZENTRALE SCHREIB-VALIDIERUNG
+// ZENTRALE SCHREIB-VALIDIERUNG & FIRMWARE-SCHUTZ
 // =========================================================
+
+/**
+ * Prüft, ob die Firmware exakt 1.90.0 oder 2.90.0 (bzw. 1.90 / 2.90 ohne Patch > 0) entspricht.
+ * Bugfix-Versionen wie V1.90.1 oder V2.90.1 bleiben zum Schreiben freigegeben.
+ *
+ * @param fw Der Firmware-String der Wärmepumpe (z. B. "V2.90.0", "V2.90.1", "V1.90.0-1234").
+ * @returns true, wenn Schreibbefehle für diese Version blockiert werden müssen.
+ */
+function isBlockedFirmware(fw: string): boolean {
+	const match = fw.match(/(?:^|[^\d])([12])\.90(?:\.(\d+))?(?:[^\d]|$)/);
+	if (!match) {
+		return false;
+	}
+	const patch = match[2] !== undefined ? parseInt(match[2], 10) : 0;
+	return patch === 0;
+}
+
+/**
+ * Prüft vor einem Hardware-Schreibbefehl auf gesperrte Firmware-Versionen (V1.90.0 / V2.90.0).
+ *
+ * @param adapter Die ioBroker Adapter-Instanz
+ * @param paramId Ziel-Register für die Fehlermeldung
+ */
+async function assertWriteAllowedByFirmware(adapter: LuxtronikAdapter, paramId: number): Promise<void> {
+	let fw = adapter.systemFirmware || '';
+	if (!fw && typeof adapter.getStateAsync === 'function') {
+		const fwState = await adapter.getStateAsync('Information.12_SystemInfo.firmware');
+		fw = typeof fwState?.val === 'string' ? fwState.val : '';
+	}
+	if (isBlockedFirmware(fw)) {
+		const protectionMsg = `[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please update to >= V X.90.1 or downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabstürze. Bitte auf >= V X.90.1 updaten oder auf <= V X.89 downgraden.`;
+		adapter.log.warn(protectionMsg);
+		throw new Error(protectionMsg);
+	}
+}
 
 /**
  * Validiert Parameter-ID und Schreibwert strikt vor jeder Hardware-Operation.
@@ -177,10 +248,14 @@ export async function writePumpSafe(adapter: LuxtronikAdapter, cmd: string | num
 		const dpTotal = getDpPath('write_cycles_total');
 
 		if (dpToday) {
-			void adapter.setState(dpToday, { val: adapter.writeCyclesToday, ack: true });
+			void Promise.resolve(adapter.setState(dpToday, { val: adapter.writeCyclesToday, ack: true })).catch(
+				() => undefined,
+			);
 		}
 		if (dpTotal) {
-			void adapter.setState(dpTotal, { val: adapter.writeCyclesTotal, ack: true });
+			void Promise.resolve(adapter.setState(dpTotal, { val: adapter.writeCyclesTotal, ack: true })).catch(
+				() => undefined,
+			);
 		}
 	}
 }
@@ -253,25 +328,21 @@ export function readAllRaw(adapter: LuxtronikAdapter, command: number): Promise<
 			new Promise<number[]>((resolve, reject) => {
 				const { host, port } = resolveTcpEndpoint(adapter);
 				const client = new net.Socket();
+				const untrackSocket = trackTcpSocket(adapter, client);
 
 				let finished = false;
-
-				const timeout = adapter.setTimeout(() => {
-					if (finished) {
-						return;
-					}
-					finished = true;
-					client.setTimeout(0);
-					client.destroy();
-					reject(new Error(`Timeout reading TCP list ${command}.`));
-				}, CONSTANTS.TIMEOUT_READ);
+				let timeout: ioBroker.Timeout | undefined;
 
 				const finish = (err?: Error, data?: number[]): void => {
 					if (finished) {
 						return;
 					}
 					finished = true;
-					adapter.clearTimeout(timeout);
+					if (timeout) {
+						adapter.clearTimeout(timeout);
+						timeout = undefined;
+					}
+					untrackSocket();
 					client.setTimeout(0);
 					client.destroy();
 					if (err) {
@@ -280,6 +351,10 @@ export function readAllRaw(adapter: LuxtronikAdapter, command: number): Promise<
 						resolve(data as number[]);
 					}
 				};
+
+				timeout = adapter.setTimeout(() => {
+					finish(new Error(`Timeout reading TCP list ${command}.`));
+				}, CONSTANTS.TIMEOUT_READ);
 
 				const chunks: Buffer[] = [];
 				let totalLength = 0;
@@ -321,13 +396,8 @@ export function readAllRaw(adapter: LuxtronikAdapter, command: number): Promise<
  * @param value Value to write
  * @returns Promise that resolves when write completes
  */
-export function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, value: number): Promise<void> {
-	let validated: { paramId: number; value: number };
-	try {
-		validated = validateWriteArgs(paramId, value);
-	} catch (err: unknown) {
-		return Promise.reject(err instanceof Error ? err : new Error(String(err)));
-	}
+export async function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, value: number): Promise<void> {
+	const validated = validateWriteArgs(paramId, value);
 	if (isSimulationMode(adapter)) {
 		const isDe = (adapter.config as Record<string, unknown>).language === 'de';
 		writeLog(
@@ -335,7 +405,7 @@ export function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, va
 			'info',
 			adapter,
 		);
-		return recordDecision(adapter, {
+		await recordDecision(adapter, {
 			rule: 'TCP',
 			outcome: 'simulated',
 			channel: 'simulation',
@@ -346,32 +416,32 @@ export function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, va
 				? `Würde Luxtronik-Rohparameter P${validated.paramId} auf ${validated.value} setzen (Simulation).`
 				: `Would write raw TCP parameter P${validated.paramId} to ${validated.value} (simulation).`,
 		});
+		return;
 	}
+
+	await assertWriteAllowedByFirmware(adapter, validated.paramId);
+
 	return enqueueTcpOperation(
 		adapter,
 		() =>
 			new Promise<void>((resolve, reject) => {
 				const { host, port } = resolveTcpEndpoint(adapter);
 				const client = new net.Socket();
+				const untrackSocket = trackTcpSocket(adapter, client);
 
 				let finished = false;
-
-				const timeout = adapter.setTimeout(() => {
-					if (finished) {
-						return;
-					}
-					finished = true;
-					client.setTimeout(0);
-					client.destroy();
-					reject(new Error(`Timeout writing TCP parameter ${validated.paramId}.`));
-				}, CONSTANTS.TIMEOUT_WRITE);
+				let timeout: ioBroker.Timeout | undefined;
 
 				const finish = (err?: Error): void => {
 					if (finished) {
 						return;
 					}
 					finished = true;
-					adapter.clearTimeout(timeout);
+					if (timeout) {
+						adapter.clearTimeout(timeout);
+						timeout = undefined;
+					}
+					untrackSocket();
 					client.setTimeout(0);
 					client.destroy();
 					if (err) {
@@ -380,6 +450,10 @@ export function writeRawParameter(adapter: LuxtronikAdapter, paramId: number, va
 						resolve();
 					}
 				};
+
+				timeout = adapter.setTimeout(() => {
+					finish(new Error(`Timeout writing TCP parameter ${validated.paramId}.`));
+				}, CONSTANTS.TIMEOUT_WRITE);
 
 				const chunks: Buffer[] = [];
 				let totalLength = 0;
@@ -474,22 +548,6 @@ export async function dumpAllRawToLog(adapter: LuxtronikAdapter): Promise<void> 
 }
 
 /**
- * Prüft, ob die Firmware exakt 1.90.0 oder 2.90.0 (bzw. 1.90 / 2.90 ohne Patch > 0) entspricht.
- * Bugfix-Versionen wie V1.90.1 oder V2.90.1 bleiben zum Schreiben freigegeben.
- *
- * @param fw Der Firmware-String der Wärmepumpe (z. B. "V2.90.0", "V2.90.1", "V1.90.0-1234").
- * @returns true, wenn Schreibbefehle für diese Version blockiert werden müssen.
- */
-function isBlockedFirmware(fw: string): boolean {
-	const match = fw.match(/(?:^|[^\d])([12])\.90(?:\.(\d+))?(?:[^\d]|$)/);
-	if (!match) {
-		return false;
-	}
-	const patch = match[2] !== undefined ? parseInt(match[2], 10) : 0;
-	return patch === 0;
-}
-
-/**
  * Pushes a hardware write task into a single-threaded execution queue to guarantee transmission safety.
  * Rejects explicitly if firmware write protection blocks the command so callers never acknowledge unwritten values.
  *
@@ -517,16 +575,8 @@ export async function queueWrite(adapter: LuxtronikAdapter, cmd: string | number
 		});
 		return;
 	}
-	let fw = adapter.systemFirmware || '';
-	if (!fw) {
-		const fwState = await adapter.getStateAsync('Information.12_SystemInfo.firmware');
-		fw = typeof fwState?.val === 'string' ? fwState.val : '';
-	}
-	if (isBlockedFirmware(fw)) {
-		const protectionMsg = `[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please update to >= V X.90.1 or downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabstürze. Bitte auf >= V X.90.1 updaten oder auf <= V X.89 downgraden.`;
-		adapter.log.warn(protectionMsg);
-		throw new Error(protectionMsg);
-	}
+
+	await assertWriteAllowedByFirmware(adapter, paramId);
 
 	return new Promise((resolve, reject) => {
 		adapter.writeQueue.push(async () => {
@@ -560,7 +610,7 @@ async function processQueue(adapter: LuxtronikAdapter): Promise<void> {
 			if (task) {
 				try {
 					await task();
-					await new Promise<void>(resolve => adapter.setTimeout(resolve, delayBetweenWrites));
+					await delay(adapter, delayBetweenWrites);
 				} catch (taskError: unknown) {
 					const msg = taskError instanceof Error ? taskError.message : String(taskError);
 					writeLog(`Error processing specific serial write task sequence in queue: ${msg}`, 'error', adapter);

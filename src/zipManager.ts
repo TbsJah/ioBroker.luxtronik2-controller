@@ -4,6 +4,7 @@ import { writeLog } from './logger';
 import { queueWrite } from './rawFunctions';
 import { getDpPath, STATE_MAPPING } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
+import { delay } from './utils';
 
 // =========================================================
 // CONSTANTS
@@ -300,9 +301,7 @@ async function safeRawWrite(
 	await queueWrite(adapter, luxId, rawValue);
 
 	if (!skipDelay) {
-		await new Promise<void>(resolve => {
-			adapter.setTimeout(resolve, CONSTANTS.WRITE_DELAY);
-		});
+		await delay(adapter, CONSTANTS.WRITE_DELAY);
 	}
 	return true;
 }
@@ -533,10 +532,10 @@ async function isZipAllowedBySchedule(adapter: LuxtronikAdapter): Promise<boolea
  * Interne Implementierung zur Wiederherstellung der Originalkonfiguration (muss innerhalb von enqueueZipOp laufen).
  *
  * @param adapter Die aktuelle Adapter-Instanz.
- * @param isShutdown Beschleunigt die Wiederherstellung beim Adapter-Shutdown.
+ * @param skipDelay Überspringt die künstliche Wartezeit (z. B. beim Shutdown).
  * @returns true, wenn alle gesicherten Parameter fehlerfrei wiederhergestellt wurden.
  */
-async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, isShutdown = false): Promise<boolean> {
+async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, skipDelay = false): Promise<boolean> {
 	if (!adapter.originalZipConfig) {
 		const persisted = await loadPersistedOriginalZipConfig(adapter);
 		if (persisted) {
@@ -578,10 +577,8 @@ async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, isShu
 			try {
 				await queueWrite(adapter, luxId, rawVal);
 				await safeUpdateDisplayState(adapter, getDpPath(key), val, false);
-				if (!isShutdown) {
-					await new Promise<void>(resolve => {
-						adapter.setTimeout(() => resolve(), CONSTANTS.WRITE_DELAY);
-					});
+				if (!skipDelay) {
+					await delay(adapter, CONSTANTS.WRITE_DELAY);
 				}
 			} catch (err: unknown) {
 				hadWriteError = true;
@@ -641,7 +638,7 @@ async function stopZipAndDeaerationInternal(
 	const failedTargets: string[] = [];
 
 	// 1. Externe Aktoren einzeln abschalten — ein defektes Relais darf weitere Abschaltversuche nicht verhindern!
-	if (mode === 'actor' || validActors.length > 0) {
+	if (mode === 'actor' && validActors.length > 0) {
 		for (const actor of validActors) {
 			const relayId = String(actor.zip_external_relay_id).trim();
 			try {
@@ -1327,56 +1324,62 @@ export async function checkAndHandleMotionSensor(
 
 /**
  * Deaktiviert die regulären Hardware-Timer der Zirkulationspumpe beim Adapter-Start.
+ * Serialisiert über die ZIP-Queue, damit sich der Start-Reset nicht mit einem frühen Activate_Zip überlappt.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  */
 export async function disableHardwareZipTimer(adapter: LuxtronikAdapter): Promise<void> {
-	if (isSimulationMode(adapter)) {
-		writeLog('[SIMULATION] Skipped disableHardwareZipTimer() on startup.', 'info', adapter);
-		return;
-	}
-	const config = adapter.config;
+	return enqueueZipOp(adapter, async () => {
+		if (shuttingDownAdapters.has(adapter)) {
+			return;
+		}
+		if (isSimulationMode(adapter)) {
+			writeLog('[SIMULATION] Skipped disableHardwareZipTimer() on startup.', 'info', adapter);
+			return;
+		}
+		const config = adapter.config;
 
-	// Bei Modbus-Steuerung müssen wir die internen Timer nicht anfassen
-	if (config.zip_control_mode === 'modbus') {
-		return;
-	}
-
-	if (config.zip_lWP_aktiv === true) {
-		if (adapter.isDebugLogActive) {
-			writeLog('Applying safe hardware defaults for ZIP timers...', 'info', adapter);
+		// Bei Modbus-Steuerung müssen wir die internen Timer nicht anfassen
+		if (config.zip_control_mode === 'modbus') {
+			return;
 		}
 
-		try {
-			await safeRawWrite(adapter, 'hotWaterCircPumpTimerTableSelected', 506, 0);
-			await adapter.setOwnStateIfDifferent(getDpPath('hotWaterCircPumpTimerTableSelected'), 0, true);
-
-			await safeRawWrite(adapter, 'hotWaterCircPumpOnTime', 697, 0);
-			await adapter.setOwnStateIfDifferent(getDpPath('hotWaterCircPumpOnTime'), 0, true);
-
-			await safeRawWrite(adapter, 'hotWaterCircPumpOffTime', 698, 60);
-			await adapter.setOwnStateIfDifferent(getDpPath('hotWaterCircPumpOffTime'), 60, true);
-
-			const timeIds = [
-				{ key: 'Zirkulation_MoSo_Start1', id: 507 },
-				{ key: 'Zirkulation_MoSo_End1', id: 508 },
-				{ key: 'Zirkulation_MoSo_Start2', id: 509 },
-				{ key: 'Zirkulation_MoSo_End2', id: 510 },
-				{ key: 'Zirkulation_MoSo_Start3', id: 511 },
-				{ key: 'Zirkulation_MoSo_End3', id: 512 },
-				{ key: 'Zirkulation_MoSo_Start4', id: 513 },
-				{ key: 'Zirkulation_MoSo_End4', id: 514 },
-				{ key: 'Zirkulation_MoSo_Start5', id: 515 },
-				{ key: 'Zirkulation_MoSo_End5', id: 516 },
-			] as const;
-
-			for (const t of timeIds) {
-				await safeRawWrite(adapter, t.key, t.id, 0);
-				await adapter.setOwnStateIfDifferent(getDpPath(t.key), '00:00', true);
+		if (config.zip_lWP_aktiv === true) {
+			if (adapter.isDebugLogActive) {
+				writeLog('Applying safe hardware defaults for ZIP timers...', 'info', adapter);
 			}
-		} catch (err: unknown) {
-			const msg = err instanceof Error ? err.message : String(err);
-			writeLog(`Error applying safe ZIP defaults: ${msg}`, 'error', adapter);
+
+			try {
+				await safeRawWrite(adapter, 'hotWaterCircPumpTimerTableSelected', 506, 0);
+				await adapter.setOwnStateIfDifferent(getDpPath('hotWaterCircPumpTimerTableSelected'), 0, true);
+
+				await safeRawWrite(adapter, 'hotWaterCircPumpOnTime', 697, 0);
+				await adapter.setOwnStateIfDifferent(getDpPath('hotWaterCircPumpOnTime'), 0, true);
+
+				await safeRawWrite(adapter, 'hotWaterCircPumpOffTime', 698, 60);
+				await adapter.setOwnStateIfDifferent(getDpPath('hotWaterCircPumpOffTime'), 60, true);
+
+				const timeIds = [
+					{ key: 'Zirkulation_MoSo_Start1', id: 507 },
+					{ key: 'Zirkulation_MoSo_End1', id: 508 },
+					{ key: 'Zirkulation_MoSo_Start2', id: 509 },
+					{ key: 'Zirkulation_MoSo_End2', id: 510 },
+					{ key: 'Zirkulation_MoSo_Start3', id: 511 },
+					{ key: 'Zirkulation_MoSo_End3', id: 512 },
+					{ key: 'Zirkulation_MoSo_Start4', id: 513 },
+					{ key: 'Zirkulation_MoSo_End4', id: 514 },
+					{ key: 'Zirkulation_MoSo_Start5', id: 515 },
+					{ key: 'Zirkulation_MoSo_End5', id: 516 },
+				] as const;
+
+				for (const t of timeIds) {
+					await safeRawWrite(adapter, t.key, t.id, 0);
+					await adapter.setOwnStateIfDifferent(getDpPath(t.key), '00:00', true);
+				}
+			} catch (err: unknown) {
+				const msg = err instanceof Error ? err.message : String(err);
+				writeLog(`Error applying safe ZIP defaults: ${msg}`, 'error', adapter);
+			}
 		}
-	}
+	});
 }

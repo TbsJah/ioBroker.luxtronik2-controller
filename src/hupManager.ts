@@ -1,6 +1,6 @@
 import { isSimulationMode, recordDecision } from './decisionLogger';
 import { writeLog } from './logger';
-import { getDpPath } from './stateMapping';
+import { getDpPath, getLuxIdByKey } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
 
 /**
@@ -55,22 +55,49 @@ export async function handleHupOptimization(
 		return lastPumpOptimization;
 	}
 
-	// Erkennung einer PWM-Pumpe. Wenn Max-Speed > 0 konfiguriert ist,
-	// handelt es sich um eine PWM-Pumpe. Die 0-10V Optimierung ist hier nutzlos!
+	// Erkennung einer PWM-Pumpe (State -> Rohparameter-Fallback P1032 -> bei unbekanntem Typ sicher abbrechen).
+	let maxPwmSpeed: number | null = null;
 	try {
 		const maxPwmState = await adapter.getStateAsync(getDpPath('heating_max_circ_pump_speed'));
-		if (maxPwmState && typeof maxPwmState.val === 'number' && maxPwmState.val > 0) {
-			if (adapter.isDebugLogActive) {
-				writeLog(
-					'HUP: PWM-Pumpe erkannt (max_speed > 0). 0-10V Optimierung wird übersprungen.',
-					'debug',
-					adapter,
-				);
+		if (maxPwmState && maxPwmState.val !== null && maxPwmState.val !== undefined && maxPwmState.val !== '') {
+			const parsed = parseConfigNumber(maxPwmState.val, NaN);
+			if (Number.isFinite(parsed)) {
+				maxPwmSpeed = parsed;
 			}
-			return lastPumpOptimization; // Abbruch!
 		}
 	} catch {
-		// Fehler beim Lesen ignorieren und sicherheitshalber weitermachen
+		// Fallback auf Rohparameter-Cache prüfen
+	}
+
+	if (maxPwmSpeed === null) {
+		const pwmLuxId = getLuxIdByKey('heating_max_circ_pump_speed');
+		const rawIdx = pwmLuxId >= 0 ? pwmLuxId : 1032;
+		const rawVal = adapter.currentRawParams?.[rawIdx];
+		if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+			maxPwmSpeed = rawVal;
+		}
+	}
+
+	if (maxPwmSpeed === null) {
+		if (adapter.isDebugLogActive) {
+			writeLog(
+				'HUP: Pumpentyp nicht bestimmbar (weder Drehzahl-State noch Rohparameter P1032 verfügbar). 0-10V Optimierung wird übersprungen.',
+				'debug',
+				adapter,
+			);
+		}
+		return lastPumpOptimization;
+	}
+
+	if (maxPwmSpeed > 0) {
+		if (adapter.isDebugLogActive) {
+			writeLog(
+				`HUP: PWM-Pumpe erkannt (max_speed=${maxPwmSpeed} > 0). 0-10V Optimierung wird übersprungen.`,
+				'debug',
+				adapter,
+			);
+		}
+		return lastPumpOptimization;
 	}
 
 	const now = Date.now();

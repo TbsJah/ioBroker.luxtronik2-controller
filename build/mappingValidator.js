@@ -34,7 +34,7 @@ const MAPPING_SOURCES = [
   { sourceName: "tablesSettings.ts", map: import_tablesSettings.TABLESSETTINGS_MAPPING }
 ];
 function validateSingleEntry(sourceName, key, def, trackers, issues) {
-  var _a;
+  var _a, _b;
   const { seenKeys, seenLuxIds, seenModbusRegs, seenModbusConfigKeys } = trackers;
   const prevKeySource = seenKeys.get(key);
   if (prevKeySource) {
@@ -95,6 +95,20 @@ function validateSingleEntry(sourceName, key, def, trackers, issues) {
         });
       } else {
         seenModbusConfigKeys.set(def.modbus.configKey, { key, source: sourceName });
+      }
+    }
+    if (def.modbus.shiRegister !== void 0) {
+      const shiKey = `shi:${(_b = def.modbus.shiType) != null ? _b : def.modbus.type}:${def.modbus.shiRegister}`;
+      const prevShi = seenModbusRegs.get(shiKey);
+      if (prevShi) {
+        issues.push({
+          severity: "warn",
+          code: "DUPLICATE_MODBUS_REGISTER",
+          key,
+          message: `[${sourceName}] Duplicate Modbus ${shiKey} on '${key}' (also used by '${prevShi.key}' in ${prevShi.source}).`
+        });
+      } else {
+        seenModbusRegs.set(shiKey, { key, source: sourceName });
       }
     }
   }

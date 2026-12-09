@@ -52,6 +52,8 @@ class LuxtronikStatusCard extends HTMLElement {
 		this._rendered = false;
 		this._connected = false;
 		this._refs = {};
+		this._subSeq = 0;
+		this._valueTs = {};
 	}
 
 	set socket(value) {
@@ -131,6 +133,7 @@ class LuxtronikStatusCard extends HTMLElement {
 	}
 
 	_unsubscribeAll() {
+		this._subSeq++;
 		if (this._socket && typeof this._socket.unsubscribeState === 'function') {
 			for (const { oid, handler } of this._subscriptions) {
 				try {
@@ -146,9 +149,12 @@ class LuxtronikStatusCard extends HTMLElement {
 	_resubscribe() {
 		this._unsubscribeAll();
 		this._values = {};
+		this._valueTs = {};
+		const seq = ++this._subSeq;
+		const activeSocket = this._socket;
 
 		const prefix = this._getInstancePrefix();
-		if (!this._socket || !prefix) {
+		if (!activeSocket || !prefix) {
 			if (this._rendered && this._connected) {
 				this._updateView();
 			}
@@ -158,9 +164,15 @@ class LuxtronikStatusCard extends HTMLElement {
 		for (const [key, relPath] of Object.entries(STATE_MAP)) {
 			const oid = `${prefix}.${relPath}`;
 			const handler = (_id, state) => {
-				if (!this._connected) {
+				if (!this._connected || seq !== this._subSeq || this._socket !== activeSocket) {
 					return;
 				}
+				const ts = typeof state?.ts === 'number' ? state.ts : Date.now();
+				const prevTs = this._valueTs[key];
+				if (prevTs !== undefined && ts < prevTs) {
+					return;
+				}
+				this._valueTs[key] = ts;
 				this._values[key] = state ? state.val : null;
 				if (this._rendered) {
 					this._updateView();
@@ -168,19 +180,25 @@ class LuxtronikStatusCard extends HTMLElement {
 			};
 			this._subscriptions.push({ oid, handler });
 
-			if (typeof this._socket.subscribeState === 'function') {
+			if (typeof activeSocket.subscribeState === 'function') {
 				try {
-					this._socket.subscribeState(oid, handler);
+					activeSocket.subscribeState(oid, handler);
 				} catch {
 					/* ignore */
 				}
 			}
-			if (typeof this._socket.getState === 'function') {
-				Promise.resolve(this._socket.getState(oid))
+			if (typeof activeSocket.getState === 'function') {
+				Promise.resolve(activeSocket.getState(oid))
 					.then(state => {
-						if (!this._connected || !state) {
+						if (!this._connected || seq !== this._subSeq || this._socket !== activeSocket || !state) {
 							return;
 						}
+						const ts = typeof state.ts === 'number' ? state.ts : 0;
+						const prevTs = this._valueTs[key];
+						if (prevTs !== undefined && ts <= prevTs) {
+							return;
+						}
+						this._valueTs[key] = ts;
 						this._values[key] = state.val;
 						if (this._rendered) {
 							this._updateView();

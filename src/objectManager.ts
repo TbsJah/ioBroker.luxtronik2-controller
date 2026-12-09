@@ -140,12 +140,20 @@ export function getValidatedCustomStates(
 		if (
 			!custom ||
 			!custom.active ||
-			custom.luxId === undefined ||
-			custom.luxId === '' ||
-			isNaN(Number(custom.luxId)) ||
+			(typeof custom.luxId !== 'number' && typeof custom.luxId !== 'string') ||
 			typeof custom.name !== 'string' ||
 			!custom.name.trim()
 		) {
+			continue;
+		}
+
+		const rawLuxId = String(custom.luxId).trim();
+		if (!/^\d+$/.test(rawLuxId)) {
+			continue;
+		}
+
+		const luxId = Number(rawLuxId);
+		if (!Number.isSafeInteger(luxId)) {
 			continue;
 		}
 
@@ -185,7 +193,7 @@ export function getValidatedCustomStates(
 			config: custom,
 			sanitized,
 			stateId,
-			luxId: Number(custom.luxId),
+			luxId,
 			parsedFactor,
 		});
 	}

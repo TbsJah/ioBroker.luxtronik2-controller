@@ -33,7 +33,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			boostActive: 'Information.17_PV_Surplus.pv_boost_active',
 			boostSince: 'Information.17_PV_Surplus.pv_boost_active_since',
 			wwActual: 'Information.01_Temperatures.Wamwassertemperatur_Ist',
-			heatingOffset: 'Settings.01_Temperatures.heating_temperature',
+			heatingOffset: 'Settings.02_Heating.heating_temperature',
 		};
 	}
 
@@ -82,7 +82,85 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			super.disconnectedCallback();
 		}
 	}
-
+	_resetDisplay() {
+		const r = this._refs;
+		if (r.flowProd) {
+			r.flowProd.textContent = '–';
+		}
+		if (r.flowProdSub) {
+			r.flowProdSub.textContent = '–';
+		}
+		if (r.flowGrid) {
+			r.flowGrid.textContent = '–';
+			r.flowGrid.className = 'val';
+		}
+		if (r.flowGridSub) {
+			r.flowGridSub.textContent = '–';
+		}
+		if (r.flowBat) {
+			r.flowBat.textContent = '–';
+			r.flowBat.className = 'val';
+		}
+		if (r.flowBatSub) {
+			r.flowBatSub.textContent = '–';
+		}
+		if (r.flowWp) {
+			r.flowWp.textContent = '–';
+		}
+		if (r.flowWpSub) {
+			r.flowWpSub.textContent = '–';
+		}
+		if (r.flowTotal) {
+			r.flowTotal.textContent = '–';
+			r.flowTotal.className = 'val';
+		}
+		if (r.flowRealSub) {
+			r.flowRealSub.textContent = '–';
+		}
+		if (r.threshLabels) {
+			r.threshLabels.textContent = 'Stopp: – · Start: –';
+		}
+		if (r.timerText) {
+			r.timerText.textContent = 'Kein Timer aktiv';
+		}
+		if (r.surplusBar) {
+			r.surplusBar.style.width = '0%';
+			r.surplusBar.className = 'bar-fill';
+		}
+		if (r.wwCard) {
+			r.wwCard.classList.remove('applied');
+		}
+		if (r.wwTag) {
+			r.wwTag.className = 'tag';
+			r.wwTag.textContent = 'Basis';
+		}
+		if (r.wwTargetLine) {
+			r.wwTargetLine.textContent = '–';
+		}
+		if (r.wwActualLine) {
+			r.wwActualLine.textContent = 'Ist: –';
+		}
+		if (r.hzCard) {
+			r.hzCard.classList.remove('applied');
+		}
+		if (r.hzTag) {
+			r.hzTag.className = 'tag';
+			r.hzTag.textContent = 'Basis';
+		}
+		if (r.hzTargetLine) {
+			r.hzTargetLine.textContent = '–';
+		}
+		if (r.hzLiveLine) {
+			r.hzLiveLine.textContent = 'Aktiv: –';
+		}
+		if (r.diagFresh) {
+			r.diagFresh.textContent = 'Sensoren: –';
+			r.diagFresh.style.color = '';
+		}
+		if (r.diagSun) {
+			r.diagSun.textContent = 'Tageslicht: –';
+		}
+	}
 	_fmtW(val, showSign = false) {
 		const n = this._toNum(val);
 		if (n === null) {
@@ -438,6 +516,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			r.phasePill.className = `pill ${isAct ? 'active' : 'idle'}`;
 			r.explain.textContent = 'Noch keine PV-Statusdaten empfangen.';
 			r.explain.className = 'explain';
+			this._resetDisplay();
 			return;
 		}
 

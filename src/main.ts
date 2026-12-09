@@ -39,11 +39,12 @@ import {
 	isPvBoostActive,
 	isPvWaitingForCycleEnd,
 } from './pvManager';
-import { dumpAllRawToLog, queueWrite, readAllRaw } from './rawFunctions';
+import { abortAllTcpConnections, dumpAllRawToLog, queueWrite, readAllRaw } from './rawFunctions';
 import { STATE_MAPPING, getDpPath } from './stateMapping';
 import { generateHeatCurveSVG } from './svgGenerator';
 import type { LuxtronikAdapter } from './types';
 import { checkFirmwareUpdate } from './updateManager';
+import { delay } from './utils';
 import {
 	calculateTemperatureSpread,
 	calculateTotalEnergy,
@@ -344,9 +345,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				// Kühlmodus (P0108) und Kälteenergie (P1135/P1139) — ausdrücklich OHNE C0006!
 				if (this.currentVisibilities.length > 5 && this.currentVisibilities[5] === 0) {
 					try {
-						await new Promise<void>(resolve => {
-							this.setTimeout(() => resolve(), 200);
-						});
+						await delay(this, 200);
 						const initValues = await readAllRaw(this, 3004);
 
 						const hasCoolingHours = (initValues[66] ?? 0) > 0;
@@ -358,9 +357,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 							: 'active cooling state';
 
 						if (!coolingDetected) {
-							await new Promise<void>(resolve => {
-								this.setTimeout(() => resolve(), 200);
-							});
+							await delay(this, 200);
 							const initParams = await readAllRaw(this, 3003);
 							if (initParams.length > 0) {
 								this.currentRawParams = initParams;
@@ -478,9 +475,18 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			await this.setState(dpActivateZip, { val: false, ack: true });
 		}
 
+		// Virtual_ZIP_Status nicht blind auf false zurücksetzen, falls der Start offline war oder
+		// recoverZipAfterCrash() einen unbestätigten Stopp bewusst auf true belassen hat.
 		const dpVirtualZipStatus = getDpPath('Virtual_ZIP_Status');
 		if (dpVirtualZipStatus) {
-			await this.setState(dpVirtualZipStatus, { val: false, ack: true });
+			if (isReadOnly || isSimulationMode(this)) {
+				await this.setState(dpVirtualZipStatus, { val: false, ack: true });
+			} else {
+				const currentVirtualZip = await this.getStateAsync(dpVirtualZipStatus);
+				if (!currentVirtualZip || currentVirtualZip.val === null || currentVirtualZip.val === undefined) {
+					await this.setState(dpVirtualZipStatus, { val: false, ack: true });
+				}
+			}
 		}
 
 		const dpVirtualZipRemaining = getDpPath('Virtual_ZIP_Remaining_Time');
@@ -684,7 +690,16 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		if (!definition) {
 			return;
 		}
-
+		if (typeof val === 'number') {
+			if (
+				(definition.min !== undefined && val < definition.min) ||
+				(definition.max !== undefined && val > definition.max)
+			) {
+				const msg = `syncConfigValue: Value ${val} for '${String(mappingKey)}' is out of allowed bounds (${definition.min ?? '-∞'}..${definition.max ?? '+∞'}). Aborting write.`;
+				writeLog(msg, 'warn', this);
+				throw new Error(msg);
+			}
+		}
 		const id = getDpPath(mappingKey);
 		const state = await this.getStateAsync(id);
 
@@ -732,7 +747,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			!isModbusEnabled &&
 			!definition.isVirtual &&
 			!isNaN(writeId) &&
-			writeId < 9990 &&
+			writeId < 9000 &&
 			this.currentRawParams.length > writeId &&
 			this.currentRawParams[writeId] !== Math.round(Number(valueToWrite));
 
@@ -742,7 +757,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			}
 
 			const hasModbusTarget = isModbusEnabled && Boolean(definition.modbus);
-			const hasNativeTarget = definition.write === true && !isNaN(writeId) && writeId < 9990;
+			const hasNativeTarget = definition.write === true && !isNaN(writeId) && writeId < 9000;
 			const needsHardwareWrite = !definition.isVirtual && (hasModbusTarget || hasNativeTarget);
 
 			if (needsHardwareWrite) {
@@ -758,7 +773,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						await queueWrite(this, writeId, valueToWrite);
 					}
 					await this.setState(id, { val: val, ack: true });
-					await new Promise(r => global.setTimeout(r, 200));
+					await delay(this, 200);
 				} catch (err: unknown) {
 					const msg = err instanceof Error ? err.message : String(err);
 					writeLog(
@@ -1638,8 +1653,6 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 		this.updateRunning = true;
 		try {
-			const delayHelper = (ms: number): Promise<void> => new Promise(resolve => this.setTimeout(resolve, ms));
-
 			let rawParams: number[] = [];
 			let rawValues: number[] = [];
 			let paramReadError = '';
@@ -1657,7 +1670,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					this.log.debug(`Raw parameter acquisition response error (Command 3003): ${paramReadError}`);
 				}
 
-				await delayHelper(200);
+				await delay(this, 200);
 
 				try {
 					rawValues = await readAllRaw(this, 3004);
@@ -2078,6 +2091,11 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		}
 		this.heatingCircuitManager?.dispose();
 
+		// Falls gerade ein längerer TCP-Lesezyklus hängt, sofort abbrechen, damit Shutdown-Writes frei durchlaufen
+		if (this.isReadingRaw) {
+			abortAllTcpConnections(this);
+		}
+
 		const config = this.config as Record<string, any>;
 		const isReadOnly = config.operation_mode === 'readonly';
 
@@ -2159,6 +2177,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			if (timeoutHandle) {
 				global.clearTimeout(timeoutHandle);
 			}
+			abortAllTcpConnections(this);
 			finishUnload();
 		});
 	}
@@ -2198,15 +2217,15 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			return;
 		}
 
-		if (id.endsWith('check_firmware') && state.val === true) {
-			this.log.info('Manuelle Firmware-Update-Prüfung durch Benutzer gestartet...');
-			void this.setState(id, false, true);
-			void checkFirmwareUpdate(this);
-			return;
-		}
-
 		const mappingKey = id.split('.').pop();
 		const relativeId = id.replace(`${this.namespace}.`, '');
+
+		if (id.endsWith('check_firmware') && state.val === true) {
+			this.log.info('Manuelle Firmware-Update-Prüfung durch Benutzer gestartet...');
+			await this.setState(relativeId, { val: false, ack: true });
+			await checkFirmwareUpdate(this, true);
+			return;
+		}
 
 		if (mappingKey === 'Schreibe_Debug_Log') {
 			await this.setState(relativeId, { val: state.val, ack: true });
@@ -2247,6 +2266,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				}
 
 				let valueToWrite: any = state.val;
+				let ackValue: ioBroker.StateValue = state.val;
 
 				if (validatedCustom.config.type === 'boolean') {
 					valueToWrite = state.val ? 1 : 0;
@@ -2260,8 +2280,14 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						);
 						return;
 					}
-				} else if (validatedCustom.config.type === 'number' && typeof state.val === 'number') {
-					if (!Number.isFinite(state.val)) {
+				} else if (validatedCustom.config.type === 'number') {
+					const numericVal =
+						typeof state.val === 'number'
+							? state.val
+							: typeof state.val === 'string' && state.val.trim() !== ''
+								? Number(state.val.trim().replace(',', '.'))
+								: NaN;
+					if (!Number.isFinite(numericVal)) {
 						writeLog(
 							`Invalid numeric value for custom parameter '${id}': ${String(state.val)}`,
 							'warn',
@@ -2269,8 +2295,9 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						);
 						return;
 					}
+					ackValue = numericVal;
 					const factor = validatedCustom.parsedFactor ?? 1;
-					valueToWrite = Math.round(state.val / factor);
+					valueToWrite = Math.round(numericVal / factor);
 				}
 
 				if (Number.isFinite(validatedCustom.luxId)) {
@@ -2282,7 +2309,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						);
 					}
 					await queueWrite(this, validatedCustom.luxId, valueToWrite);
-					await this.setState(relativeId, { val: state.val, ack: true });
+					await this.setState(relativeId, { val: ackValue, ack: true });
 				}
 			} catch (err: any) {
 				writeLog(
@@ -2365,6 +2392,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			}
 
 			let valueToWrite: any = state.val;
+			let ackValue: ioBroker.StateValue = state.val;
 
 			if (typeof valueToWrite === 'boolean') {
 				valueToWrite = valueToWrite ? 1 : 0;
@@ -2377,12 +2405,40 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			} else if (definition.role === 'value.datetime') {
 				const parsedTime = timeStringToSeconds(state.val, false);
 				valueToWrite = Number.isFinite(parsedTime) ? parsedTime : dateStringToUnixSeconds(state.val);
-			} else if (appliedFactor && typeof state.val === 'number') {
-				valueToWrite = state.val * appliedFactor;
-			}
-
-			if (definition.unit === '°C' && typeof state.val === 'number' && !appliedFactor) {
-				valueToWrite = state.val * 10;
+			} else if (definition.type === 'number') {
+				const numericVal =
+					typeof state.val === 'number'
+						? state.val
+						: typeof state.val === 'string' && state.val.trim() !== ''
+							? Number(state.val.trim().replace(',', '.'))
+							: NaN;
+				if (!Number.isFinite(numericVal)) {
+					writeLog(
+						`Rejected invalid numeric write value for '${mappingKey}': '${String(state.val)}'.`,
+						'warn',
+						this,
+					);
+					return;
+				}
+				if (
+					(definition.min !== undefined && numericVal < definition.min) ||
+					(definition.max !== undefined && numericVal > definition.max)
+				) {
+					writeLog(
+						`Rejected out-of-range write value for '${mappingKey}': ${numericVal} (allowed: ${definition.min ?? '-∞'}..${definition.max ?? '+∞'}).`,
+						'warn',
+						this,
+					);
+					return;
+				}
+				ackValue = numericVal;
+				if (appliedFactor) {
+					valueToWrite = numericVal * appliedFactor;
+				} else if (definition.unit === '°C') {
+					valueToWrite = numericVal * 10;
+				} else {
+					valueToWrite = numericVal;
+				}
 			}
 
 			if (typeof valueToWrite === 'number' && !Number.isFinite(valueToWrite)) {
@@ -2399,16 +2455,16 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				const register = definition.modbus.register;
 
 				await this.modbusManager.writeRegister(register, Number(valueToWrite), isCoil);
-				await this.setState(relativeId, { val: state.val, ack: true });
+				await this.setState(relativeId, { val: ackValue, ack: true });
 				return;
 			}
 
 			const targetWriteId = parseInt(definition.luxWriteId, 10);
-			if (isNaN(targetWriteId) || targetWriteId >= 9990) {
+			if (isNaN(targetWriteId) || targetWriteId >= 9000) {
 				return;
 			}
 			await queueWrite(this, targetWriteId, valueToWrite);
-			await this.setState(relativeId, { val: state.val, ack: true });
+			await this.setState(relativeId, { val: ackValue, ack: true });
 		} catch (err: any) {
 			writeLog(
 				`Failed to finalize downstream state change command event pipeline execution loop: ${err.message}`,

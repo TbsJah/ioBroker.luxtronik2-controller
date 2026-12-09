@@ -430,14 +430,14 @@ export async function updateStatusStrings(
 
 		const Absenkung = (rawParams[getLuxIdByKey('deltaHeatingReduction')] ?? 0) / 10;
 		const AbsenkungMax = (rawParams[getLuxIdByKey('thresholdTemperatureSetBack')] ?? 0) / 10;
-		const RücklaufSollMin = (rawParams[getLuxIdByKey('returnTemperatureTargetMin')] ?? 15) / 10;
+		const RücklaufSollMin = (rawParams[getLuxIdByKey('returnTemperatureTargetMin')] ?? 150) / 10;
 		const BetriebsartHeizung = rawParams[getLuxIdByKey('heating_operation_mode')] ?? 0;
 		const Außentemperatur = (rawValues[getLuxIdByKey('temperature_outside')] ?? 0) / 10;
 		const HeatingLimit = rawParams[getLuxIdByKey('heatingLimit')] ?? 0;
 		const opStateHeatingVal = rawValues[getLuxIdByKey('opStateHeating')] ?? 3;
-		const Mitteltemperatur = (rawValues[getLuxIdByKey('Mitteltemperatur')] ?? 15) / 10;
-		const thresholdHeatingLimit = (rawParams[getLuxIdByKey('thresholdHeatingLimit')] ?? 15) / 10;
-		const temperature_target_return = (rawValues[getLuxIdByKey('temperature_target_return')] ?? 15) / 10;
+		const Mitteltemperatur = (rawValues[getLuxIdByKey('Mitteltemperatur')] ?? 150) / 10;
+		const thresholdHeatingLimit = (rawParams[getLuxIdByKey('thresholdHeatingLimit')] ?? 150) / 10;
+		const temperature_target_return = (rawValues[getLuxIdByKey('temperature_target_return')] ?? 150) / 10;
 
 		const Parallelverschiebung = (rawParams[getLuxIdByKey('heating_temperature')] ?? 0) / 10;
 		const isAtHeatingLimit = HeatingLimit === 1 && Mitteltemperatur >= thresholdHeatingLimit;
@@ -543,7 +543,7 @@ export async function updateStatusStrings(
 			await adapter.setStateChangedAsync(dpState, extStateStr, true);
 		}
 
-		const hotWaterBoilerValve = rawValues[getLuxIdByKey('hotWaterBoilerValve')] || 0;
+		const hotWaterBoilerValve = rawValues[resolveLuxId('BUPout', 38)] || 0;
 		const opStateHotWaterOriginal = rawValues[124];
 		let hotWaterStr = 'Unknown';
 

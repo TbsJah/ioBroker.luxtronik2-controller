@@ -166,6 +166,20 @@ function validateSingleEntry(
 				seenModbusConfigKeys.set(def.modbus.configKey, { key, source: sourceName });
 			}
 		}
+		if (def.modbus.shiRegister !== undefined) {
+			const shiKey = `shi:${def.modbus.shiType ?? def.modbus.type}:${def.modbus.shiRegister}`;
+			const prevShi = seenModbusRegs.get(shiKey);
+			if (prevShi) {
+				issues.push({
+					severity: 'warn',
+					code: 'DUPLICATE_MODBUS_REGISTER',
+					key,
+					message: `[${sourceName}] Duplicate Modbus ${shiKey} on '${key}' (also used by '${prevShi.key}' in ${prevShi.source}).`,
+				});
+			} else {
+				seenModbusRegs.set(shiKey, { key, source: sourceName });
+			}
+		}
 	}
 
 	// 4. Schreibgeschützte States mit Rolle 'level'

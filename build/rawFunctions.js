@@ -28,6 +28,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var rawFunctions_exports = {};
 __export(rawFunctions_exports, {
+  abortAllTcpConnections: () => abortAllTcpConnections,
   dumpAllRawToLog: () => dumpAllRawToLog,
   queueWrite: () => queueWrite,
   readAllRaw: () => readAllRaw,
@@ -51,9 +52,35 @@ const CONSTANTS = {
   DELAY_RECONNECT: 1e3,
   INT32_MIN: -2147483648,
   INT32_MAX: 2147483647,
-  MAX_PARAM_ID: 1e4
+  /** Blockt Platzhalter-IDs >= 9000 (z. B. 9991..9999) vor nativen TCP-Schreibzugriffen */
+  MAX_PARAM_ID: 8999
 };
 const tcpOperationQueues = /* @__PURE__ */ new WeakMap();
+const activeTcpSockets = /* @__PURE__ */ new WeakMap();
+function trackTcpSocket(adapter, socket) {
+  let set = activeTcpSockets.get(adapter);
+  if (!set) {
+    set = /* @__PURE__ */ new Set();
+    activeTcpSockets.set(adapter, set);
+  }
+  set.add(socket);
+  return () => {
+    set == null ? void 0 : set.delete(socket);
+  };
+}
+function abortAllTcpConnections(adapter) {
+  const set = activeTcpSockets.get(adapter);
+  if (!set) {
+    return;
+  }
+  for (const socket of set) {
+    try {
+      socket.destroy(new Error("TCP connection aborted due to adapter shutdown."));
+    } catch {
+    }
+  }
+  set.clear();
+}
 function resolveTcpEndpoint(adapter) {
   const rawHost = typeof adapter.config.host === "string" ? adapter.config.host.trim() : "";
   const host = rawHost || "127.0.0.1";
@@ -73,6 +100,26 @@ function enqueueTcpOperation(adapter, task) {
     )
   );
   return next;
+}
+function isBlockedFirmware(fw) {
+  const match = fw.match(/(?:^|[^\d])([12])\.90(?:\.(\d+))?(?:[^\d]|$)/);
+  if (!match) {
+    return false;
+  }
+  const patch = match[2] !== void 0 ? parseInt(match[2], 10) : 0;
+  return patch === 0;
+}
+async function assertWriteAllowedByFirmware(adapter, paramId) {
+  let fw = adapter.systemFirmware || "";
+  if (!fw && typeof adapter.getStateAsync === "function") {
+    const fwState = await adapter.getStateAsync("Information.12_SystemInfo.firmware");
+    fw = typeof (fwState == null ? void 0 : fwState.val) === "string" ? fwState.val : "";
+  }
+  if (isBlockedFirmware(fw)) {
+    const protectionMsg = `[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please update to >= V X.90.1 or downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabst\xFCrze. Bitte auf >= V X.90.1 updaten oder auf <= V X.89 downgraden.`;
+    adapter.log.warn(protectionMsg);
+    throw new Error(protectionMsg);
+  }
 }
 function validateWriteArgs(cmd, val) {
   let paramId;
@@ -151,10 +198,14 @@ async function writePumpSafe(adapter, cmd, val) {
     const dpToday = (0, import_stateMapping.getDpPath)("write_cycles_today");
     const dpTotal = (0, import_stateMapping.getDpPath)("write_cycles_total");
     if (dpToday) {
-      void adapter.setState(dpToday, { val: adapter.writeCyclesToday, ack: true });
+      void Promise.resolve(adapter.setState(dpToday, { val: adapter.writeCyclesToday, ack: true })).catch(
+        () => void 0
+      );
     }
     if (dpTotal) {
-      void adapter.setState(dpTotal, { val: adapter.writeCyclesTotal, ack: true });
+      void Promise.resolve(adapter.setState(dpTotal, { val: adapter.writeCyclesTotal, ack: true })).catch(
+        () => void 0
+      );
     }
   }
 }
@@ -205,22 +256,19 @@ function readAllRaw(adapter, command) {
     () => new Promise((resolve, reject) => {
       const { host, port } = resolveTcpEndpoint(adapter);
       const client = new net.Socket();
+      const untrackSocket = trackTcpSocket(adapter, client);
       let finished = false;
-      const timeout = adapter.setTimeout(() => {
-        if (finished) {
-          return;
-        }
-        finished = true;
-        client.setTimeout(0);
-        client.destroy();
-        reject(new Error(`Timeout reading TCP list ${command}.`));
-      }, CONSTANTS.TIMEOUT_READ);
+      let timeout;
       const finish = (err, data) => {
         if (finished) {
           return;
         }
         finished = true;
-        adapter.clearTimeout(timeout);
+        if (timeout) {
+          adapter.clearTimeout(timeout);
+          timeout = void 0;
+        }
+        untrackSocket();
         client.setTimeout(0);
         client.destroy();
         if (err) {
@@ -229,6 +277,9 @@ function readAllRaw(adapter, command) {
           resolve(data);
         }
       };
+      timeout = adapter.setTimeout(() => {
+        finish(new Error(`Timeout reading TCP list ${command}.`));
+      }, CONSTANTS.TIMEOUT_READ);
       const chunks = [];
       let totalLength = 0;
       client.connect(port, host, () => {
@@ -258,13 +309,8 @@ function readAllRaw(adapter, command) {
     })
   );
 }
-function writeRawParameter(adapter, paramId, value) {
-  let validated;
-  try {
-    validated = validateWriteArgs(paramId, value);
-  } catch (err) {
-    return Promise.reject(err instanceof Error ? err : new Error(String(err)));
-  }
+async function writeRawParameter(adapter, paramId, value) {
+  const validated = validateWriteArgs(paramId, value);
   if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
     const isDe = adapter.config.language === "de";
     (0, import_logger.writeLog)(
@@ -272,7 +318,7 @@ function writeRawParameter(adapter, paramId, value) {
       "info",
       adapter
     );
-    return (0, import_decisionLogger.recordDecision)(adapter, {
+    await (0, import_decisionLogger.recordDecision)(adapter, {
       rule: "TCP",
       outcome: "simulated",
       channel: "simulation",
@@ -281,28 +327,27 @@ function writeRawParameter(adapter, paramId, value) {
       confirmedValue: null,
       summary: isDe ? `W\xFCrde Luxtronik-Rohparameter P${validated.paramId} auf ${validated.value} setzen (Simulation).` : `Would write raw TCP parameter P${validated.paramId} to ${validated.value} (simulation).`
     });
+    return;
   }
+  await assertWriteAllowedByFirmware(adapter, validated.paramId);
   return enqueueTcpOperation(
     adapter,
     () => new Promise((resolve, reject) => {
       const { host, port } = resolveTcpEndpoint(adapter);
       const client = new net.Socket();
+      const untrackSocket = trackTcpSocket(adapter, client);
       let finished = false;
-      const timeout = adapter.setTimeout(() => {
-        if (finished) {
-          return;
-        }
-        finished = true;
-        client.setTimeout(0);
-        client.destroy();
-        reject(new Error(`Timeout writing TCP parameter ${validated.paramId}.`));
-      }, CONSTANTS.TIMEOUT_WRITE);
+      let timeout;
       const finish = (err) => {
         if (finished) {
           return;
         }
         finished = true;
-        adapter.clearTimeout(timeout);
+        if (timeout) {
+          adapter.clearTimeout(timeout);
+          timeout = void 0;
+        }
+        untrackSocket();
         client.setTimeout(0);
         client.destroy();
         if (err) {
@@ -311,6 +356,9 @@ function writeRawParameter(adapter, paramId, value) {
           resolve();
         }
       };
+      timeout = adapter.setTimeout(() => {
+        finish(new Error(`Timeout writing TCP parameter ${validated.paramId}.`));
+      }, CONSTANTS.TIMEOUT_WRITE);
       const chunks = [];
       let totalLength = 0;
       client.connect(port, host, () => {
@@ -385,14 +433,6 @@ async function dumpAllRawToLog(adapter) {
     (0, import_logger.writeLog)(`Error executing raw dump: ${msg}`, "error", adapter);
   }
 }
-function isBlockedFirmware(fw) {
-  const match = fw.match(/(?:^|[^\d])([12])\.90(?:\.(\d+))?(?:[^\d]|$)/);
-  if (!match) {
-    return false;
-  }
-  const patch = match[2] !== void 0 ? parseInt(match[2], 10) : 0;
-  return patch === 0;
-}
 async function queueWrite(adapter, cmd, val) {
   const { paramId, value } = validateWriteArgs(cmd, val);
   if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
@@ -409,16 +449,7 @@ async function queueWrite(adapter, cmd, val) {
     });
     return;
   }
-  let fw = adapter.systemFirmware || "";
-  if (!fw) {
-    const fwState = await adapter.getStateAsync("Information.12_SystemInfo.firmware");
-    fw = typeof (fwState == null ? void 0 : fwState.val) === "string" ? fwState.val : "";
-  }
-  if (isBlockedFirmware(fw)) {
-    const protectionMsg = `[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please update to >= V X.90.1 or downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabst\xFCrze. Bitte auf >= V X.90.1 updaten oder auf <= V X.89 downgraden.`;
-    adapter.log.warn(protectionMsg);
-    throw new Error(protectionMsg);
-  }
+  await assertWriteAllowedByFirmware(adapter, paramId);
   return new Promise((resolve, reject) => {
     adapter.writeQueue.push(async () => {
       try {
@@ -444,7 +475,7 @@ async function processQueue(adapter) {
       if (task) {
         try {
           await task();
-          await new Promise((resolve) => adapter.setTimeout(resolve, delayBetweenWrites));
+          await (0, import_utils.delay)(adapter, delayBetweenWrites);
         } catch (taskError) {
           const msg = taskError instanceof Error ? taskError.message : String(taskError);
           (0, import_logger.writeLog)(`Error processing specific serial write task sequence in queue: ${msg}`, "error", adapter);
@@ -457,6 +488,7 @@ async function processQueue(adapter) {
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  abortAllTcpConnections,
   dumpAllRawToLog,
   queueWrite,
   readAllRaw,

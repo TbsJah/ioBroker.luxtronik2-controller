@@ -90,9 +90,11 @@ function getFirmwareDownloadId(installedVersion: string): number | null {
  * @returns True, wenn die availableVersion neuer ist als die currentVersion.
  */
 function isVersionNewer(availableVersion: string, currentVersion: string): boolean {
-	const normalize = (v: string): string => v.replace(/^[^\d]+/, ''); // "V2.88.1" -> "2.88.1"
-	const v1Parts = normalize(availableVersion).split('.').map(Number);
-	const v2Parts = normalize(currentVersion).split('.').map(Number);
+	const parseParts = (v: string): number[] =>
+		(v.match(/\d+(?:\.\d+)*/)?.[0] ?? '').split('.').filter(Boolean).map(Number);
+
+	const v1Parts = parseParts(availableVersion);
+	const v2Parts = parseParts(currentVersion);
 
 	for (let i = 0; i < Math.max(v1Parts.length, v2Parts.length); i++) {
 		const part1 = Number.isFinite(v1Parts[i]) ? v1Parts[i] : 0;
@@ -295,12 +297,13 @@ function sanitizeChangelogText(raw: string): string {
  * Führt die Firmware-Update-Prüfung durch.
  *
  * @param adapter Die aktuelle Instanz des ioBroker Adapters.
+ * @param manualTrigger Wenn true, wird die Prüfung auch bei deaktivierter automatischer Cron-Prüfung ausgeführt.
  * @returns Ein Promise, das nach Abschluss der Prüfung aufgelöst wird.
  */
-export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<void> {
+export async function checkFirmwareUpdate(adapter: LuxtronikAdapter, manualTrigger = false): Promise<void> {
 	const config = adapter.config as Record<string, any>;
 
-	if (config.update_check_active !== true) {
+	if (!manualTrigger && config.update_check_active !== true) {
 		return;
 	}
 
@@ -345,6 +348,7 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<vo
 
 		const availableDp = getDpPath('firmware_available');
 		const updateStateDp = getDpPath('firmware_update_available');
+		const changelogDp = getDpPath('firmware_changelog');
 
 		await ensureNotifiedVersionState(adapter);
 		const [oldAvailableState, oldUpdateState, lastNotifiedState] = await Promise.all([
@@ -371,10 +375,12 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<vo
 				const sanitizedChangelog = sanitizeChangelogText(clResponse.data);
 				if (sanitizedChangelog !== '') {
 					cleanChangelog = sanitizedChangelog;
-					await adapter.setStateChangedAsync(getDpPath('firmware_changelog'), {
-						val: cleanChangelog,
-						ack: true,
-					});
+					if (changelogDp) {
+						await adapter.setStateChangedAsync(changelogDp, {
+							val: cleanChangelog,
+							ack: true,
+						});
+					}
 				}
 			} catch (clErr: unknown) {
 				const clMsg = clErr instanceof Error ? clErr.message : String(clErr);
@@ -417,6 +423,9 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter): Promise<vo
 				);
 			}
 		} else {
+			if (changelogDp) {
+				await adapter.setStateChangedAsync(changelogDp, { val: '', ack: true });
+			}
 			writeLog(`Firmware ist auf dem neuesten Stand (${currentFirmware}).`, 'debug', adapter);
 		}
 	} catch (err: unknown) {

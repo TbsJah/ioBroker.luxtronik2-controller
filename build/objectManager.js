@@ -82,7 +82,15 @@ function getValidatedCustomStates(rawCustomStates, options = {}) {
   const seenCustomIds = /* @__PURE__ */ new Map();
   for (const entry of rawCustomStates) {
     const custom = entry;
-    if (!custom || !custom.active || custom.luxId === void 0 || custom.luxId === "" || isNaN(Number(custom.luxId)) || typeof custom.name !== "string" || !custom.name.trim()) {
+    if (!custom || !custom.active || typeof custom.luxId !== "number" && typeof custom.luxId !== "string" || typeof custom.name !== "string" || !custom.name.trim()) {
+      continue;
+    }
+    const rawLuxId = String(custom.luxId).trim();
+    if (!/^\d+$/.test(rawLuxId)) {
+      continue;
+    }
+    const luxId = Number(rawLuxId);
+    if (!Number.isSafeInteger(luxId)) {
       continue;
     }
     const sanitized = sanitizeName(custom.name);
@@ -114,7 +122,7 @@ function getValidatedCustomStates(rawCustomStates, options = {}) {
       config: custom,
       sanitized,
       stateId,
-      luxId: Number(custom.luxId),
+      luxId,
       parsedFactor
     });
   }

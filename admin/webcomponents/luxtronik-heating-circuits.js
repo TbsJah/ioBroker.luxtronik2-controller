@@ -552,7 +552,9 @@ class LuxtronikHeatingCircuits extends LuxtronikBaseCard {
 		const isLiveMode = this._viewMode === 'live' || !hasSnapshot;
 
 		const snapText = hasSnapshot
-			? `Stabiler Snapshot: ${new Date(data.lastStableSnapshotTs).toLocaleString('de-DE')}`
+			? data.lastStableSnapshotTs > 0
+				? `Stabiler Snapshot: ${new Date(data.lastStableSnapshotTs).toLocaleString('de-DE')}`
+				: 'Stabiler Snapshot (gespeichert)'
 			: 'Noch kein stabiler Heiztakt erfasst (zeige Live-Werte)';
 		if (r.subtitle) {
 			r.subtitle.textContent = this._viewMode === 'live' ? 'Live-Ansicht (aktuelle Echtzeitwerte)' : snapText;

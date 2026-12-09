@@ -191,35 +191,51 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 		return rawPairs;
 	}
 
-	_splitWrapped(pairs) {
+	_buildDaySegments(todayPairs, prevDayPairs) {
 		const segments = [];
-		for (const [s, e] of pairs) {
+		const carryover = [];
+
+		// 1. Überhängende Mitternachts-Zeitfenster des Vortags (z. B. 22:00–06:00 -> heute 00:00–06:00)
+		for (const [s, e] of prevDayPairs) {
+			if (s > e && e > 0) {
+				segments.push([0, e]);
+				carryover.push([0, e]);
+			}
+		}
+
+		// 2. Zeitfenster des aktuellen Tages (über Mitternacht nur bis 24:00, Rest gehört zu morgen)
+		for (const [s, e] of todayPairs) {
 			if (s < e) {
 				segments.push([s, e]);
 			} else if (s > e) {
 				segments.push([s, 1440]);
-				if (e > 0) {
-					segments.push([0, e]);
-				}
 			}
 		}
-		return segments;
+
+		return { segments, carryover };
 	}
 
 	_selectTableValue(prefix, now) {
 		const mode = this._toNum(this._values[`${prefix}_sel`]) ?? 0;
 		const dayIdx = now.getDay();
-		const isWeekend = dayIdx === 0 || dayIdx === 6;
+		const prevDayIdx = (dayIdx + 6) % 7;
 
-		let raw = null;
-		if (mode === 1) {
-			raw = this._values[isWeekend ? `${prefix}_satsun` : `${prefix}_monfri`];
-		} else if (mode === 2) {
-			raw = this._values[`${prefix}_${DAYS_EN[dayIdx]}`];
-		} else {
-			raw = this._values[`${prefix}_week`];
-		}
-		return { mode, raw };
+		const readDayTable = idx => {
+			if (mode === 1) {
+				const isWeekend = idx === 0 || idx === 6;
+				return this._values[isWeekend ? `${prefix}_satsun` : `${prefix}_monfri`];
+			}
+			if (mode === 2) {
+				return this._values[`${prefix}_${DAYS_EN[idx]}`];
+			}
+			return this._values[`${prefix}_week`];
+		};
+
+		return {
+			mode,
+			raw: readDayTable(dayIdx),
+			prevRaw: readDayTable(prevDayIdx),
+		};
 	}
 
 	_renderBase() {
@@ -405,7 +421,7 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 		}
 
 		for (const t of TRACKS) {
-			const { mode, raw } = this._selectTableValue(t.id, now);
+			const { mode, raw, prevRaw } = this._selectTableValue(t.id, now);
 			const modeName = TABLE_MODE_LABELS[mode] || 'Woche';
 
 			const metaEl = r[`meta_${t.id}`];
@@ -414,7 +430,8 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 			}
 
 			const pairs = this._parseIntervals(raw);
-			const segments = this._splitWrapped(pairs);
+			const prevPairs = this._parseIntervals(prevRaw);
+			const { segments, carryover } = this._buildDaySegments(pairs, prevPairs);
 			const isInBlock = segments.some(([s, e]) => nowMin >= s && nowMin < e);
 
 			const badge = r[`state_${t.id}`];
@@ -445,10 +462,12 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 
 			const slotsEl = r[`slots_${t.id}`];
 			if (slotsEl) {
+				const labels = [
+					...carryover.map(([, e]) => `00:00–${this._fmtMin(e)} (Vortag)`),
+					...pairs.map(([s, e]) => `${this._fmtMin(s)}–${this._fmtMin(e)}`),
+				];
 				slotsEl.textContent =
-					pairs.length > 0
-						? `${t.kindLabel}: ${pairs.map(([s, e]) => `${this._fmtMin(s)}–${this._fmtMin(e)}`).join(' · ')}`
-						: `Keine ${t.kindLabel} aktiv`;
+					labels.length > 0 ? `${t.kindLabel}: ${labels.join(' · ')}` : `Keine ${t.kindLabel} aktiv`;
 			}
 		}
 	}
