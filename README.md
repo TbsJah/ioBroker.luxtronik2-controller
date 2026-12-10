@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.5.0 (2026-12-10)
 
 - Added new switchable `@iobroker/web-components` widget `<luxtronik-dta-analytics>` (`admin/webcomponents/luxtronik-dta-analytics.js`, `.json`) inspired by DTA analytics dashboards:
     - **Three switchable views:** **Overview** (current temperatures/status, 7-day vs. 30-day KPI cards with sparklines, and firmware history timeline), **Time Series** (synchronized temperature `°C`, auto-hidden/optional compressor `Hz`, and binary/operating-mode signal tracks with hover crosshair, tooltip, and table toggle), and **KPIs / Statistics** (daily, weekly, or monthly charts and tables for outside temperature min/avg/max, stacked heating/DHW/ZWE runtime hours, starts, defrosts, energy, and COP)
@@ -164,12 +163,6 @@ _Tests_
 ### 2.3.4 (2026-12-08)
 
 - Fixed `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`):
-
-### 2.3.3 (2026-12-08)
-
-- Fixed `info.lastUpdate` state type mismatch in `src/main.ts` by writing a formatted timestamp string instead of a numeric Unix timestamp
-- Enhanced `<luxtronik-history-chart>` (`admin/webcomponents/luxtronik-history-chart.js` / `.json`): added configurable colors and opacity/alpha per line, area fill, and operating mode/ZIP band, added Cooling (`bm_kl`, `modeCode: 7`) support in the legend, live header, and tooltip, switched the card background to transparent, and improved history loading performance (`limit: 2000`, reduced `minmax` buckets, cached history instance, non-blocking `_fetchSeq`, lazy-loaded hidden series)
-- Fixed `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`): moved timeframe, tooltip, and decision-log event listeners into `_collectRefs()`, resolved the initial-load `settings`-before-`socket` race condition across both history widgets, and verified `common.custom` history configuration before displaying logging warnings during idle periods
 
 ## License
 
