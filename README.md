@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.4.1 (2026-12-10)
 
 - Improved live power (`Thermisch`, `Elektrisch`) and `COP Live` calculation in `<luxtronik-hydraulics-flow-extended>` (`admin/webcomponents/luxtronik-hydraulics-flow-extended.js`, `.json`) during active compressor cycles when internal controller live power states are empty:
     - Added live thermal power calculation from flow rate (`l/h`) and temperature spread (`ΔT`)
@@ -160,19 +159,6 @@ _Tests_
 - Fixed `info.lastUpdate` state type mismatch in `src/main.ts` by writing a formatted timestamp string instead of a numeric Unix timestamp
 - Enhanced `<luxtronik-history-chart>` (`admin/webcomponents/luxtronik-history-chart.js` / `.json`): added configurable colors and opacity/alpha per line, area fill, and operating mode/ZIP band, added Cooling (`bm_kl`, `modeCode: 7`) support in the legend, live header, and tooltip, switched the card background to transparent, and improved history loading performance (`limit: 2000`, reduced `minmax` buckets, cached history instance, non-blocking `_fetchSeq`, lazy-loaded hidden series)
 - Fixed `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`): moved timeframe, tooltip, and decision-log event listeners into `_collectRefs()`, resolved the initial-load `settings`-before-`socket` race condition across both history widgets, and verified `common.custom` history configuration before displaying logging warnings during idle periods
-
-### 2.3.2 (2026-12-08)
-
-_Bug Fixes & Performance (`<luxtronik-history-chart>` & `<luxtronik-cycle-timeline>`)_
-
-- **Fixed unresponsive controls in `<luxtronik-cycle-timeline>`:** Moved event listener binding for timeframe buttons (`1h`–`24h`), hover tooltip, and decision log toggle/filters from `_renderBase()` into `_collectRefs()` so DOM refs are initialized before listeners attach.
-- **Faster history loading in `<luxtronik-history-chart>` & `<luxtronik-cycle-timeline>`:**
-    - Added `limit: 2000` to `getHistory()` queries and reduced `minmax` bucket counts (`160`–`240`) for noticeably faster SQL/InfluxDB/History responses.
-    - Replaced the blocking `_isFetching` lock with a request sequence counter (`_fetchSeq`) so timeframe switches are never dropped while a previous query is still in flight.
-    - Cached the auto-detected history instance per adapter prefix instead of calling `getObject()` on every refresh.
-    - Skipped querying hidden series in `<luxtronik-history-chart>` and fetch them on demand when re-enabled via the legend.
-- **Fixed initial-load race condition (`settings` before `socket`):** Overrode `set socket()` and guarded `_updateView()` until `this.socket` is available so both widgets load automatically on first render instead of sticking on `"Bitte Adapter-Instanz auswählen"` until a timeframe button is clicked.
-- **Accurate idle-period status in `<luxtronik-cycle-timeline>`:** Verified `common.custom` history configuration via `getObject()` when `0` history points return, displaying `"Keine Zustandsänderungen im Zeitraum"` instead of a false logging warning during pure idle windows.
 
 ## License
 
