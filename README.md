@@ -103,6 +103,15 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- Improved live power (`Thermisch`, `Elektrisch`) and `COP Live` calculation in `<luxtronik-hydraulics-flow-extended>` (`admin/webcomponents/luxtronik-hydraulics-flow-extended.js`, `.json`) during active compressor cycles when internal controller live power states are empty:
+    - Added live thermal power calculation from flow rate (`l/h`) and temperature spread (`ΔT`)
+    - Automatically reads configured adapter power and external energy meter settings from `system.adapter.<instance>` (`pv_wp_power_dp`, `pv_status_json.surplus.wpPowerW`, `cop_oid_power_total`, `cop_oid_thermal_total`) and derives live power from cumulative energy/thermal meter deltas (`energy_total`, `thermalenergy_total`)
+    - Added optional widget settings for external live power datapoints (`elecPowerDp`, `thermalPowerDp` with automatic W/kW scaling)
+- Improved tablet and narrow-tile responsiveness in `<luxtronik-hydraulics-flow-extended>`: added CSS `@container` breakpoints, wrapped footer rows to prevent text overlap on long meter readings, preserved readable diagram scaling (`min-width: 660px` with horizontal scroll), and added an optional setting (`hideEnergyFooterOnTablet`) to automatically hide the bottom PV/battery/meter footer on tablets and compact tiles
+
 ### 2.4.0 (2026-12-09)
 
 - Added new fully configurable `@iobroker/web-components` widget `<luxtronik-hydraulics-flow-extended>` (`admin/webcomponents/luxtronik-hydraulics-flow-extended.js` / `.json`) featuring an animated hydraulic & energy flow SVG (heat pump with inverter-scaled fan, 3-way valve, HUP, optional buffer tank, DHW tank with active coil & ZIP loop, 1–2 configurable heating circuit blocks, detailed WP telemetry, collapsible individual heating circuit balancing cards from `Information.18_HeatingCircuits`, PV/battery/smart meter footer, and interactive quick actions for 1× DHW heating, ZIP Start/Stop, 1× forced heating, and Cooling Auto/Off)

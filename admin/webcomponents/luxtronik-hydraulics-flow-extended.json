@@ -8,7 +8,7 @@
 	},
 	"size": {
 		"width": 940,
-		"height": 680
+		"height": 710
 	},
 	"settings": {
 		"type": "panel",
@@ -54,6 +54,46 @@
 				"label": {
 					"en": "Show status header bar",
 					"de": "Status-Kopfleiste anzeigen"
+				}
+			},
+			"showActions": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show quick action bar (DHW, ZIP, Heating, Cooling)",
+					"de": "Schnellaktions-Leiste anzeigen (Aufheizen, ZIP, Heizen, Kühlen)"
+				}
+			},
+			"actionWarmwater": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Action: 1x Hot water boost",
+					"de": "Aktion: 1× Aufheizen (Warmwasser)"
+				}
+			},
+			"actionZip": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Action: Start/Stop circulation pump (ZIP)",
+					"de": "Aktion: ZIP Start / Stopp"
+				}
+			},
+			"actionHeating": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Action: 1x Heating boost",
+					"de": "Aktion: 1× Heizen"
+				}
+			},
+			"actionCooling": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Action: Cooling Auto/Off (if supported)",
+					"de": "Aktion: Kühlen Auto / Aus (falls vorhanden)"
 				}
 			},
 			"showTelemetryBadges": {
@@ -219,6 +259,30 @@
 				"label": {
 					"en": "Show PV, battery & smart meter footer",
 					"de": "PV-, Speicher- & Zähler-Fußleiste anzeigen"
+				}
+			},
+			"hideEnergyFooterOnTablet": {
+				"type": "checkbox",
+				"default": false,
+				"label": {
+					"en": "Hide energy footer on tablet / narrow screens",
+					"de": "Energie-Fußleiste auf dem Tablet / bei schmalen Kacheln ausblenden"
+				}
+			},
+			"elecPowerDp": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Optional: Live WP electrical power datapoint (W or kW)",
+					"de": "Optional: Externe WP-Leistung elektrisch (W oder kW, volle OID)"
+				}
+			},
+			"thermalPowerDp": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Optional: Live WP thermal power datapoint (W or kW)",
+					"de": "Optional: Externe WP-Leistung thermisch (W oder kW, volle OID)"
 				}
 			},
 			"systemPressureDp": {
