@@ -1,4 +1,4 @@
-/* global ResizeObserver,  requestAnimationFrame, cancelAnimationFrame */
+/* global ResizeObserver, requestAnimationFrame, cancelAnimationFrame */
 /**
  * <luxtronik-dta-analytics>
  * Schaltergesteuertes DTA-Analyse-Dashboard (Übersicht, Zeitreihen, Kennzahlen)
@@ -24,47 +24,47 @@ const KPI_TIMEFRAMES = [
 const TEMP_SERIES = [
 	{
 		key: 'supplyTemp',
-		label: 'Vorlauf',
+		label: 'Vorlauftemperatur',
 		relId: 'Information.01_Temperatures.temperature_supply',
-		color: '#2563eb',
-		width: 1.85,
+		color: '#3b82f6',
+		width: 1.9,
 	},
 	{
 		key: 'returnTemp',
-		label: 'Rücklauf',
+		label: 'Rücklauftemperatur',
 		relId: 'Information.01_Temperatures.temperature_return',
 		color: '#ea580c',
-		width: 1.85,
+		width: 1.9,
 	},
 	{
 		key: 'returnTarget',
 		label: 'Rücklauf Soll',
 		relId: 'Information.01_Temperatures.temperature_target_return',
-		color: '#9333ea',
-		width: 1.3,
+		color: '#a855f7',
+		width: 1.35,
 		dashed: true,
 	},
 	{
 		key: 'outsideTemp',
 		label: 'Außentemperatur',
 		relId: 'Information.01_Temperatures.temperature_outside',
-		color: '#16a34a',
-		width: 1.65,
+		color: '#10b981',
+		width: 1.75,
 	},
 	{
 		key: 'wwTemp',
 		label: 'Warmwasser',
 		relId: 'Information.01_Temperatures.Wamwassertemperatur_Ist',
-		color: '#ca8a04',
-		width: 1.75,
+		color: '#d97706',
+		width: 1.8,
 	},
 ];
 
 const SIGNAL_ROWS = [
-	{ key: 'vd1', label: 'Verdichter', color: '#2563eb' },
-	{ key: 'av', label: 'Abtauventil', color: '#0891b2' },
-	{ key: 'hup', label: 'Heizungspumpe', color: '#2563eb' },
-	{ key: 'zw1', label: 'Zusätzl. Wärmeerzeuger', color: '#d97706' },
+	{ key: 'vd1', label: 'Verdichter', color: '#3b82f6' },
+	{ key: 'av', label: 'Abtauventil', color: '#06b6d4' },
+	{ key: 'hup', label: 'Heizungspumpe', color: '#3b82f6' },
+	{ key: 'zw1', label: 'Zusätzl. Wärmeerzeuger', color: '#f59e0b' },
 	{ key: 'mode', label: 'Betriebszustand', isMode: true },
 ];
 
@@ -81,6 +81,12 @@ const MODE_META = {
 
 const FW_PALETTE = ['#d6cfc2', '#c7bfb0', '#b8afa0', '#a89f90', '#968d7e'];
 
+// Feste Pixel-Geometrie für das Signal-Panel (links & rechts 100 % synchron)
+const SIG_PAD_TOP = 28;
+const SIG_BAR_H = 18;
+const SIG_ROW_GAP = 6;
+const SIG_PANEL_H = SIG_PAD_TOP + SIGNAL_ROWS.length * SIG_BAR_H + (SIGNAL_ROWS.length - 1) * SIG_ROW_GAP + 30;
+
 function localDateKey(ts) {
 	const d = new Date(ts);
 	const y = d.getFullYear();
@@ -95,6 +101,12 @@ function startOfLocalDay(ts) {
 	return d.getTime();
 }
 
+function nextLocalMidnight(ts) {
+	const d = new Date(ts);
+	d.setHours(24, 0, 0, 0);
+	return d.getTime();
+}
+
 function isoWeekKey(ts) {
 	const d = new Date(ts);
 	d.setHours(0, 0, 0, 0);
@@ -102,6 +114,21 @@ function isoWeekKey(ts) {
 	const week1 = new Date(d.getFullYear(), 0, 4);
 	const weekNo = 1 + Math.round(((d.getTime() - week1.getTime()) / 86400000 - 3 + ((week1.getDay() + 6) % 7)) / 7);
 	return `${d.getFullYear()}-KW${String(weekNo).padStart(2, '0')}`;
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+	const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+	ctx.beginPath();
+	ctx.moveTo(x + radius, y);
+	ctx.lineTo(x + w - radius, y);
+	ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+	ctx.lineTo(x + w, y + h - radius);
+	ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+	ctx.lineTo(x + radius, y + h);
+	ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+	ctx.lineTo(x, y + radius);
+	ctx.quadraticCurveTo(x, y, x + radius, y);
+	ctx.closePath();
 }
 
 class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
@@ -118,7 +145,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			zw1: 'Information.03_Outputs.ZW1out',
 			modeCode: 'Information.08_OperatingState.WP_BZ_akt',
 			pumpFreq: 'Information.12_SystemInfo.pump_frequency',
-			firmware: 'Information.12_SystemInfo.firmware_version',
+			firmware: 'Information.12_SystemInfo.firmware',
 			deviceTime: 'Information.12_SystemInfo.deviceTime',
 			hoursVd1: 'Information.05_OperatingHours.hours_compressor1',
 			hoursHz: 'Information.05_OperatingHours.hours_heating',
@@ -129,16 +156,20 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			thermalHz: 'Information.09_ThermalEnergy.thermalenergy_heating',
 			thermalWw: 'Information.09_ThermalEnergy.thermalenergy_warmwater',
 			energyTotal: 'Information.10_Energy.energy_total',
+			copToday: 'Information.16_Efficiency.Total.cop_total_today',
+			cop7d: 'Information.16_Efficiency.Total.cop_total_7d',
+			copMonth: 'Information.16_Efficiency.Total.cop_total_month',
+			copYear: 'Information.16_Efficiency.Total.cop_total_year',
 		};
 	}
 
 	constructor() {
 		super();
 		this._activeTab = null;
-		this._viewMode = 'chart'; // 'chart' | 'table'
+		this._viewMode = 'chart';
 		this._tsHours = null;
 		this._kpiDays = null;
-		this._kpiGroupBy = 'day'; // 'day' | 'week' | 'month'
+		this._kpiGroupBy = 'day';
 		this._hiddenTempKeys = new Set(['returnTarget']);
 		this._visibleTracks = {
 			temp: true,
@@ -146,14 +177,14 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			sig: true,
 		};
 
-		// Externer Ansichts-Schalter (viewStateDp)
 		this._viewDpSub = null;
 		this._viewDpSig = '';
 		this._viewDpSeq = 0;
-		this._viewDpType = 'number'; // 'boolean' | 'number' | 'string'
+		this._viewDpType = 'number';
 
 		this._lastPrefix = '';
 		this._lastHistoryInst = '';
+		this._historyEnabledCache = new Map();
 		this._isFetchingTs = false;
 		this._isFetchingKpi = false;
 		this._fetchedKpiSpanDays = 0;
@@ -178,11 +209,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		this._rafId = null;
 		this._resizeObserver = null;
 		this._refreshTimer = null;
+		this._legValEls = {};
 	}
 
 	set socket(value) {
 		if (this.socket !== value) {
 			this._unsubscribeViewDp();
+			this._historyEnabledCache.clear();
 		}
 		super.socket = value;
 		if (this._connected) {
@@ -434,12 +467,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			<style>
 				:host {
 					--bg-card: transparent;
-					--bg-panel: rgba(127, 127, 127, 0.11);
-					--bg-sub: rgba(127, 127, 127, 0.08);
-					--border: rgba(127, 127, 127, 0.24);
+					--bg-panel: rgba(148, 163, 184, 0.06);
+					--bg-sub: rgba(148, 163, 184, 0.1);
+					--border: rgba(148, 163, 184, 0.16);
 					--text-main: inherit;
-					--text-muted: rgba(148, 163, 184, 0.9);
-					--accent: #2563eb;
+					--text-muted: rgba(148, 163, 184, 0.85);
+					--accent: #b45309;
+					--accent-soft: rgba(217, 119, 6, 0.18);
 					--accent-text: #ffffff;
 
 					display: block;
@@ -451,24 +485,26 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				}
 
 				:host([data-style="warm-light"]) {
-					--bg-card: #f4f1ea;
+					--bg-card: #f5f2eb;
 					--bg-panel: #fbf9f5;
-					--bg-sub: #efeae0;
-					--border: #e3dcd0;
+					--bg-sub: #ede7dc;
+					--border: #e4ddd0;
 					--text-main: #1c1917;
 					--text-muted: #78716c;
-					--accent: #b45309;
+					--accent: #a16207;
+					--accent-soft: rgba(161, 98, 7, 0.14);
 					--accent-text: #ffffff;
 				}
 
 				:host([data-style="dark-slate"]) {
-					--bg-card: #121620;
-					--bg-panel: #191f2d;
-					--bg-sub: #222a3b;
-					--border: rgba(255, 255, 255, 0.12);
+					--bg-card: #11151f;
+					--bg-panel: #171c29;
+					--bg-sub: #1f2636;
+					--border: rgba(255, 255, 255, 0.1);
 					--text-main: #f1f5f9;
 					--text-muted: #94a3b8;
-					--accent: #d97706;
+					--accent: #b45309;
+					--accent-soft: rgba(217, 119, 6, 0.2);
 					--accent-text: #ffffff;
 				}
 
@@ -478,17 +514,16 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					box-sizing: border-box;
 					background: var(--bg-card);
 					border: 1px solid var(--border);
-					border-radius: 12px;
-					padding: 10px 12px;
+					border-radius: 14px;
+					padding: 12px 14px;
 					display: flex;
 					flex-direction: column;
-					gap: 9px;
+					gap: 10px;
 					overflow: hidden;
 					color: var(--text-main);
 					user-select: none;
 				}
 
-				/* Kompakte Schalter-Leiste */
 				.switch-bar {
 					display: flex;
 					align-items: center;
@@ -501,7 +536,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				.sw-left, .sw-right {
 					display: flex;
 					align-items: center;
-					gap: 6px;
+					gap: 7px;
 					flex-wrap: wrap;
 				}
 
@@ -520,7 +555,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					color: var(--text-muted);
 					font-family: inherit;
 					font-size: 0.74rem;
-					font-weight: 700;
+					font-weight: 600;
 					padding: 4px 10px;
 					border-radius: 6px;
 					cursor: pointer;
@@ -534,7 +569,6 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					color: var(--accent-text);
 				}
 
-				/* Spur-Kippschalter (°C / Hz / Signale) */
 				.track-switch {
 					display: inline-flex;
 					align-items: center;
@@ -542,30 +576,31 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					background: var(--bg-panel);
 					border: 1px solid var(--border);
 					border-radius: 999px;
-					padding: 3px 9px 3px 6px;
+					padding: 3px 9px 3px 7px;
 					font-family: inherit;
 					font-size: 0.71rem;
 					font-weight: 600;
 					color: var(--text-muted);
 					cursor: pointer;
-					transition: border-color 0.15s ease, color 0.15s ease;
+					transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 				}
 
 				.track-switch .knob {
-					width: 11px;
-					height: 11px;
+					width: 8px;
+					height: 8px;
 					border-radius: 50%;
-					background: rgba(148, 163, 184, 0.45);
+					background: rgba(148, 163, 184, 0.4);
 					transition: background-color 0.15s ease;
 				}
 
 				.track-switch.on {
 					color: var(--text-main);
-					border-color: var(--accent);
+					border-color: rgba(217, 119, 6, 0.45);
+					background: var(--accent-soft);
 				}
 
 				.track-switch.on .knob {
-					background: #22c55e;
+					background: #f59e0b;
 				}
 
 				.icon-btn {
@@ -574,7 +609,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					border-radius: 7px;
 					color: var(--text-main);
 					font-family: inherit;
-					padding: 4px 8px;
+					padding: 4px 9px;
 					font-size: 0.73rem;
 					font-weight: 600;
 					cursor: pointer;
@@ -583,14 +618,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				.icon-btn:hover { border-color: var(--accent); }
 
 				.muted-note {
-					font-size: 0.7rem;
+					font-size: 0.71rem;
 					color: var(--text-muted);
 					font-variant-numeric: tabular-nums;
 				}
 
 				.hidden { display: none !important; }
 
-				/* Scrollbarer Hauptbereich */
 				.body-scroll {
 					flex: 1 1 auto;
 					min-height: 0;
@@ -606,10 +640,10 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					background: var(--bg-panel);
 					border: 1px solid var(--border);
 					border-radius: 10px;
-					padding: 9px 12px;
+					padding: 10px 14px;
 					display: flex;
 					flex-direction: column;
-					gap: 7px;
+					gap: 8px;
 				}
 
 				.section-head {
@@ -621,14 +655,14 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				}
 
 				.section-title {
-					font-size: 0.82rem;
+					font-size: 0.83rem;
 					font-weight: 700;
 				}
 
 				.ov-live-row {
 					display: flex;
 					align-items: center;
-					gap: 20px;
+					gap: 24px;
 					flex-wrap: wrap;
 				}
 
@@ -644,13 +678,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				}
 
 				.ov-metric-val {
-					font-size: 1.26rem;
+					font-size: 1.32rem;
 					font-weight: 800;
 					font-variant-numeric: tabular-nums;
 				}
 
 				.ov-metric-val small {
-					font-size: 0.74rem;
+					font-size: 0.75rem;
 					font-weight: 600;
 					color: var(--text-muted);
 					margin-left: 2px;
@@ -658,7 +692,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 
 				.status-pills {
 					display: flex;
-					gap: 6px;
+					gap: 7px;
 					flex-wrap: wrap;
 					margin-left: auto;
 				}
@@ -667,9 +701,9 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					display: inline-flex;
 					align-items: center;
 					gap: 6px;
-					padding: 4px 10px;
+					padding: 4px 11px;
 					border-radius: 999px;
-					font-size: 0.72rem;
+					font-size: 0.73rem;
 					font-weight: 600;
 					background: var(--bg-sub);
 					border: 1px solid var(--border);
@@ -683,13 +717,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				}
 
 				.st-pill.running .dot { background: #16a34a; }
-				.st-pill.heating .dot { background: #2563eb; }
+				.st-pill.heating .dot { background: #3b82f6; }
 				.st-pill.ww .dot { background: #ea580c; }
 				.st-pill.defrost .dot { background: #06b6d4; }
 
 				.kpi-cards-grid {
 					display: grid;
-					grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+					grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
 					gap: 9px;
 				}
 
@@ -697,14 +731,14 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					background: var(--bg-panel);
 					border: 1px solid var(--border);
 					border-radius: 10px;
-					padding: 9px 11px 7px;
+					padding: 10px 12px 8px;
 					display: flex;
 					flex-direction: column;
 					gap: 5px;
 				}
 
 				.spark-title {
-					font-size: 0.73rem;
+					font-size: 0.74rem;
 					font-weight: 700;
 				}
 
@@ -727,14 +761,14 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				}
 
 				.spark-num {
-					font-size: 1.18rem;
+					font-size: 1.22rem;
 					font-weight: 800;
 					line-height: 1.15;
 					font-variant-numeric: tabular-nums;
 				}
 
 				.spark-num small {
-					font-size: 0.7rem;
+					font-size: 0.71rem;
 					font-weight: 600;
 					color: var(--text-muted);
 					margin-left: 2px;
@@ -754,12 +788,11 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					margin-top: 2px;
 				}
 
-				/* Bestand / Firmware-Zeitleiste */
 				.stock-box {
 					background: var(--bg-panel);
 					border: 1px solid var(--border);
 					border-radius: 10px;
-					padding: 9px 12px;
+					padding: 10px 14px;
 					display: flex;
 					flex-direction: column;
 					gap: 6px;
@@ -789,74 +822,133 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					padding: 0 6px;
 				}
 
-				/* ==================== ANSICHT 2: ZEITREIHEN ==================== */
+				/* ==================== ANSICHT 2: ZEITREIHEN (DTA-Luchs-Stil) ==================== */
 				.ts-panels {
 					position: relative;
 					background: var(--bg-panel);
 					border: 1px solid var(--border);
-					border-radius: 10px;
+					border-radius: 12px;
 					display: flex;
 					flex-direction: column;
 					flex: 1 1 auto;
-					min-height: 360px;
+					min-height: 390px;
+					overflow: hidden;
 				}
 
 				.ts-row {
 					display: grid;
-					grid-template-columns: 180px minmax(0, 1fr);
+					grid-template-columns: 220px minmax(0, 1fr);
 					border-bottom: 1px solid var(--border);
 				}
 
 				.ts-row:last-of-type { border-bottom: none; }
-				.ts-row.temp { flex: 2.3 1 180px; min-height: 160px; }
-				.ts-row.freq { flex: 1.2 1 110px; min-height: 100px; }
-				.ts-row.sig { flex: 1.5 1 130px; min-height: 125px; }
+				.ts-row.temp { flex: 1 1 250px; min-height: 205px; }
+				.ts-row.freq { flex: 0 0 138px; height: 138px; }
+				.ts-row.sig { flex: 0 0 ${SIG_PANEL_H}px; height: ${SIG_PANEL_H}px; }
 
 				.ts-side {
-					padding: 7px 10px;
-					border-right: 1px solid var(--border);
+					padding: 10px 10px 10px 16px;
 					display: flex;
 					flex-direction: column;
-					gap: 3px;
-					font-size: 0.71rem;
+					gap: 4px;
+					font-size: 0.76rem;
 				}
 
 				.ts-side-head {
+					display: flex;
+					align-items: center;
+					gap: 6px;
+					font-size: 0.78rem;
 					font-weight: 700;
 					color: var(--text-muted);
-					margin-bottom: 2px;
+					margin-bottom: 4px;
+				}
+
+				.grip-icon {
+					font-size: 0.85rem;
+					opacity: 0.5;
+					letter-spacing: -2px;
 				}
 
 				.ts-leg-btn {
 					display: flex;
 					align-items: center;
-					gap: 6px;
+					justify-content: space-between;
+					gap: 8px;
 					background: transparent;
 					border: none;
-					padding: 2px 3px;
-					border-radius: 4px;
+					padding: 4px 6px;
+					margin: 0 -6px;
+					border-radius: 6px;
 					color: var(--text-main);
 					font-family: inherit;
-					font-size: 0.7rem;
+					font-size: 0.76rem;
 					text-align: left;
 					cursor: pointer;
+					transition: background-color 0.15s ease, opacity 0.15s ease;
 				}
 
 				.ts-leg-btn:hover { background: var(--bg-sub); }
-				.ts-leg-btn.off { opacity: 0.38; text-decoration: line-through; }
+				.ts-leg-btn.off { opacity: 0.36; }
+				.ts-leg-btn.off .ts-leg-name { text-decoration: line-through; }
+
+				.ts-leg-left {
+					display: inline-flex;
+					align-items: center;
+					gap: 8px;
+					min-width: 0;
+				}
+
+				.ts-leg-name {
+					white-space: nowrap;
+					overflow: hidden;
+					text-overflow: ellipsis;
+				}
+
+				.ts-leg-val {
+					font-size: 0.72rem;
+					font-weight: 600;
+					color: var(--text-muted);
+					font-variant-numeric: tabular-nums;
+					white-space: nowrap;
+				}
 
 				.ts-swatch {
-					width: 11px;
+					width: 14px;
 					height: 2.5px;
 					border-radius: 2px;
 					flex-shrink: 0;
 				}
 
-				.sig-lane-lbl {
-					height: 18px;
+				.ts-side.sig-side {
+					padding: 0 10px 0 16px;
+					gap: 0;
+				}
+
+				.sig-side-head {
+					height: ${SIG_PAD_TOP}px;
 					display: flex;
 					align-items: center;
-					font-size: 0.69rem;
+					gap: 6px;
+					font-size: 0.78rem;
+					font-weight: 700;
+					color: var(--text-main);
+					margin: 0;
+				}
+
+				.sig-lanes {
+					display: flex;
+					flex-direction: column;
+					gap: ${SIG_ROW_GAP}px;
+				}
+
+				.sig-lane-lbl {
+					height: ${SIG_BAR_H}px;
+					line-height: ${SIG_BAR_H}px;
+					display: flex;
+					align-items: center;
+					font-size: 0.75rem;
+					color: var(--text-muted);
 					white-space: nowrap;
 					overflow: hidden;
 					text-overflow: ellipsis;
@@ -881,10 +973,10 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					background: var(--bg-panel);
 					border: 1px solid var(--border);
 					border-radius: 10px;
-					padding: 9px 12px;
+					padding: 10px 14px;
 					display: flex;
 					flex-wrap: wrap;
-					gap: 12px 22px;
+					gap: 12px 24px;
 					align-items: baseline;
 				}
 
@@ -895,19 +987,19 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				}
 
 				.ks-val {
-					font-size: 1.12rem;
+					font-size: 1.15rem;
 					font-weight: 800;
 					font-variant-numeric: tabular-nums;
 				}
 
 				.ks-val small {
-					font-size: 0.71rem;
+					font-size: 0.72rem;
 					font-weight: 600;
 					color: var(--text-muted);
 				}
 
 				.ks-lbl {
-					font-size: 0.67rem;
+					font-size: 0.68rem;
 					color: var(--text-muted);
 				}
 
@@ -915,7 +1007,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					position: relative;
 					background: var(--bg-panel);
 					border: 1px solid var(--border);
-					border-radius: 10px;
+					border-radius: 12px;
 					display: flex;
 					flex-direction: column;
 					flex: 1 1 auto;
@@ -925,7 +1017,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				.kpi-chart-panel {
 					display: flex;
 					flex-direction: column;
-					padding: 6px 12px 4px;
+					padding: 8px 14px 4px;
 					border-bottom: 1px solid var(--border);
 					flex: 1 1 120px;
 					min-height: 112px;
@@ -937,7 +1029,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					display: flex;
 					align-items: center;
 					gap: 12px;
-					font-size: 0.7rem;
+					font-size: 0.72rem;
 					color: var(--text-muted);
 					margin-bottom: 2px;
 				}
@@ -964,19 +1056,18 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					width: 100%;
 				}
 
-				/* Gemeinsamer Tooltip */
 				.chart-tooltip {
 					position: absolute;
-					min-width: 185px;
+					min-width: 190px;
 					max-width: 260px;
-					background: #1e293b;
+					background: rgba(15, 23, 42, 0.95);
 					color: #f8fafc;
-					border: 1px solid rgba(148, 163, 184, 0.35);
-					border-radius: 8px;
-					padding: 8px 10px;
-					box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3);
-					font-size: 0.72rem;
-					line-height: 1.45;
+					border: 1px solid rgba(148, 163, 184, 0.28);
+					border-radius: 9px;
+					padding: 9px 11px;
+					box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+					font-size: 0.73rem;
+					line-height: 1.5;
 					pointer-events: none;
 					display: none;
 					z-index: 20;
@@ -985,16 +1076,16 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 
 				.tt-head {
 					font-weight: 700;
-					padding-bottom: 4px;
-					margin-bottom: 4px;
-					border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+					padding-bottom: 5px;
+					margin-bottom: 5px;
+					border-bottom: 1px solid rgba(148, 163, 184, 0.22);
 				}
 
 				.tt-row {
 					display: flex;
 					justify-content: space-between;
 					align-items: center;
-					gap: 10px;
+					gap: 12px;
 				}
 
 				.tt-lbl {
@@ -1004,7 +1095,6 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					color: #cbd5e1;
 				}
 
-				/* Tabellen-Ansicht */
 				.table-wrap {
 					background: var(--bg-panel);
 					border: 1px solid var(--border);
@@ -1016,7 +1106,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				table.dta-table {
 					width: 100%;
 					border-collapse: collapse;
-					font-size: 0.73rem;
+					font-size: 0.74rem;
 					font-variant-numeric: tabular-nums;
 				}
 
@@ -1045,11 +1135,20 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					.ts-row {
 						grid-template-columns: 1fr;
 					}
+					.ts-row.sig {
+						height: auto;
+						flex: 0 0 auto;
+					}
+					.ts-row.sig .ts-canvas-wrap {
+						height: ${SIG_PANEL_H}px;
+					}
 					.ts-side {
 						flex-direction: row;
 						flex-wrap: wrap;
-						border-right: none;
-						border-bottom: 1px solid var(--border);
+						padding: 8px 12px;
+					}
+					.ts-side.sig-side {
+						display: none;
 					}
 				}
 			</style>
@@ -1058,18 +1157,15 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				<!-- Kompakte Schalter-Leiste -->
 				<div class="switch-bar" data-ref="switchBar">
 					<div class="sw-left">
-						<!-- Haupt-Schalter: Übersicht | Zeitreihen | Kennzahlen -->
 						<div class="seg-switch" data-ref="tabSwitchGroup">
 							<button type="button" class="sw-btn active" data-tab="overview">Übersicht</button>
 							<button type="button" class="sw-btn" data-tab="timeseries">Zeitreihen</button>
 							<button type="button" class="sw-btn" data-tab="kpis">Kennzahlen</button>
 						</div>
 
-						<!-- Zeitraum-Schalter (Zeitreihen / Kennzahlen) -->
 						<div class="seg-switch hidden" data-ref="tsTfGroup">${tsTfHtml}</div>
 						<div class="seg-switch hidden" data-ref="kpiTfGroup">${kpiTfHtml}</div>
 
-						<!-- Spur-Kippschalter (nur in Zeitreihen) -->
 						<div class="sw-left hidden" data-ref="trackSwitchGroup">
 							<button type="button" class="track-switch on" data-track-toggle="temp"><span class="knob"></span><span>°C</span></button>
 							<button type="button" class="track-switch on" data-track-toggle="freq" data-ref="btnTrackFreq"><span class="knob"></span><span>Hz</span></button>
@@ -1078,14 +1174,12 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					</div>
 
 					<div class="sw-right">
-						<!-- Gruppierung (nur in Kennzahlen) -->
 						<div class="seg-switch hidden" data-ref="groupByGroup">
 							<button type="button" class="sw-btn active" data-group-by="day">Tag</button>
 							<button type="button" class="sw-btn" data-group-by="week">Woche</button>
 							<button type="button" class="sw-btn" data-group-by="month">Monat</button>
 						</div>
 
-						<!-- Diagramm / Tabelle Schalter -->
 						<div class="seg-switch hidden" data-ref="viewModeGroup">
 							<button type="button" class="sw-btn active" data-view-mode="chart">Diagramm</button>
 							<button type="button" class="sw-btn" data-view-mode="table">Tabelle</button>
@@ -1235,19 +1329,27 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 							</div>
 							<div class="ts-row freq" data-ref="tsRowFreq">
 								<div class="ts-side">
-									<div class="ts-side-head">Hz</div>
-									<div class="ts-leg-btn" style="cursor:default"><span class="ts-swatch" style="background:#2563eb"></span><span>Verdichterdrehzahl</span></div>
+									<div class="ts-side-head"><span class="grip-icon">⋮⋮</span><span>Hz</span></div>
+									<div class="ts-leg-btn" style="cursor:default">
+										<span class="ts-leg-left">
+											<span class="ts-swatch" style="background:#3b82f6"></span>
+											<span class="ts-leg-name">Verdichterdrehzahl</span>
+										</span>
+										<span class="ts-leg-val" data-ref="legFreqVal">–</span>
+									</div>
 								</div>
 								<div class="ts-canvas-wrap"><canvas data-ref="tsCanvasFreq"></canvas></div>
 							</div>
 							<div class="ts-row sig" data-ref="tsRowSig">
-								<div class="ts-side">
-									<div class="ts-side-head">Signale</div>
-									<div class="sig-lane-lbl">Verdichter</div>
-									<div class="sig-lane-lbl">Abtauventil</div>
-									<div class="sig-lane-lbl">Heizungspumpe</div>
-									<div class="sig-lane-lbl">Zusätzl. Wärmeerzeuger</div>
-									<div class="sig-lane-lbl">Betriebszustand</div>
+								<div class="ts-side sig-side">
+									<div class="sig-side-head"><span class="grip-icon">⋮⋮</span><span>Signale</span></div>
+									<div class="sig-lanes">
+										<div class="sig-lane-lbl">Verdichter</div>
+										<div class="sig-lane-lbl">Abtauventil</div>
+										<div class="sig-lane-lbl">Heizungspumpe</div>
+										<div class="sig-lane-lbl">Zusätzl. Wärmeerzeuger</div>
+										<div class="sig-lane-lbl">Betriebszustand</div>
+									</div>
 								</div>
 								<div class="ts-canvas-wrap"><canvas data-ref="tsCanvasSig"></canvas></div>
 							</div>
@@ -1268,6 +1370,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 							<div class="ks-item"><span class="ks-val" data-ref="ksHeat">–</span><span class="ks-lbl">Wärme</span></div>
 							<div class="ks-item"><span class="ks-val" data-ref="ksElec">–</span><span class="ks-lbl">Strom Verdichter</span></div>
 							<div class="ks-item"><span class="ks-val" data-ref="ksAt">–</span><span class="ks-lbl">Außen im Mittel</span></div>
+							<span class="muted-note" style="margin-left:auto" data-ref="ksCoverageHint"></span>
 						</div>
 
 						<div class="kpi-charts-box" data-ref="kpiChartWrap">
@@ -1312,12 +1415,12 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 	_collectRefs() {
 		super._collectRefs();
 		const r = this._refs;
+		this._legValEls = {};
 
-		// Legende für Temperaturen aufbauen
 		if (r.tsLegendTemp) {
 			const head = document.createElement('div');
 			head.className = 'ts-side-head';
-			head.textContent = '°C';
+			head.innerHTML = '<span class="grip-icon">⋮⋮</span><span>°C</span>';
 			r.tsLegendTemp.appendChild(head);
 
 			for (const s of TEMP_SERIES) {
@@ -1325,11 +1428,25 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				btn.type = 'button';
 				btn.className = `ts-leg-btn${this._hiddenTempKeys.has(s.key) ? ' off' : ''}`;
 				btn.dataset.tempKey = s.key;
+
+				const left = document.createElement('span');
+				left.className = 'ts-leg-left';
 				const sw = document.createElement('span');
 				sw.className = 'ts-swatch';
 				sw.style.backgroundColor = s.color;
-				btn.appendChild(sw);
-				btn.appendChild(document.createTextNode(s.label));
+				const nameEl = document.createElement('span');
+				nameEl.className = 'ts-leg-name';
+				nameEl.textContent = s.label;
+				left.appendChild(sw);
+				left.appendChild(nameEl);
+
+				const valEl = document.createElement('span');
+				valEl.className = 'ts-leg-val';
+				valEl.textContent = '–';
+				this._legValEls[s.key] = valEl;
+
+				btn.appendChild(left);
+				btn.appendChild(valEl);
 				btn.addEventListener('click', () => {
 					if (this._hiddenTempKeys.has(s.key)) {
 						this._hiddenTempKeys.delete(s.key);
@@ -1344,7 +1461,6 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			}
 		}
 
-		// Haupt-Ansichtsschalter
 		r.tabSwitchGroup?.addEventListener('click', ev => {
 			const btn = ev.target.closest('.sw-btn');
 			if (btn?.dataset.tab) {
@@ -1362,7 +1478,6 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			this._setActiveTab('kpis', true);
 		});
 
-		// Spur-Kippschalter (°C / Hz / Signale)
 		r.trackSwitchGroup?.addEventListener('click', ev => {
 			const btn = ev.target.closest('.track-switch');
 			const key = btn?.dataset.trackToggle;
@@ -1370,7 +1485,6 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				return;
 			}
 			const nextVal = !this._visibleTracks[key];
-			// Mindestens eine Spur bleibt aktiv
 			const activeCount = Object.values(this._visibleTracks).filter(Boolean).length;
 			if (!nextVal && activeCount <= 1) {
 				return;
@@ -1380,7 +1494,6 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			this._scheduleDraw();
 		});
 
-		// Diagramm / Tabelle Schalter
 		r.viewModeGroup?.addEventListener('click', ev => {
 			const btn = ev.target.closest('.sw-btn');
 			if (btn?.dataset.viewMode && btn.dataset.viewMode !== this._viewMode) {
@@ -1390,7 +1503,6 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			}
 		});
 
-		// Zeitreihen Timeframes
 		r.tsTfGroup?.addEventListener('click', ev => {
 			const btn = ev.target.closest('.sw-btn');
 			const h = Number(btn?.dataset.tsHours);
@@ -1401,7 +1513,6 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			}
 		});
 
-		// Kennzahlen Timeframes
 		r.kpiTfGroup?.addEventListener('click', ev => {
 			const btn = ev.target.closest('.sw-btn');
 			const d = Number(btn?.dataset.kpiDays);
@@ -1416,7 +1527,6 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			}
 		});
 
-		// Kennzahlen Gruppierung (Tag / Woche / Monat)
 		r.groupByGroup?.addEventListener('click', ev => {
 			const btn = ev.target.closest('.sw-btn');
 			if (btn?.dataset.groupBy && btn.dataset.groupBy !== this._kpiGroupBy) {
@@ -1427,10 +1537,10 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		});
 
 		r.refreshBtn?.addEventListener('click', () => {
+			this._historyEnabledCache.clear();
 			void this._loadAllData(true);
 		});
 
-		// Hover-Interaktionen auf Zeitreihen
 		r.tsChartWrap?.addEventListener('mousemove', ev => this._handleTsHover(ev));
 		r.tsChartWrap?.addEventListener('mouseleave', () => {
 			if (this._tsHoverX !== null) {
@@ -1442,7 +1552,6 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			}
 		});
 
-		// Hover-Interaktionen auf Kennzahlen
 		r.kpiChartWrap?.addEventListener('mousemove', ev => this._handleKpiHover(ev));
 		r.kpiChartWrap?.addEventListener('mouseleave', () => {
 			if (this._kpiHoverIdx !== null) {
@@ -1521,6 +1630,21 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		}
 	}
 
+	_updateLegendLiveValues() {
+		const v = this._values;
+		for (const s of TEMP_SERIES) {
+			const el = this._legValEls[s.key];
+			if (el) {
+				const num = this._toNum(v[s.key]);
+				el.textContent = num !== null ? `${this._fmtDe(num, 1)}°` : '–';
+			}
+		}
+		if (this._refs.legFreqVal) {
+			const f = this._toNum(v.pumpFreq);
+			this._refs.legFreqVal.textContent = f !== null ? `${Math.round(f)} Hz` : '–';
+		}
+	}
+
 	_scheduleDraw() {
 		if (this._rafId && typeof cancelAnimationFrame === 'function') {
 			cancelAnimationFrame(this._rafId);
@@ -1544,25 +1668,85 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		}
 	}
 
-	async _resolveHistoryInstance(prefix) {
-		let hist = String(this._settings?.historyInstance || '').trim();
-		if (!hist && typeof this.socket?.getObject === 'function') {
+	async _resolveAdapterContext(prefix) {
+		let historyInstance = String(this._settings?.historyInstance || '').trim();
+		let extElecOid = '';
+		let extThermalOid = '';
+
+		if (typeof this.socket?.getObject === 'function') {
 			try {
 				const obj = await this.socket.getObject(`system.adapter.${prefix}`);
-				if (obj?.native?.history_auto_config && obj?.native?.history_instance) {
-					hist = String(obj.native.history_instance).trim();
+				const n = obj?.native && typeof obj.native === 'object' ? obj.native : {};
+				if (!historyInstance && n.history_auto_config && n.history_instance) {
+					historyInstance = String(n.history_instance).trim();
+				}
+				if (n.cop_source_power === 'external' && n.cop_oid_power_total) {
+					extElecOid = String(n.cop_oid_power_total).trim();
+				}
+				if (n.cop_source_thermal === 'external' && n.cop_oid_thermal_total) {
+					extThermalOid = String(n.cop_oid_thermal_total).trim();
 				}
 			} catch {
-				// Standard-History-Instanz nutzen
+				// ignorieren
+			}
+
+			if (!historyInstance) {
+				try {
+					const sysCfg = await this.socket.getObject('system.config');
+					if (sysCfg?.common?.defaultHistory) {
+						historyInstance = String(sysCfg.common.defaultHistory).trim();
+					}
+				} catch {
+					// ignorieren
+				}
 			}
 		}
-		return hist;
+		return { historyInstance, extElecOid, extThermalOid };
+	}
+
+	/**
+	 * Prüft vorab (und gecacht), ob auf dem Datenpunkt tatsächlich History-Logging
+	 * für die Ziel-Instanz aktiv ist – verhindert "No Data"-Log-Spam bei InfluxDB/SQL.
+	 *
+	 * @param {string} stateId - Vollständige ioBroker-State-ID.
+	 * @param {string} historyInstance - Name der History-Adapter-Instanz (z. B. `influxdb.0`), optional leer.
+	 * @returns {Promise<boolean>} True, wenn History-Logging aktiv ist.
+	 */
+	async _isHistoryEnabled(stateId, historyInstance) {
+		if (!stateId || !this.socket || typeof this.socket.getObject !== 'function') {
+			return true;
+		}
+		const cacheKey = `${historyInstance || '*'}::${stateId}`;
+		if (this._historyEnabledCache.has(cacheKey)) {
+			return this._historyEnabledCache.get(cacheKey);
+		}
+		try {
+			const obj = await this.socket.getObject(stateId);
+			const custom = obj?.common?.custom;
+			let enabled = false;
+			if (custom && typeof custom === 'object') {
+				if (historyInstance) {
+					enabled = custom[historyInstance]?.enabled === true;
+				} else {
+					enabled = Object.values(custom).some(entry => entry && entry.enabled === true);
+				}
+			}
+			this._historyEnabledCache.set(cacheKey, enabled);
+			return enabled;
+		} catch {
+			return false;
+		}
 	}
 
 	async _queryHistory(stateId, start, end, historyInstance, aggregate, count) {
-		if (!this.socket || typeof this.socket.getHistory !== 'function') {
+		if (!stateId || !this.socket || typeof this.socket.getHistory !== 'function') {
 			return [];
 		}
+		const isLogged = await this._isHistoryEnabled(stateId, historyInstance);
+		if (!isLogged) {
+			return [];
+		}
+
 		const opts = {
 			start,
 			end,
@@ -1593,12 +1777,16 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		if (!prefix || !this.socket || !this._connected) {
 			return;
 		}
-		const histInst = await this._resolveHistoryInstance(prefix);
-		if (!force && prefix === this._lastPrefix && histInst === this._lastHistoryInst) {
+		const ctx = await this._resolveAdapterContext(prefix);
+		const changedTarget = prefix !== this._lastPrefix || ctx.historyInstance !== this._lastHistoryInst;
+		if (!force && !changedTarget) {
 			return;
 		}
+		if (changedTarget) {
+			this._historyEnabledCache.clear();
+		}
 		this._lastPrefix = prefix;
-		this._lastHistoryInst = histInst;
+		this._lastHistoryInst = ctx.historyInstance;
 
 		const targetKpiDays = Math.max(30, this._kpiDays || 30);
 		await Promise.all([this._fetchTimeseries(), this._fetchKpiHistory(targetKpiDays)]);
@@ -1614,25 +1802,28 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		const tf = TS_TIMEFRAMES.find(t => t.hours === hours) || TS_TIMEFRAMES[2];
 		const end = Date.now();
 		const start = end - hours * 3600000;
-		const histInst = await this._resolveHistoryInstance(prefix);
+		const { historyInstance } = await this._resolveAdapterContext(prefix);
+		const queryFreq = (this._settings?.showFreqChart || 'auto') !== 'never';
 
 		try {
 			const tempPromises = TEMP_SERIES.map(s =>
-				this._queryHistory(`${prefix}.${s.relId}`, start, end, histInst, tf.agg, tf.count),
+				this._queryHistory(`${prefix}.${s.relId}`, start, end, historyInstance, tf.agg, tf.count),
 			);
-			const freqPromise = this._queryHistory(
-				`${prefix}.Information.12_SystemInfo.pump_frequency`,
-				start,
-				end,
-				histInst,
-				tf.agg,
-				tf.count,
-			);
+			const freqPromise = queryFreq
+				? this._queryHistory(
+						`${prefix}.Information.12_SystemInfo.pump_frequency`,
+						start,
+						end,
+						historyInstance,
+						tf.agg,
+						tf.count,
+					)
+				: Promise.resolve([]);
 			const vdPromise = this._queryHistory(
 				`${prefix}.Information.03_Outputs.VD1out`,
 				start,
 				end,
-				histInst,
+				historyInstance,
 				'onchange',
 				0,
 			);
@@ -1640,7 +1831,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				`${prefix}.Information.03_Outputs.AVout`,
 				start,
 				end,
-				histInst,
+				historyInstance,
 				'onchange',
 				0,
 			);
@@ -1648,7 +1839,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				`${prefix}.Information.03_Outputs.HUPout`,
 				start,
 				end,
-				histInst,
+				historyInstance,
 				'onchange',
 				0,
 			);
@@ -1656,7 +1847,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				`${prefix}.Information.03_Outputs.ZW1out`,
 				start,
 				end,
-				histInst,
+				historyInstance,
 				'onchange',
 				0,
 			);
@@ -1664,7 +1855,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				`${prefix}.Information.08_OperatingState.WP_BZ_akt`,
 				start,
 				end,
-				histInst,
+				historyInstance,
 				'onchange',
 				0,
 			);
@@ -1711,6 +1902,134 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		}
 	}
 
+	_addDurationAcrossDays(map, segStart, segEnd, clampStart, clampEnd) {
+		let cur = Math.max(segStart, clampStart);
+		const lim = Math.min(segEnd, clampEnd);
+		if (lim <= cur) {
+			return;
+		}
+		while (cur < lim) {
+			const nextMid = nextLocalMidnight(cur);
+			const segTo = Math.min(lim, nextMid);
+			const k = localDateKey(cur);
+			const addH = (segTo - cur) / 3600000;
+			map.set(k, Math.min(24, (map.get(k) || 0) + addH));
+			cur = segTo;
+		}
+	}
+
+	_computeRuntimeAndEvents(vdPts, modePts, avPts, zwPts, rangeStart, rangeEnd) {
+		const hzHours = new Map();
+		const wwHours = new Map();
+		const zweHours = new Map();
+		const totalRunHours = new Map();
+		const startEdges = new Map();
+		const defrostEdges = new Map();
+
+		const inRangeTs = [
+			...vdPts.filter(p => p.ts >= rangeStart).map(p => p.ts),
+			...modePts.filter(p => p.ts >= rangeStart).map(p => p.ts),
+		];
+		const firstDataTs = inRangeTs.length > 0 ? Math.min(...inRangeTs) : rangeStart;
+		const effStart = Math.max(rangeStart, firstDataTs);
+
+		const events = [];
+		for (const p of vdPts) {
+			events.push({ ts: p.ts, kind: 'vd', val: this._toBool(p.val) });
+		}
+		for (const p of modePts) {
+			const m = this._toNum(p.val);
+			if (m !== null) {
+				events.push({ ts: p.ts, kind: 'mode', val: m });
+			}
+		}
+		for (const p of zwPts) {
+			events.push({ ts: p.ts, kind: 'zw', val: this._toBool(p.val) });
+		}
+		events.sort((a, b) => a.ts - b.ts);
+
+		let vdOn = false;
+		let zwOn = false;
+		let curMode = null;
+		let prevTs = null;
+		let prevDefrostMode = false;
+
+		for (const ev of events) {
+			if (prevTs !== null && ev.ts > prevTs && ev.ts > effStart) {
+				const segFrom = Math.max(prevTs, effStart);
+				const segTo = Math.min(ev.ts, rangeEnd);
+				if (segTo > segFrom) {
+					if (vdOn) {
+						this._addDurationAcrossDays(totalRunHours, segFrom, segTo, effStart, rangeEnd);
+						if (curMode === 1) {
+							this._addDurationAcrossDays(wwHours, segFrom, segTo, effStart, rangeEnd);
+						} else if (curMode === 6) {
+							this._addDurationAcrossDays(zweHours, segFrom, segTo, effStart, rangeEnd);
+						} else {
+							this._addDurationAcrossDays(hzHours, segFrom, segTo, effStart, rangeEnd);
+						}
+					}
+					if (zwOn && curMode !== 6) {
+						this._addDurationAcrossDays(zweHours, segFrom, segTo, effStart, rangeEnd);
+					}
+				}
+			}
+
+			if (ev.kind === 'vd') {
+				if (ev.val && !vdOn && ev.ts >= effStart && ev.ts <= rangeEnd) {
+					const k = localDateKey(ev.ts);
+					startEdges.set(k, (startEdges.get(k) || 0) + 1);
+				}
+				vdOn = ev.val;
+			} else if (ev.kind === 'mode') {
+				const isDef = ev.val === 4;
+				if (isDef && !prevDefrostMode && ev.ts >= effStart && ev.ts <= rangeEnd) {
+					const k = localDateKey(ev.ts);
+					defrostEdges.set(k, (defrostEdges.get(k) || 0) + 1);
+				}
+				prevDefrostMode = isDef;
+				curMode = ev.val;
+			} else if (ev.kind === 'zw') {
+				zwOn = ev.val;
+			}
+			prevTs = ev.ts;
+		}
+
+		if (prevTs !== null && prevTs < rangeEnd) {
+			const segFrom = Math.max(prevTs, effStart);
+			const segTo = Math.min(rangeEnd, prevTs + 6 * 3600000);
+			if (segTo > segFrom) {
+				if (vdOn) {
+					this._addDurationAcrossDays(totalRunHours, segFrom, segTo, effStart, rangeEnd);
+					if (curMode === 1) {
+						this._addDurationAcrossDays(wwHours, segFrom, segTo, effStart, rangeEnd);
+					} else if (curMode === 6) {
+						this._addDurationAcrossDays(zweHours, segFrom, segTo, effStart, rangeEnd);
+					} else {
+						this._addDurationAcrossDays(hzHours, segFrom, segTo, effStart, rangeEnd);
+					}
+				}
+				if (zwOn && curMode !== 6) {
+					this._addDurationAcrossDays(zweHours, segFrom, segTo, effStart, rangeEnd);
+				}
+			}
+		}
+
+		const avEdges = new Map();
+		let prevAv = false;
+		for (const p of avPts) {
+			const on = this._toBool(p.val);
+			if (on && !prevAv && p.ts >= effStart && p.ts <= rangeEnd) {
+				const k = localDateKey(p.ts);
+				avEdges.set(k, (avEdges.get(k) || 0) + 1);
+			}
+			prevAv = on;
+		}
+		const finalDefrosts = avPts.length > 0 ? avEdges : defrostEdges;
+
+		return { hzHours, wwHours, zweHours, totalRunHours, startEdges, finalDefrosts };
+	}
+
 	async _fetchKpiHistory(days) {
 		const prefix = this._getInstancePrefix();
 		if (!prefix || !this.socket || this._isFetchingKpi || !this._connected) {
@@ -1720,7 +2039,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		const spanDays = Math.max(30, days);
 		const end = Date.now();
 		const start = startOfLocalDay(end - spanDays * 86400000);
-		const histInst = await this._resolveHistoryInstance(prefix);
+		const { historyInstance, extElecOid, extThermalOid } = await this._resolveAdapterContext(prefix);
 		const bucketCount = Math.min(1500, spanDays * 24);
 
 		try {
@@ -1735,8 +2054,11 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				thHzPts,
 				thWwPts,
 				elTotPts,
+				extElPts,
+				extThPts,
 				avPts,
 				vdPts,
+				zwPts,
 				modePts,
 				fwPts,
 			] = await Promise.all([
@@ -1744,7 +2066,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					`${prefix}.Information.01_Temperatures.temperature_outside`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'minmax',
 					bucketCount,
 				),
@@ -1752,7 +2074,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					`${prefix}.Information.05_OperatingHours.hours_compressor1`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'minmax',
 					bucketCount,
 				),
@@ -1760,7 +2082,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					`${prefix}.Information.05_OperatingHours.hours_heating`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'minmax',
 					bucketCount,
 				),
@@ -1768,7 +2090,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					`${prefix}.Information.05_OperatingHours.hours_warmwater`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'minmax',
 					bucketCount,
 				),
@@ -1776,7 +2098,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					`${prefix}.Information.05_OperatingHours.hours_2nd_heat_source1`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'minmax',
 					bucketCount,
 				),
@@ -1784,7 +2106,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					`${prefix}.Information.05_OperatingHours.starts_compressor1`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'minmax',
 					bucketCount,
 				),
@@ -1792,7 +2114,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					`${prefix}.Information.09_ThermalEnergy.thermalenergy_total`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'minmax',
 					bucketCount,
 				),
@@ -1800,7 +2122,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					`${prefix}.Information.09_ThermalEnergy.thermalenergy_heating`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'minmax',
 					bucketCount,
 				),
@@ -1808,7 +2130,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					`${prefix}.Information.09_ThermalEnergy.thermalenergy_warmwater`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'minmax',
 					bucketCount,
 				),
@@ -1816,25 +2138,49 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					`${prefix}.Information.10_Energy.energy_total`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'minmax',
 					bucketCount,
 				),
-				this._queryHistory(`${prefix}.Information.03_Outputs.AVout`, start, end, histInst, 'onchange', 0),
-				this._queryHistory(`${prefix}.Information.03_Outputs.VD1out`, start, end, histInst, 'onchange', 0),
+				this._queryHistory(extElecOid, start, end, historyInstance, 'minmax', bucketCount),
+				this._queryHistory(extThermalOid, start, end, historyInstance, 'minmax', bucketCount),
 				this._queryHistory(
-					`${prefix}.Information.08_OperatingState.WP_BZ_akt`,
+					`${prefix}.Information.03_Outputs.AVout`,
 					start,
 					end,
-					histInst,
+					historyInstance,
 					'onchange',
 					0,
 				),
 				this._queryHistory(
-					`${prefix}.Information.12_SystemInfo.firmware_version`,
+					`${prefix}.Information.03_Outputs.VD1out`,
 					start,
 					end,
-					histInst,
+					historyInstance,
+					'onchange',
+					0,
+				),
+				this._queryHistory(
+					`${prefix}.Information.03_Outputs.ZW1out`,
+					start,
+					end,
+					historyInstance,
+					'onchange',
+					0,
+				),
+				this._queryHistory(
+					`${prefix}.Information.08_OperatingState.WP_BZ_akt`,
+					start,
+					end,
+					historyInstance,
+					'onchange',
+					0,
+				),
+				this._queryHistory(
+					`${prefix}.Information.12_SystemInfo.firmware`,
+					start,
+					end,
+					historyInstance,
 					'onchange',
 					0,
 				),
@@ -1851,6 +2197,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				dayMap.set(key, {
 					key,
 					ts: dayTs,
+					hasData: false,
 					atSum: 0,
 					atCount: 0,
 					atMin: Infinity,
@@ -1872,7 +2219,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			const totalSamples = atPts.length + vdPts.length + modePts.length;
 			for (const p of atPts) {
 				const n = this._toNum(p.val);
-				if (n === null) {
+				if (n === null || p.ts < start) {
 					continue;
 				}
 				if (p.ts < firstTs) {
@@ -1883,6 +2230,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				}
 				const b = dayMap.get(localDateKey(p.ts));
 				if (b) {
+					b.hasData = true;
 					b.atSum += n;
 					b.atCount += 1;
 					if (n < b.atMin) {
@@ -1896,8 +2244,12 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 
 			const calcDailyCounterDeltas = (pts, liveVal, maxDailyVal = 500) => {
 				const combined = pts
+					.filter(p => p.ts >= start - 86400000)
 					.map(p => ({ ts: p.ts, val: this._toNum(p.val) }))
 					.filter(p => p.val !== null && p.val >= 0);
+				if (combined.length === 0) {
+					return new Map();
+				}
 				const liveNum = this._toNum(liveVal);
 				if (liveNum !== null && liveNum >= 0) {
 					combined.push({ ts: end, val: liveNum });
@@ -1942,51 +2294,38 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			const dThHz = calcDailyCounterDeltas(thHzPts, this._values.thermalHz, 600);
 			const dThWw = calcDailyCounterDeltas(thWwPts, this._values.thermalWw, 600);
 			const dElTot = calcDailyCounterDeltas(elTotPts, this._values.energyTotal, 250);
+			const dExtEl = calcDailyCounterDeltas(extElPts, null, 250);
+			const dExtTh = calcDailyCounterDeltas(extThPts, null, 600);
 
-			const calcEdgesAndHours = pts => {
-				const edges = new Map();
-				const hoursMap = new Map();
-				let prevOn = false;
-				let prevTs = null;
-				for (const p of pts) {
-					const on = this._toBool(p.val);
-					const k = localDateKey(p.ts);
-					if (on && !prevOn) {
-						edges.set(k, (edges.get(k) || 0) + 1);
-					}
-					if (prevOn && prevTs !== null && p.ts > prevTs) {
-						const dtH = Math.min(24, (p.ts - prevTs) / 3600000);
-						hoursMap.set(k, (hoursMap.get(k) || 0) + dtH);
-					}
-					prevOn = on;
-					prevTs = p.ts;
-				}
-				return { edges, hoursMap };
-			};
-
-			const avStats = calcEdgesAndHours(avPts);
-			const vdStats = calcEdgesAndHours(vdPts);
+			const rt = this._computeRuntimeAndEvents(vdPts, modePts, avPts, zwPts, start, end);
 
 			for (const [k, b] of dayMap.entries()) {
-				const runH = dRun.get(k) ?? vdStats.hoursMap.get(k) ?? 0;
-				let hzH = dHz.get(k) ?? 0;
-				let wwH = dWw.get(k) ?? 0;
+				const rtTotal = rt.totalRunHours.get(k) ?? 0;
+				const rtHz = rt.hzHours.get(k) ?? 0;
+				const rtWw = rt.wwHours.get(k) ?? 0;
+				const rtZwe = rt.zweHours.get(k) ?? 0;
+
+				const runH = Math.min(24, dRun.get(k) ?? rtTotal);
+				let hzH = dHz.get(k) ?? rtHz;
+				let wwH = dWw.get(k) ?? rtWw;
+				const zweH = Math.min(24, dZwe.get(k) ?? rtZwe);
+
 				if (hzH === 0 && wwH === 0 && runH > 0) {
 					hzH = runH;
-				} else if (hzH + wwH > runH && runH > 0) {
+				} else if (hzH + wwH > 0 && runH > 0 && Math.abs(hzH + wwH - runH) > 0.1) {
 					const scale = runH / (hzH + wwH);
 					hzH *= scale;
 					wwH *= scale;
 				}
 
-				b.runH = runH;
-				b.hzH = hzH;
-				b.wwH = wwH;
-				b.zweH = dZwe.get(k) ?? 0;
-				b.starts = Math.round(dStarts.get(k) ?? vdStats.edges.get(k) ?? 0);
-				b.defrosts = avStats.edges.get(k) || 0;
+				b.runH = Math.min(24, runH);
+				b.hzH = Math.min(24, hzH);
+				b.wwH = Math.min(24 - b.hzH, wwH);
+				b.zweH = zweH;
+				b.starts = Math.round(dStarts.get(k) ?? rt.startEdges.get(k) ?? 0);
+				b.defrosts = rt.finalDefrosts.get(k) || 0;
 
-				const thA = dThTot.get(k) ?? 0;
+				const thA = dExtTh.get(k) ?? dThTot.get(k) ?? 0;
 				const thB = (dThHz.get(k) ?? 0) + (dThWw.get(k) ?? 0);
 				if (thA > 0 && thB > 0) {
 					b.heatMinKwh = Math.min(thA, thB);
@@ -1996,7 +2335,11 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					b.heatMinKwh = val;
 					b.heatMaxKwh = val;
 				}
-				b.elecKwh = dElTot.get(k) ?? 0;
+				b.elecKwh = dExtEl.get(k) ?? dElTot.get(k) ?? 0;
+
+				if (b.runH > 0 || b.starts > 0 || b.defrosts > 0 || b.heatMinKwh > 0 || b.elecKwh > 0) {
+					b.hasData = true;
+				}
 			}
 
 			this._dailyBuckets = Array.from(dayMap.values());
@@ -2226,13 +2569,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			r.ovRun7.innerHTML = `${Math.round(s7.runH)}<small>h</small>`;
 		}
 		if (r.ovRun7Sub) {
-			r.ovRun7Sub.textContent = `davon Warmwasser ${Math.round(s7.wwH)} h`;
+			r.ovRun7Sub.textContent = `davon Warmwasser ${this._fmtDe(s7.wwH, 1, 'h')}`;
 		}
 		if (r.ovRun30) {
 			r.ovRun30.innerHTML = `${Math.round(s30.runH)}<small>h</small>`;
 		}
 		if (r.ovRun30Sub) {
-			r.ovRun30Sub.textContent = `davon Warmwasser ${Math.round(s30.wwH)} h`;
+			r.ovRun30Sub.textContent = `davon Warmwasser ${this._fmtDe(s30.wwH, 1, 'h')}`;
 		}
 		this._renderSparkBars(
 			r.sparkRun,
@@ -2281,13 +2624,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		);
 
 		if (r.ovHeat7) {
-			r.ovHeat7.innerHTML = `${Math.round(s7.heatMin)}<small>kWh</small>`;
+			r.ovHeat7.innerHTML = s7.heatMin > 0 ? `${Math.round(s7.heatMin)}<small>kWh</small>` : '–';
 		}
 		if (r.ovHeat7Sub) {
 			r.ovHeat7Sub.textContent = s7.heatMax > s7.heatMin + 2 ? `bis ${Math.round(s7.heatMax)} kWh` : '';
 		}
 		if (r.ovHeat30) {
-			r.ovHeat30.innerHTML = `${Math.round(s30.heatMin)}<small>kWh</small>`;
+			r.ovHeat30.innerHTML = s30.heatMin > 0 ? `${Math.round(s30.heatMin)}<small>kWh</small>` : '–';
 		}
 		if (r.ovHeat30Sub) {
 			r.ovHeat30Sub.textContent = s30.heatMax > s30.heatMin + 2 ? `bis ${Math.round(s30.heatMax)} kWh` : '';
@@ -2300,10 +2643,10 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		);
 
 		if (r.ovElec7) {
-			r.ovElec7.innerHTML = `${Math.round(s7.elec)}<small>kWh</small>`;
+			r.ovElec7.innerHTML = s7.elec > 0 ? `${Math.round(s7.elec)}<small>kWh</small>` : '–';
 		}
 		if (r.ovElec30) {
-			r.ovElec30.innerHTML = `${Math.round(s30.elec)}<small>kWh</small>`;
+			r.ovElec30.innerHTML = s30.elec > 0 ? `${Math.round(s30.elec)}<small>kWh</small>` : '–';
 		}
 		this._renderSparkBars(
 			r.sparkElec,
@@ -2312,8 +2655,10 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			'#4f46e5',
 		);
 
+		const cop7Val = s7.copMin ?? this._toNum(v.cop7d) ?? this._toNum(v.copToday);
+		const cop30Val = s30.copMin ?? this._toNum(v.copMonth) ?? this._toNum(v.copYear);
 		if (r.ovCop7) {
-			r.ovCop7.textContent = this._fmtDe(s7.copMin, 2);
+			r.ovCop7.textContent = this._fmtDe(cop7Val, 2);
 		}
 		if (r.ovCop7Sub) {
 			r.ovCop7Sub.textContent =
@@ -2322,7 +2667,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					: '';
 		}
 		if (r.ovCop30) {
-			r.ovCop30.textContent = this._fmtDe(s30.copMin, 2);
+			r.ovCop30.textContent = this._fmtDe(cop30Val, 2);
 		}
 		if (r.ovCop30Sub) {
 			r.ovCop30Sub.textContent =
@@ -2379,7 +2724,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			r.ovFwTrack.replaceChildren(frag);
 		}
 		if (r.ovGapInfo) {
-			const activeDays = last30.filter(b => b.atCount > 0 || b.runH > 0).length;
+			const activeDays = last30.filter(b => b.hasData).length;
 			r.ovGapInfo.textContent = `${activeDays} von ${last30.length} Tagen mit History-Daten erfasst`;
 		}
 	}
@@ -2448,7 +2793,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 
 	_drawTimeAxis(ctx, padL, plotW, topY, start, end, isDark) {
 		const span = end - start;
-		const ticks = Math.max(3, Math.floor(plotW / 95));
+		const ticks = Math.max(3, Math.floor(plotW / 100));
 		const stepsMin = [15, 30, 60, 120, 240, 360, 720, 1440, 2880, 4320];
 		const rawMin = span / 60000 / ticks;
 		const stepMs = (stepsMin.find(m => m >= rawMin) || 4320) * 60000;
@@ -2467,8 +2812,8 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				this._tsHours >= 168 || midnight
 					? `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.`
 					: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-			ctx.fillStyle = midnight ? (isDark ? '#f1f5f9' : '#1c1917') : isDark ? '#94a3b8' : '#78716c';
-			ctx.font = midnight ? 'bold 10.5px sans-serif' : '10.5px sans-serif';
+			ctx.fillStyle = midnight ? (isDark ? '#e2e8f0' : '#1c1917') : isDark ? '#94a3b8' : '#78716c';
+			ctx.font = midnight ? '600 10.5px sans-serif' : '10.5px sans-serif';
 			ctx.fillText(lbl, x, topY);
 		}
 	}
@@ -2480,10 +2825,10 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			return;
 		}
 		const isDark = this._isDarkVisual();
-		const gridCol = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(28,25,23,0.09)';
+		const gridCol = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(28,25,23,0.08)';
 		const axisCol = isDark ? '#94a3b8' : '#78716c';
-		const padL = 38;
-		const padR = 12;
+		const padL = 36;
+		const padR = 16;
 		const span = end - start;
 
 		// 1. Temperaturen (°C)
@@ -2491,8 +2836,8 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			const cTemp = this._prepCanvas(r.tsCanvasTemp);
 			if (cTemp) {
 				const { ctx, w, h } = cTemp;
-				const padT = 8;
-				const padB = 20;
+				const padT = 22;
+				const padB = 24;
 				const plotW = w - padL - padR;
 				const plotH = h - padT - padB;
 				const xFor = ts => padL + ((ts - start) / span) * plotW;
@@ -2516,15 +2861,20 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					minV = 0;
 					maxV = 60;
 				}
-				const yMin = Math.floor((minV - 2) / 5) * 5;
-				const yMax = Math.ceil((maxV + 2) / 5) * 5;
-				const yStep = yMax - yMin > 40 ? 20 : yMax - yMin > 20 ? 10 : 5;
+				const rawSpan = Math.max(10, maxV - minV);
+				const yStep = rawSpan > 48 ? 20 : rawSpan > 22 ? 10 : 5;
+				const yMin = Math.floor((minV - 1) / yStep) * yStep;
+				const yMax = Math.ceil((maxV + 1) / yStep) * yStep;
 				const yFor = v => padT + plotH - ((v - yMin) / Math.max(1, yMax - yMin)) * plotH;
 
-				ctx.strokeStyle = gridCol;
 				ctx.fillStyle = axisCol;
 				ctx.font = '10.5px sans-serif';
 				ctx.textAlign = 'right';
+				ctx.textBaseline = 'top';
+				ctx.fillText('°C', padL - 7, 4);
+
+				ctx.strokeStyle = gridCol;
+				ctx.lineWidth = 1;
 				ctx.textBaseline = 'middle';
 				for (let v = yMin; v <= yMax; v += yStep) {
 					const y = Math.round(yFor(v)) + 0.5;
@@ -2532,13 +2882,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					ctx.moveTo(padL, y);
 					ctx.lineTo(padL + plotW, y);
 					ctx.stroke();
-					ctx.fillText(String(v), padL - 6, y);
+					ctx.fillText(String(v), padL - 7, y);
 				}
-				this._drawTimeAxis(ctx, padL, plotW, padT + plotH + 4, start, end, isDark);
+				this._drawTimeAxis(ctx, padL, plotW, padT + plotH + 6, start, end, isDark);
 
 				ctx.save();
 				ctx.beginPath();
-				ctx.rect(padL, padT, plotW, plotH);
+				ctx.rect(padL, padT - 2, plotW, plotH + 4);
 				ctx.clip();
 
 				for (const s of TEMP_SERIES) {
@@ -2552,6 +2902,8 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					ctx.beginPath();
 					ctx.strokeStyle = s.color;
 					ctx.lineWidth = s.width;
+					ctx.lineJoin = 'round';
+					ctx.lineCap = 'round';
 					ctx.setLineDash(s.dashed ? [4, 4] : []);
 					ctx.moveTo(xFor(pts[0].ts), yFor(pts[0].val));
 					for (let i = 1; i < pts.length; i++) {
@@ -2562,11 +2914,12 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				}
 
 				if (this._tsHoverX !== null) {
-					ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.45)' : 'rgba(28,25,23,0.4)';
+					ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.4)' : 'rgba(28,25,23,0.35)';
+					ctx.lineWidth = 1;
 					ctx.setLineDash([3, 3]);
 					ctx.beginPath();
-					ctx.moveTo(this._tsHoverX, padT);
-					ctx.lineTo(this._tsHoverX, padT + plotH);
+					ctx.moveTo(this._tsHoverX + 0.5, padT);
+					ctx.lineTo(this._tsHoverX + 0.5, padT + plotH);
 					ctx.stroke();
 					ctx.setLineDash([]);
 				}
@@ -2579,8 +2932,8 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			const cFreq = this._prepCanvas(r.tsCanvasFreq);
 			if (cFreq) {
 				const { ctx, w, h } = cFreq;
-				const padT = 8;
-				const padB = 20;
+				const padT = 20;
+				const padB = 22;
 				const plotW = w - padL - padR;
 				const plotH = h - padT - padB;
 				const xFor = ts => padL + ((ts - start) / span) * plotW;
@@ -2589,10 +2942,14 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				const yMax = Math.ceil(maxF / 20) * 20;
 				const yFor = v => padT + plotH - (Math.max(0, v) / yMax) * plotH;
 
-				ctx.strokeStyle = gridCol;
 				ctx.fillStyle = axisCol;
 				ctx.font = '10.5px sans-serif';
 				ctx.textAlign = 'right';
+				ctx.textBaseline = 'top';
+				ctx.fillText('Hz', padL - 7, 3);
+
+				ctx.strokeStyle = gridCol;
+				ctx.lineWidth = 1;
 				ctx.textBaseline = 'middle';
 				for (let v = 0; v <= yMax; v += 20) {
 					const y = Math.round(yFor(v)) + 0.5;
@@ -2600,9 +2957,9 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					ctx.moveTo(padL, y);
 					ctx.lineTo(padL + plotW, y);
 					ctx.stroke();
-					ctx.fillText(String(v), padL - 6, y);
+					ctx.fillText(String(v), padL - 7, y);
 				}
-				this._drawTimeAxis(ctx, padL, plotW, padT + plotH + 4, start, end, isDark);
+				this._drawTimeAxis(ctx, padL, plotW, padT + plotH + 5, start, end, isDark);
 
 				ctx.save();
 				ctx.beginPath();
@@ -2612,8 +2969,9 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				const pts = this._tsData.freq;
 				if (pts.length > 0) {
 					ctx.beginPath();
-					ctx.strokeStyle = '#2563eb';
+					ctx.strokeStyle = '#3b82f6';
 					ctx.lineWidth = 1.8;
+					ctx.lineJoin = 'round';
 					ctx.moveTo(xFor(pts[0].ts), yFor(pts[0].val));
 					for (let i = 1; i < pts.length; i++) {
 						ctx.lineTo(xFor(pts[i].ts), yFor(pts[i].val));
@@ -2622,11 +2980,12 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				}
 
 				if (this._tsHoverX !== null) {
-					ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.45)' : 'rgba(28,25,23,0.4)';
+					ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.4)' : 'rgba(28,25,23,0.35)';
+					ctx.lineWidth = 1;
 					ctx.setLineDash([3, 3]);
 					ctx.beginPath();
-					ctx.moveTo(this._tsHoverX, padT);
-					ctx.lineTo(this._tsHoverX, padT + plotH);
+					ctx.moveTo(this._tsHoverX + 0.5, padT);
+					ctx.lineTo(this._tsHoverX + 0.5, padT + plotH);
 					ctx.stroke();
 					ctx.setLineDash([]);
 				}
@@ -2638,18 +2997,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		if (this._visibleTracks.sig) {
 			const cSig = this._prepCanvas(r.tsCanvasSig);
 			if (cSig) {
-				const { ctx, w, h } = cSig;
-				const padT = 22;
-				const padB = 20;
+				const { ctx, w } = cSig;
 				const plotW = w - padL - padR;
-				const plotH = h - padT - padB;
 				const xFor = ts => padL + ((ts - start) / span) * plotW;
+				const totalBarsH = SIGNAL_ROWS.length * SIG_BAR_H + (SIGNAL_ROWS.length - 1) * SIG_ROW_GAP;
+				const trackBg = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(28,25,23,0.07)';
 
-				this._drawTimeAxis(ctx, padL, plotW, padT + plotH + 4, start, end, isDark);
-
-				const rowH = 15;
-				const rowGap = Math.max(3, (plotH - SIGNAL_ROWS.length * rowH) / (SIGNAL_ROWS.length - 1));
-				const trackBg = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(28,25,23,0.08)';
+				this._drawTimeAxis(ctx, padL, plotW, SIG_PAD_TOP + totalBarsH + 8, start, end, isDark);
 
 				const rowData = [
 					{ pts: this._tsData.vd1, live: this._toBool(this._values.vd1) ? 1 : 0 },
@@ -2661,10 +3015,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 
 				for (let idx = 0; idx < SIGNAL_ROWS.length; idx++) {
 					const meta = SIGNAL_ROWS[idx];
-					const y = padT + idx * (rowH + rowGap);
+					const y = SIG_PAD_TOP + idx * (SIG_BAR_H + SIG_ROW_GAP);
 
+					ctx.save();
+					roundRectPath(ctx, padL, y, plotW, SIG_BAR_H, 4);
 					ctx.fillStyle = trackBg;
-					ctx.fillRect(padL, y, plotW, rowH);
+					ctx.fill();
+					ctx.clip();
 
 					const ivs = this._buildIntervals(rowData[idx].pts, rowData[idx].live, start, end);
 					for (const iv of ivs) {
@@ -2675,27 +3032,30 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 						if (meta.isMode) {
 							const m = MODE_META[iv.val] || MODE_META[5];
 							ctx.fillStyle = m.color;
-							ctx.fillRect(x1, y, bw, rowH);
-							if (bw > 22) {
+							ctx.fillRect(x1, y, bw + 0.5, SIG_BAR_H);
+							if (bw > 24) {
 								ctx.fillStyle = m.textColor;
-								ctx.font = 'bold 10px sans-serif';
+								ctx.font = '600 10.5px sans-serif';
 								ctx.textAlign = 'center';
 								ctx.textBaseline = 'middle';
-								ctx.fillText(String(iv.val), x1 + bw / 2, y + rowH / 2 + 0.5);
+								ctx.fillText(String(iv.val), x1 + bw / 2, y + SIG_BAR_H / 2 + 0.5);
 							}
 						} else if (iv.val === 1) {
 							ctx.fillStyle = meta.color;
-							ctx.fillRect(x1, y, bw, rowH);
+							roundRectPath(ctx, x1, y, bw, SIG_BAR_H, Math.min(3, bw / 2));
+							ctx.fill();
 						}
 					}
+					ctx.restore();
 				}
 
 				if (this._tsHoverX !== null) {
-					ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.45)' : 'rgba(28,25,23,0.4)';
+					ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.4)' : 'rgba(28,25,23,0.35)';
+					ctx.lineWidth = 1;
 					ctx.setLineDash([3, 3]);
 					ctx.beginPath();
-					ctx.moveTo(this._tsHoverX, padT);
-					ctx.lineTo(this._tsHoverX, padT + plotH);
+					ctx.moveTo(this._tsHoverX + 0.5, SIG_PAD_TOP);
+					ctx.lineTo(this._tsHoverX + 0.5, SIG_PAD_TOP + totalBarsH);
 					ctx.stroke();
 					ctx.setLineDash([]);
 				}
@@ -2754,8 +3114,8 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		const canvasRect = refCanvas.getBoundingClientRect();
 		const wrapRect = r.tsChartWrap.getBoundingClientRect();
 		const x = ev.clientX - canvasRect.left;
-		const padL = 38;
-		const padR = 12;
+		const padL = 36;
+		const padR = 16;
 		const plotW = canvasRect.width - padL - padR;
 
 		if (x < padL || x > padL + plotW) {
@@ -2795,7 +3155,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		if (this._isFreqAvailable()) {
 			const fVal = this._lookupAt(this._tsData.freq, ts, false);
 			if (fVal !== null) {
-				frag.appendChild(this._makeTtRow('#2563eb', 'Verdichter', `${Math.round(fVal)} Hz`));
+				frag.appendChild(this._makeTtRow('#3b82f6', 'Verdichter', `${Math.round(fVal)} Hz`));
 			}
 		}
 
@@ -2810,9 +3170,9 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		const relX = ev.clientX - wrapRect.left;
 		const relY = ev.clientY - wrapRect.top;
 		const ttW = r.tsTooltip.offsetWidth || 200;
-		const left = relX + 14 + ttW > wrapRect.width - 8 ? relX - ttW - 14 : relX + 14;
+		const left = relX > wrapRect.width * 0.58 || relX + 16 + ttW > wrapRect.width - 8 ? relX - ttW - 16 : relX + 16;
 		r.tsTooltip.style.left = `${Math.max(8, left).toFixed(0)}px`;
-		r.tsTooltip.style.top = `${Math.max(8, relY - 16).toFixed(0)}px`;
+		r.tsTooltip.style.top = `${Math.max(8, Math.min(wrapRect.height - 130, relY - 16)).toFixed(0)}px`;
 	}
 
 	_makeTtRow(color, label, valText) {
@@ -2872,7 +3232,13 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 	/* ==================== ANSICHT 3: KENNZAHLEN RENDERING ==================== */
 	_getGroupedKpiBuckets() {
 		const days = this._kpiDays || 30;
-		const slice = this._dailyBuckets.slice(-days);
+		let slice = this._dailyBuckets.slice(-days);
+
+		const firstDataIdx = slice.findIndex(b => b.hasData);
+		if (firstDataIdx > 0) {
+			slice = slice.slice(firstDataIdx);
+		}
+
 		if (this._kpiGroupBy === 'day') {
 			return slice.map(b => {
 				const d = new Date(b.ts);
@@ -2946,21 +3312,29 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 
 	_renderKpisView() {
 		const r = this._refs;
+		const v = this._values;
 		const buckets = this._getGroupedKpiBuckets();
 		const sum = this._summarizeBuckets(buckets);
+
+		const fallbackCop =
+			(this._kpiDays || 30) <= 7
+				? (this._toNum(v.cop7d) ?? this._toNum(v.copToday))
+				: (this._kpiDays || 30) <= 31
+					? (this._toNum(v.copMonth) ?? this._toNum(v.copYear))
+					: this._toNum(v.copYear);
 
 		if (r.ksCop) {
 			const copTxt =
 				sum.copMax !== null && sum.copMin !== null && sum.copMax > sum.copMin + 0.05
 					? `${this._fmtDe(sum.copMin, 2)} bis ${this._fmtDe(sum.copMax, 2)}`
-					: this._fmtDe(sum.copMin, 2);
+					: this._fmtDe(sum.copMin ?? fallbackCop, 2);
 			r.ksCop.textContent = copTxt;
 		}
 		if (r.ksRuntime) {
-			r.ksRuntime.innerHTML = `${Math.round(sum.runH)}<small> h</small>`;
+			r.ksRuntime.innerHTML = `${this._fmtDe(sum.runH, 1)}<small> h</small>`;
 		}
 		if (r.ksRuntimeSub) {
-			r.ksRuntimeSub.textContent = `Laufzeit (davon WW ${Math.round(sum.wwH)} h)`;
+			r.ksRuntimeSub.textContent = `Laufzeit (davon WW ${this._fmtDe(sum.wwH, 1, 'h')})`;
 		}
 		if (r.ksStarts) {
 			r.ksStarts.textContent = String(sum.starts);
@@ -2972,17 +3346,28 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			r.ksZwe.innerHTML = `${this._fmtDe(sum.zweH, 1)}<small> h</small>`;
 		}
 		if (r.ksHeat) {
-			const hTxt =
-				sum.heatMax > sum.heatMin + 2
-					? `${Math.round(sum.heatMin)} bis ${Math.round(sum.heatMax)}`
-					: `${Math.round(sum.heatMin)}`;
-			r.ksHeat.innerHTML = `${hTxt}<small> kWh</small>`;
+			if (sum.heatMin > 0) {
+				const hTxt =
+					sum.heatMax > sum.heatMin + 2
+						? `${Math.round(sum.heatMin)} bis ${Math.round(sum.heatMax)}`
+						: `${Math.round(sum.heatMin)}`;
+				r.ksHeat.innerHTML = `${hTxt}<small> kWh</small>`;
+			} else {
+				r.ksHeat.textContent = '–';
+			}
 		}
 		if (r.ksElec) {
-			r.ksElec.innerHTML = `${Math.round(sum.elec)}<small> kWh</small>`;
+			r.ksElec.innerHTML = sum.elec > 0 ? `${Math.round(sum.elec)}<small> kWh</small>` : '–';
 		}
 		if (r.ksAt) {
 			r.ksAt.innerHTML = `${this._fmtDe(sum.atAvg, 1)}<small> °C</small>`;
+		}
+		if (r.ksCoverageHint) {
+			const days = this._kpiDays || 30;
+			r.ksCoverageHint.textContent =
+				buckets.length > 0 && buckets.length < days && this._kpiGroupBy === 'day'
+					? `Daten ab ${buckets[0].label} (${buckets.length} Tage)`
+					: `${buckets.length} Zeiträume`;
 		}
 
 		if (this._viewMode === 'table') {
@@ -2999,10 +3384,10 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			return;
 		}
 		const isDark = this._isDarkVisual();
-		const gridCol = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(28,25,23,0.09)';
+		const gridCol = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(28,25,23,0.08)';
 		const axisCol = isDark ? '#94a3b8' : '#78716c';
 		const padL = 34;
-		const padR = 12;
+		const padR = 14;
 
 		const drawXLabels = (ctx, plotW, yPos) => {
 			const slotW = plotW / n;
@@ -3040,7 +3425,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				}
 			}
 			const minT = allTemps.length ? Math.floor(Math.min(0, ...allTemps) / 5) * 5 : 0;
-			const maxT = allTemps.length ? Math.ceil(Math.max(20, ...allTemps) / 5) * 5 : 25;
+			const maxT = allTemps.length ? Math.ceil(Math.max(15, ...allTemps) / 5) * 5 : 20;
 			const yFor = v => padT + plotH - ((v - minT) / Math.max(1, maxT - minT)) * plotH;
 
 			ctx.strokeStyle = gridCol;
@@ -3080,13 +3465,14 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					ctx.lineTo(x, yFor(p.min));
 				}
 				ctx.closePath();
-				ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.24)' : 'rgba(120, 113, 108, 0.2)';
+				ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(120, 113, 108, 0.18)';
 				ctx.fill();
 			}
 
 			ctx.beginPath();
 			ctx.strokeStyle = isDark ? '#f1f5f9' : '#1c1917';
-			ctx.lineWidth = 1.7;
+			ctx.lineWidth = 1.8;
+			ctx.lineJoin = 'round';
 			let started = false;
 			for (let i = 0; i < n; i++) {
 				const v = buckets[i].atAvg;
@@ -3104,7 +3490,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			ctx.stroke();
 
 			if (this._kpiHoverIdx !== null && this._kpiHoverIdx < n) {
-				ctx.fillStyle = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(28,25,23,0.07)';
+				ctx.fillStyle = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(28,25,23,0.06)';
 				ctx.fillRect(padL + this._kpiHoverIdx * slotW, padT, slotW, plotH);
 			}
 		}
@@ -3118,18 +3504,18 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			const plotW = w - padL - padR;
 			const plotH = h - padT - padB;
 			const slotW = plotW / n;
-			const barW = Math.max(3, Math.min(24, slotW * 0.55));
+			const barW = Math.max(4, Math.min(34, slotW * 0.45));
 
-			const maxH = Math.max(10, ...buckets.map(b => b.hzH + b.wwH + b.zweH));
-			const yMax = Math.ceil(maxH / 5) * 5;
-			const yFor = v => padT + plotH - (v / yMax) * plotH;
+			const maxH = Math.max(6, ...buckets.map(b => b.hzH + b.wwH + b.zweH));
+			const yMax = this._kpiGroupBy === 'day' ? Math.min(24, Math.ceil(maxH / 4) * 4) : Math.ceil(maxH / 10) * 10;
+			const yFor = v => padT + plotH - (Math.min(yMax, v) / Math.max(1, yMax)) * plotH;
 
 			ctx.strokeStyle = gridCol;
 			ctx.fillStyle = axisCol;
 			ctx.font = '10px sans-serif';
 			ctx.textAlign = 'right';
 			ctx.textBaseline = 'middle';
-			const step = yMax > 20 ? 10 : 5;
+			const step = yMax > 40 ? 20 : yMax > 16 ? 6 : 4;
 			for (let v = 0; v <= yMax; v += step) {
 				const y = Math.round(yFor(v)) + 0.5;
 				ctx.beginPath();
@@ -3146,12 +3532,12 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				let curY = padT + plotH;
 
 				if (this._kpiHoverIdx === i) {
-					ctx.fillStyle = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(28,25,23,0.07)';
+					ctx.fillStyle = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(28,25,23,0.06)';
 					ctx.fillRect(padL + i * slotW, padT, slotW, plotH);
 				}
 
 				const segs = [
-					{ val: b.hzH, color: '#2563eb' },
+					{ val: b.hzH, color: '#3b82f6' },
 					{ val: b.wwH, color: '#ea580c' },
 					{ val: b.zweH, color: '#eab308' },
 				];
@@ -3159,9 +3545,10 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 					if (seg.val <= 0) {
 						continue;
 					}
-					const bh = (seg.val / yMax) * plotH;
+					const bh = (seg.val / Math.max(1, yMax)) * plotH;
 					ctx.fillStyle = seg.color;
-					ctx.fillRect(x, curY - bh, barW, bh);
+					roundRectPath(ctx, x, curY - bh, barW, bh, 3);
+					ctx.fill();
 					curY -= bh;
 				}
 			}
@@ -3176,11 +3563,11 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			const plotW = w - padL - padR;
 			const plotH = h - padT - padB;
 			const slotW = plotW / n;
-			const singleW = Math.max(2.5, Math.min(14, slotW * 0.34));
+			const singleW = Math.max(3, Math.min(20, slotW * 0.22));
 
 			const maxC = Math.max(4, ...buckets.map(b => Math.max(b.starts, b.defrosts)));
 			const yMax = Math.ceil(maxC / 2) * 2;
-			const yFor = v => padT + plotH - (v / yMax) * plotH;
+			const yFor = v => padT + plotH - (v / Math.max(1, yMax)) * plotH;
 
 			ctx.strokeStyle = gridCol;
 			ctx.fillStyle = axisCol;
@@ -3203,19 +3590,21 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				const cx = padL + (i + 0.5) * slotW;
 
 				if (this._kpiHoverIdx === i) {
-					ctx.fillStyle = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(28,25,23,0.07)';
+					ctx.fillStyle = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(28,25,23,0.06)';
 					ctx.fillRect(padL + i * slotW, padT, slotW, plotH);
 				}
 
 				if (b.starts > 0) {
 					const bh = (b.starts / yMax) * plotH;
 					ctx.fillStyle = '#ec4899';
-					ctx.fillRect(cx - singleW - 1, padT + plotH - bh, singleW, bh);
+					roundRectPath(ctx, cx - singleW - 1.5, padT + plotH - bh, singleW, bh, 3);
+					ctx.fill();
 				}
 				if (b.defrosts > 0) {
 					const bh = (b.defrosts / yMax) * plotH;
 					ctx.fillStyle = '#10b981';
-					ctx.fillRect(cx + 1, padT + plotH - bh, singleW, bh);
+					roundRectPath(ctx, cx + 1.5, padT + plotH - bh, singleW, bh, 3);
+					ctx.fill();
 				}
 			}
 		}
@@ -3231,7 +3620,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		const wRect = r.kpiChartWrap.getBoundingClientRect();
 		const x = ev.clientX - cRect.left;
 		const padL = 34;
-		const padR = 12;
+		const padR = 14;
 		const plotW = cRect.width - padL - padR;
 
 		if (x < padL || x > padL + plotW) {
@@ -3256,13 +3645,22 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		frag.appendChild(head);
 
 		frag.appendChild(this._makeTtRow('#94a3b8', 'Außen Ø', this._fmtDe(b.atAvg, 1, '°C')));
-		frag.appendChild(this._makeTtRow('#2563eb', 'Heizen', this._fmtDe(b.hzH, 1, 'h')));
+		frag.appendChild(this._makeTtRow('#3b82f6', 'Heizen', this._fmtDe(b.hzH, 1, 'h')));
 		frag.appendChild(this._makeTtRow('#ea580c', 'Warmwasser', this._fmtDe(b.wwH, 1, 'h')));
+		if (b.zweH > 0) {
+			frag.appendChild(this._makeTtRow('#eab308', 'Heizstab', this._fmtDe(b.zweH, 1, 'h')));
+		}
 		frag.appendChild(this._makeTtRow('#ec4899', 'Starts', String(b.starts)));
 		frag.appendChild(this._makeTtRow('#10b981', 'Abtauungen', String(b.defrosts)));
-		frag.appendChild(
-			this._makeTtRow('#15803d', 'Wärme / Strom', `${Math.round(b.heatMinKwh)} / ${Math.round(b.elecKwh)} kWh`),
-		);
+		if (b.heatMinKwh > 0 || b.elecKwh > 0) {
+			frag.appendChild(
+				this._makeTtRow(
+					'#15803d',
+					'Wärme / Strom',
+					`${Math.round(b.heatMinKwh)} / ${Math.round(b.elecKwh)} kWh`,
+				),
+			);
+		}
 		if (cop !== null) {
 			frag.appendChild(this._makeTtRow('#d97706', 'Arbeitszahl', this._fmtDe(cop, 2)));
 		}
@@ -3272,9 +3670,9 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 		const relX = ev.clientX - wRect.left;
 		const relY = ev.clientY - wRect.top;
 		const ttW = r.kpiTooltip.offsetWidth || 200;
-		const left = relX + 14 + ttW > wRect.width - 8 ? relX - ttW - 14 : relX + 14;
+		const left = relX > wRect.width * 0.58 || relX + 16 + ttW > wRect.width - 8 ? relX - ttW - 16 : relX + 16;
 		r.kpiTooltip.style.left = `${Math.max(8, left).toFixed(0)}px`;
-		r.kpiTooltip.style.top = `${Math.max(8, relY - 16).toFixed(0)}px`;
+		r.kpiTooltip.style.top = `${Math.max(8, Math.min(wRect.height - 140, relY - 16)).toFixed(0)}px`;
 	}
 
 	_renderKpiTable(buckets) {
@@ -3300,8 +3698,8 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 				<td>${this._fmtDe(b.zweH, 1, 'h')}</td>
 				<td>${b.starts}</td>
 				<td>${b.defrosts}</td>
-				<td>${this._fmtDe(b.heatMinKwh, 1, 'kWh')}</td>
-				<td>${this._fmtDe(b.elecKwh, 1, 'kWh')}</td>
+				<td>${b.heatMinKwh > 0 ? this._fmtDe(b.heatMinKwh, 1, 'kWh') : '–'}</td>
+				<td>${b.elecKwh > 0 ? this._fmtDe(b.elecKwh, 1, 'kWh') : '–'}</td>
 				<td>${this._fmtDe(cop, 2)}</td>
 			`;
 			tbody.appendChild(tr);
@@ -3333,6 +3731,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			this._syncToolbarState();
 		}
 
+		this._updateLegendLiveValues();
 		this._renderOverviewView();
 		void this._loadAllData(false);
 	}
