@@ -103,8 +103,22 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+### 2.6.0 (2026-12-10)
 
-### **WORK IN PROGRESS**
+- Added new switchable `@iobroker/web-components` widget `<luxtronik-dta-analytics>` (`admin/webcomponents/luxtronik-dta-analytics.js`, `.json`) inspired by DTA analytics dashboards:
+    - **Three switchable views:** **Overview** (current temperatures/status, 7-day vs. 30-day KPI cards with sparklines, and firmware history timeline from `Information.12_SystemInfo.firmware`), **Time Series** (synchronized temperature `°C` curves with live legend values, auto-hidden/optional compressor `Hz`, and pixel-aligned rounded binary/operating-mode signal bars with hover crosshair, tooltip, and table toggle), and **KPIs / Statistics** (daily, weekly, or monthly charts and tables with auto-trimmed empty leading days for outside temperature min/avg/max, midnight-split stacked heating/DHW/ZWE runtime hours, starts, defrosts, energy, and COP)
+    - **External & internal switch control:** Supports switching views via an external ioBroker datapoint (`viewStateDp` accepting `0/1/2`, `boolean`, or view names with optional two-way sync via `syncViewState`) as well as a compact internal switch bar (`showSwitchBar`), track toggles (`°C`, `Hz`, `Signale`), and selectable card themes (`transparent`, `warm-light`, `dark-slate`)
+    - **Clean history querying:** Pre-checks and caches `common.custom[historyInstance].enabled` before calling `getHistory()` to avoid `No Data` log spam for unlogged states, and automatically includes configured external COP meters (`cop_oid_power_total`, `cop_oid_thermal_total`)
+- Improved live power (`Thermisch`, `Elektrisch`) and `COP Live` calculation in `<luxtronik-hydraulics-flow-extended>` (`admin/webcomponents/luxtronik-hydraulics-flow-extended.js`, `.json`):
+    - Added live thermal power calculation from actual WP/heat-meter flow rate (`flowRateDp`, `heat_amount_flow_rate`, or optional `primaryFlowLph`) and temperature spread (`ΔT`), avoiding inflated estimates from secondary manifold flow sums
+    - Automatically reads configured adapter PV heat pump power (`pv_wp_power_dp`, `pv_status_json.surplus.wpPowerW`) and external COP/energy meters (`cop_oid_power_total`, `cop_oid_thermal_total`) from `system.adapter.<instance>` with tick-anchored cumulative meter delta smoothing, plus optional widget overrides (`elecPowerDp`, `thermalPowerDp`)
+- Improved tablet and narrow-tile layout in `<luxtronik-hydraulics-flow-extended>`: added CSS `@container` breakpoints, wrapped footer rows to prevent text overlap, preserved readable diagram scaling with horizontal scroll, and added `hideEnergyFooterOnTablet` to automatically hide the bottom energy footer on tablets and compact tiles
+
+### 2.5.1 (2026-12-10)
+
+- Release issue
+
+### 2.5.0 (2026-12-10)
 
 - Added new switchable `@iobroker/web-components` widget `<luxtronik-dta-analytics>` (`admin/webcomponents/luxtronik-dta-analytics.js`, `.json`) inspired by DTA analytics dashboards:
     - **Three switchable views:** **Overview** (current temperatures/status, 7-day vs. 30-day KPI cards with sparklines, and firmware history timeline), **Time Series** (synchronized temperature `°C`, auto-hidden/optional compressor `Hz`, and binary/operating-mode signal tracks with hover crosshair, tooltip, and table toggle), and **KPIs / Statistics** (daily, weekly, or monthly charts and tables for outside temperature min/avg/max, stacked heating/DHW/ZWE runtime hours, starts, defrosts, energy, and COP)
@@ -131,45 +145,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Enforced a true rolling 7-calendar-day window in `costManager.ts` (pruning stale entries after multi-day pauses) and avoided touching leftover actor relays during ZIP stop in non-actor modes
 - Fixed Web Component edge cases (`luxtronik-base.js`, `luxtronik-history-chart.js`, `luxtronik-cycle-timeline.js`): added subscription sequence guards against stale `getState()` responses, fixed `requestAnimationFrame` hover throttling and light/dark theme contrast in `<luxtronik-history-chart>`, cleared cached series on instance change, and fixed Track-3 resubscription on socket change and sliding-window segment clamping in `<luxtronik-cycle-timeline>`
 - Expanded automated regression test suite (`src/main.test.ts`) to cover mapping validation, placeholder ID blocking, `V2.90.1` write allowance, custom factor parsing, `opStateHotWaterString`, ZIP mode-switch safety, and `costManager.ts` rollback & 7-day pruning
-
-### 2.3.5 (2026-12-09)
-
-_Backend Bug Fixes & Hardening_
-
-- **Enforced parameter bounds before scaling (`src/main.ts`):** Added `definition.min` / `definition.max` validation to both `syncConfigValue()` and manual `onStateChange()` writes so out-of-range inputs (e.g. `heating_temperature = 99` with `max: 20`) are rejected before scaling and never forwarded to the heat pump.
-- **Atomic & resilient cost accounting (`src/costManager.ts`):**
-    - Implemented two-phase state writes (`data` before `reference`) with LIFO rollback on write failures so failed database writes never advance meter references or lose cost increments.
-    - Strictly separated missing meter readings (`null`) from genuine `0` values, preserving existing references across transient gaps instead of charging inflated deltas on recovery.
-    - Replaced implicit 100% PV assumption during active PV boosts with an explicit `unknown_fallback` status and conservative grid-tariff fallback whenever mandatory PV sensors are missing or stale.
-    - Filtered 7-day cost history strictly by calendar date (`today - 6 days`) so outdated consumption entries drop out reliably after multi-day pauses.
-- **Fixed DHW status mapping (`src/virtualStates.ts`):** Replaced the non-existent `hotWaterBoilerValve` key with `resolveLuxId('BUPout', 38)` so `opStateHotWaterString` accurately reports `"Aufheizen"` / `"Heating up"` when the DHW output is active.
-- **Improved HUP PWM pump detection (`src/hupManager.ts`):** Added a raw parameter fallback (`P1032` via `currentRawParams`) when `heating_max_circ_pump_speed` is unavailable, and safely skipped 0–10 V voltage optimization whenever a PWM pump is detected or the pump type cannot be determined.
-- **TCP shutdown cleanup (`src/rawFunctions.ts`, `src/main.ts`):** Tracked active Port 8889 sockets per adapter instance and aborted them via `abortAllTcpConnections()` during `onUnload()`.
-
-_Web Components Bug Fixes (`admin/webcomponents/`)_
-
-- **Prevented stale/cross-instance overwrites (`luxtronik-base.js`, `luxtronik-status-card.js`):** Added subscription generation counters (`_subSeq`), active socket checks, and per-state timestamp guards (`_valueTs`) in `_resubscribe()` so delayed responses from previous instances or older initial `getState()` reads cannot overwrite newer live values.
-- **Fixed `<luxtronik-pv-cockpit>` (`luxtronik-pv-cockpit.js`):** Corrected the heating offset state path (`Settings.02_Heating.heating_temperature`) and added `_resetDisplay()` to clear stale power, threshold, target, and diagnostic values when switching instances without data.
-- **Fixed `<luxtronik-history-chart>` (`luxtronik-history-chart.js`):**
-    - Invalidated cached series, mode, and ZIP buffers on timeframe changes so hidden series reload for the active range when re-enabled.
-    - Updated `_buildStepIntervals()` to leave missing history empty instead of extrapolating current live states retroactively across the entire timeframe.
-    - Fixed `requestAnimationFrame` hover throttling and improved Light/Dark theme contrast using inherited/neutral theme colors.
-- **Fixed overnight schedule carryover (`luxtronik-schedule-radar.js`):** Included overhanging overnight intervals from the previous day (e.g. `22:00–06:00` showing as `00:00–06:00 (Vortag)` the next morning) and capped current-day overnight blocks cleanly at `24:00`.
-- **Fixed custom track resubscription (`luxtronik-cycle-timeline.js`):** Unsubscribed the custom third track before replacing the socket in `set socket()` so subscriptions survive socket changes.
-
-_Tests_
-
-- **Added regression tests (`src/main.test.ts`):** Covered parameter bounds rejection in `syncConfigValue()` and `onStateChange()`, as well as HUP PWM fallback (`P1032`) and unknown pump-type guards.
-
-### 2.3.4 (2026-12-08)
-
-- Fixed `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`):
-
-### 2.3.3 (2026-12-08)
-
-- Fixed `info.lastUpdate` state type mismatch in `src/main.ts` by writing a formatted timestamp string instead of a numeric Unix timestamp
-- Enhanced `<luxtronik-history-chart>` (`admin/webcomponents/luxtronik-history-chart.js` / `.json`): added configurable colors and opacity/alpha per line, area fill, and operating mode/ZIP band, added Cooling (`bm_kl`, `modeCode: 7`) support in the legend, live header, and tooltip, switched the card background to transparent, and improved history loading performance (`limit: 2000`, reduced `minmax` buckets, cached history instance, non-blocking `_fetchSeq`, lazy-loaded hidden series)
-- Fixed `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`): moved timeframe, tooltip, and decision-log event listeners into `_collectRefs()`, resolved the initial-load `settings`-before-`socket` race condition across both history widgets, and verified `common.custom` history configuration before displaying logging warnings during idle periods
 
 ## License
 
