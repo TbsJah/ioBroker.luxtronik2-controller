@@ -23,6 +23,10 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.3.4 (2026-12-08)
+
+- Fixed `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`):
+
 ## 2.3.3 (2026-12-08)
 
 - Fixed `info.lastUpdate` state type mismatch in `src/main.ts` by writing a formatted timestamp string instead of a numeric Unix timestamp

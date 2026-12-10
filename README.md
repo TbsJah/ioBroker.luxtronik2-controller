@@ -103,8 +103,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.5.1 (2026-12-10)
 
 - Release issue
 
@@ -164,10 +163,6 @@ _Web Components Bug Fixes (`admin/webcomponents/`)_
 _Tests_
 
 - **Added regression tests (`src/main.test.ts`):** Covered parameter bounds rejection in `syncConfigValue()` and `onStateChange()`, as well as HUP PWM fallback (`P1032`) and unknown pump-type guards.
-
-### 2.3.4 (2026-12-08)
-
-- Fixed `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`):
 
 ## License
 
