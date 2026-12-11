@@ -110,6 +110,10 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 ## Changelog
 
+### **WORK IN PROGRESS**
+
+- Fix issues reported by ioBroker Repository Checker
+
 ### 2.6.1 (2026-12-11)
 
 Readme/ Documentation adjusted and revised
