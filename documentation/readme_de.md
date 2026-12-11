@@ -1,269 +1,407 @@
-## Konfiguration der Adapter-Instanz
+# ioBroker.luxtronik2-controller – Dokumentation & Konfigurationshandbuch
 
-Nach der Installation des Adapters öffnet sich die Konfigurationsoberfläche. Diese ist in übersichtliche Reiter (Tabs) unterteilt, um die Einrichtung und Optimierung deiner Wärmepumpe so intuitiv wie möglich zu gestalten.
+Nach der Installation öffnet sich die Konfigurationsoberfläche des Adapters. Sie ist übersichtlich in **6 Haupt-Reiter (Tabs)** mit aufklappbaren Themenblöcken gegliedert, sodass sowohl Einsteiger als auch fortgeschrittene Nutzer ihre Wärmepumpe schnell und sicher einrichten können.
 
----
+## Inhaltsverzeichnis
 
-### 1. Reiter: Verbindung
-
-Auf dieser Seite werden die grundlegenden Netzwerkeinstellungen für die Kommunikation mit der Luxtronik-Steuerung vorgenommen sowie die Anzeigesprache des Adapters festgelegt.
-
-#### Verbindungseinstellungen
-
-- **IP-Adresse (Host):** Trage hier die lokale IP-Adresse deiner Wärmepumpe in deinem Netzwerk ein (z. B. `192.168.178.81`).
-- **Wärmepumpen Port:** Der Kommunikationsport der Steuerung.
-    - `8889` = Standard-Port für die klassische TCP-Kommunikation (oft bei Firmware V1.x / V2.x / V3.x).
-    - `8214` = WebSocket-Port (wird für neuere Anlagen ab Firmware > V3.81 benötigt).
-- **Abfrageintervall (Sekunden):** Gibt an, in welchem zeitlichen Abstand der Adapter neue Messwerte und Parameter von der Wärmepumpe abruft (Minimum: 10 Sekunden, Standard: 30 Sekunden).
-
-> ⚠️ **WICHTIGER TIPP ZUM ABFRAGEINTERVALL:**
-> Wähle diesen Wert **nicht zu gering**! Ein zu schnelles Polling flutet den internen Prozessor der Luxtronik-Steuerung permanent mit Anfragen. Dies führt dazu, dass die CPU der Wärmepumpe stark ausgelastet wird und die Steuerung (sowohl am Display als auch im Netzwerk) extrem träge reagiert. Empfohlen sind Werte zwischen **30 und 60 Sekunden**.
-
-#### Optionen
-
-- **Sprache für Texte und Werte:** Legt fest, in welcher Sprache (`Deutsch` oder `English`) Betriebszustände, Statusmeldungen, Fehlertexte und Auswahlwerte im ioBroker-Objektbaum ausgegeben werden.
-
-_Beispiel: Wenn die Wärmepumpe Wasser aufheizt, schreibt der Adapter je nach Auswahl entweder `Warmwasser` (Deutsch) oder `Hot water` (Englisch) in den Objektbaum._
-
-![Beispiel für übersetzte Werte im ioBroker Objektbaum](../admin/img/Objekte.png)
-
----
-
-### 2. Reiter: Modbus (Hybrid)
-
-Die Luxtronik-Steuerung speichert reguläre Parameteränderungen (über Port `8889` / `8214`) im internen EEPROM/Flash-Speicher, der nur eine begrenzte Anzahl an Schreibzyklen verträgt.
-
-Mit dem **Hybrid-Modus (Modbus TCP)** kombiniert der Adapter das Beste aus beiden Welten:
-
-- **Lesen:** Alle detaillierten Sensordaten und Telemetriewerte werden weiterhin zuverlässig über den nativen Port (`8889` / `8214`) ausgelesen.
-- **Schreiben (0 % Verschleiß):** Ausgewählte, flüchtige Parameter (wie Sollwerte, Heizkurven oder Pumpen-Schalter) werden über **Modbus TCP** direkt in den Arbeitsspeicher (RAM) der Anlage geschrieben – komplett ohne Flash-Verschleiß!
-
-#### Einstellungen
-
-- **Modbus TCP aktivieren:** Schaltet die hybride Schreibweiche ein. Beim Start prüft der Adapter automatisch per Pre-Check, ob der Modbus-Server der Wärmepumpe erreichbar ist.
-- **Modbus Port:** Standardmäßig `502` (muss in der Luxtronik-Steuerung ebenfalls aktiviert sein).
-- **Holding-Register (Parameter) auswählen:** Wähle per Checkbox aus, welche Sollwerte bei Änderungen über Modbus statt über den nativen Port geschrieben werden sollen (z. B. _Rücklauf Soll_, _Außentemperatur_, _Betriebsart Heizung/Warmwasser_, _Heizkurve Endpunkt/Parallelverschiebung_, _Feste Rücklaufsolltemperatur_, _Warmwasser Wunschwert_).
-- **Coils (Schalter) auswählen:** Erlaubt das direkte Schalten von Ausgängen über Modbus (z. B. _BUP_, _HUP_, _Lüfter VEN_, _Zirkulationspumpe ZIP (Coil 7)_, _ZUP_, _SLP_, _Watchdog Modbus_, _Reset Error_).
-
-> 💡 **Transparenz im Objektbaum:** Alle Datenpunkte, für die das hybride Schreiben per Modbus aktiviert wurde, erhalten im ioBroker-Objektbaum automatisch den Namenszusatz **`(Modbus)`**.
+1. [Reiter 1: Verbindung](#1-reiter-verbindung)
+   * [Einsteigermodus, Expertenmodus & Konfigurationsprüfung](#einsteigermodus-expertenmodus--konfigurationsprüfung)
+   * [Verbindungseinstellungen](#verbindungseinstellungen)
+   * [Betriebsmodus & Hardware-Schreibzugriff](#betriebsmodus--hardware-schreibzugriff)
+   * [Modbus TCP (Hybrid)](#modbus-tcp-hybrid)
+   * [Optionen (Sprache)](#optionen-sprache)
+2. [Reiter 2: Steuerung und Pumpen](#2-reiter-steuerung-und-pumpen)
+   * [Vorgaben (Leerlauf - Hardware-Schutz)](#vorgaben-leerlauf---hardware-schutz)
+   * [HUP Steuerung (0–10V Spreizungsregelung)](#hup-steuerung-010v-spreizungsregelung)
+   * [ZIP Steuerung (Zirkulationspumpe)](#zip-steuerung-zirkulationspumpe)
+3. [Reiter 3: Automatisierung und PV](#3-reiter-automatisierung-und-pv)
+   * [PV-Überschuss (PV-Ready)](#pv-überschuss-pv-ready)
+   * [Takt-Optimierung](#takt-optimierung)
+4. [Reiter 4: Analysen und Schaltkreise](#4-reiter-analysen-und-schaltkreise)
+   * [Effizienz / COP & Kostenberechnung](#effizienz--cop--kostenberechnung)
+   * [Heizkreise (Thermischer Abgleich)](#heizkreise-thermischer-abgleich)
+5. [Reiter 5: Daten und Verlauf](#5-reiter-daten-und-verlauf)
+   * [Verlauf & Diagramme (InfluxDB / SQL)](#verlauf--diagramme-influxdb--sql)
+   * [Eigene Werte (Custom)](#eigene-werte-custom)
+   * [Datenpunkte / Objekte](#datenpunkte--objekte)
+6. [Reiter 6: System & Wartung](#6-reiter-system--wartung)
+   * [Benachrichtigungen (Telegram & Glocke)](#benachrichtigungen-telegram--glocke)
+   * [Updates (Firmware)](#updates-firmware)
+   * [Entscheidungs- und Simulationsprotokoll](#entscheidungs--und-simulationsprotokoll)
+   * [Backup & Diagnose (DTA-Luchs & OpenDTA)](#backup--diagnose-dta-luchs--opendta)
+7. [Web Components (Widgets für VIS-2, Aura & WebUI)](#7-web-components-widgets-für-vis-2-aura--webui)
+8. [Eingebaute Hardware-Schutzfunktionen](#8-eingebaute-hardware-schutzfunktionen)
+9. [Fehleranalyse / Troubleshooting](#9-fehleranalyse--troubleshooting)
 
 ---
 
-### 3. Reiter: Leerlauf - Vorgaben (Hardware-Schutz)
+## 1. Reiter: Verbindung
 
-Um den internen Flash-Speicher der Luxtronik zu schonen, greift der Adapter bei aktiven Optimierungen (z. B. Takt-Optimierung oder HUP-Steuerung) nur während eines laufenden Taktes schreibend ein.
+Auf diesem Reiter legst du die Netzwerkeinstellungen, den Betriebsmodus (Lesen, Schreiben, Modbus-Hybrid oder Simulation), die Modbus-Register sowie die Anzeigesprache fest.
 
-Sobald die Wärmepumpe wieder in den **Leerlauf (Standby)** wechselt, setzt diese Funktion alle temporär veränderten Parameter automatisch auf deine sicheren Originalwerte zurück.
+![Reiter Verbindung – Übersicht](../admin/img/Tab1_Verbindung.png)
 
-> 💡 **Dringende Empfehlung:**
-> Es wird dringend empfohlen, diese Vorgabewerte zu aktivieren, wenn du die **intelligente Takt-Optimierung (Warmwasser + Heizen)** und/oder die **dynamische HUP-Steuerung** nutzt!
+### Einsteigermodus, Expertenmodus & Konfigurationsprüfung
 
-- **Standardwerte im Leerlauf erzwingen:** Aktiviert den automatischen Reset bei Wechsel in den Standby.
-- **Vorgabewerte Heizen:** Trage hier die originalen Werte deiner Heizungsanlage ein (_Fußpunkt (°C)_, _Endpunkt (°C)_, _Heizen Hysterese (K)_ sowie _HUP Min_ und _HUP Nom_ für den Heizbetrieb).
-- **Vorgabewerte Warmwasser:** Trage hier deine Standardwerte für die Warmwasserbereitung ein (_WW Soll (°C)_, _WW Hysterese (K)_ sowie _HUP Min_ und _HUP Nom_ für Warmwasser).
-- **Interaktive Heizkurven-Vorschau:** Sobald du Fuß- und Endpunkt anpasst, generiert der Adapter live ein interaktives Diagramm deiner Heizkurve (inkl. Tooltips für jedes Grad Außentemperatur von -20 °C bis +20 °C). _(Ein großes Dankeschön an [mnemotron.de](https://www.mnemotron.de/lux/heatcurve.html) für die Inspiration!)_
+* **Expertenmodus:** Beim ersten Start ist der Expertenmodus deaktiviert (*Einsteigermodus*), damit die Oberfläche übersichtlich bleibt. Betriebsmodus und Sicherheitswarnungen sind immer sichtbar; erweiterte Register, Schutzzeiten, Faktoren und benutzerdefinierte Werte blendest du über diese Checkbox ein.
+* **Button „Konfiguration & Sensoren prüfen“:** Prüft auf Knopfdruck alle hinterlegten Fremd-Datenpunkte (PV, Batterie, Zähler, Heizkreise) auf Existenz, Datentyp, Einheit (`W` vs. `kW`) und Aktualität, kontrolliert Schwellwerte sowie Namenskollisionen und zeigt an, welche aktiven Funktionen noch nativ ins EEPROM statt verschleißfrei ins Modbus-RAM schreiben.
+
+### Verbindungseinstellungen
+
+* **IP-Adresse (Host):** Lokale IP-Adresse deiner Wärmepumpe im Heimnetzwerk (z. B. `192.168.178.81`).
+* **Wärmepumpen Port:** Kommunikationsport der Luxtronik-Steuerung:
+  * `8889` = Standard-Port für klassische TCP-Kommunikation (bei sehr alten V1.x-Firmwares ggf. `8888`).
+  * `8214` = WebSocket-Port (für neuere Anlagen ab Firmware > V3.81).
+* **Abfrageintervall (Sekunden):** Zeitlicher Abstand, in dem neue Messwerte und Parameter abgerufen werden (Minimum: `10 s`, Standard: `30 s`).
+
+> ⚠️ **Wichtiger Tipp zum Abfrageintervall:**
+> Wähle diesen Wert **nicht zu gering**! Ein zu schnelles Polling flutet den internen Prozessor der Luxtronik-Steuerung permanent mit Anfragen, lastet die CPU stark aus und macht die Bedienung am Display sowie über das Netzwerk träge. Empfohlen sind **30 bis 60 Sekunden**.
+
+### Betriebsmodus & Hardware-Schreibzugriff
+
+Über das Dropdown-Menü legst du zentral fest, wie der Adapter mit der Wärmepumpe kommunizieren darf:
+
+![Betriebsmodi Auswahl](../admin/img/Tab1_Betriebsmodus.png)
+
+| Betriebsmodus | Beschreibung & Flash-Verschleiß |
+| :--- | :--- |
+| **🔒 Read-Only** | Reines Monitoring (**0 % Flash-Verschleiß**). Sämtliche schreibenden Optimierungen sind blockiert. |
+| **✍️ Read & Write: Without Modbus** | Schreibzugriff über den nativen Port (`8889` / `8214`). Parameteränderungen werden im EEPROM/Flash der Steuerung gespeichert. |
+| **⚡ Read & Write: With Modbus TCP (Hybrid)** | **Empfohlen (0 % Flash-Verschleiß):** Telemetrie wird nativ gelesen; flüchtige Parameter (Sollwerte, Parallelverschiebung, Coils) werden über Modbus TCP direkt in den Arbeitsspeicher (RAM) geschrieben. |
+| **🧪 Simulation / Dry-Run** | Alle Regeln (PV, Takt-Optimierung, HUP, ZIP) rechnen live auf echten Daten, aber **alle Hardware-Schreibbefehle werden blockiert** und stattdessen im Entscheidungsprotokoll aufgezeichnet. Ideal zum gefahrlosen Testen! |
+
+### Modbus TCP (Hybrid)
+
+Die Luxtronik-Steuerung speichert reguläre Parameteränderungen über Port `8889`/`8214` im internen EEPROM/Flash-Speicher, der nur eine begrenzte Anzahl an Schreibzyklen verträgt. Im **Hybrid-Modus** kombiniert der Adapter beide Welten:
+
+![Modbus TCP Holding-Register und Coils](../admin/img/Tab1_Modbus.png)
+
+* **Modbus TCP aktivieren & Port:** Schaltet die hybride Schreibweiche ein (Standard-Port `502` – muss auch in der Luxtronik-Steuerung aktiviert sein). Beim Adapterstart prüft ein Pre-Check automatisch die Erreichbarkeit des Modbus-Servers.
+* **Holding-Register (Parameter) auswählen:** Wähle per Checkbox aus, welche Sollwerte über Modbus ins RAM geschrieben werden sollen (z. B. *Außentemperatur*, *Operating mode heating/hot water*, *Heizen Endpunkt/Fußpunkt/Parallelverschiebung*, *Feste Rücklaufsolltemperatur*, *Zieltemperatur Raumthermostat*, *Hot water target*).
+* **Coils (Schalter) auswählen:** Ermöglicht das direkte Schalten von Ausgängen über Modbus (z. B. *BUP*, *HUP*, *VEN*, *Zirkulationspumpe ZIP (Coil 7)*, *ZUP*, *BOSUP*, *Watchdog Modbus*, *Reset Error*).
+
+> 💡 **Transparenz im Objektbaum:** Alle Datenpunkte, für die das hybride Schreiben per Modbus aktiv ist, erhalten im ioBroker-Objektbaum automatisch den Namenszusatz **`(Modbus)`**.
+
+### Optionen (Sprache)
+
+* **Sprache für Texte und Werte:** Legt fest, ob Betriebszustände, Statusmeldungen, Fehlertexte und Auswahlwerte auf **`Deutsch`** oder **`English`** in den Objektbaum geschrieben werden.
+
+![Sprachauswahl im Reiter Verbindung](../admin/img/Tab1_Optionen_Sprache.png)
+
+![Vergleich übersetzter Statuswerte im ioBroker Objektbaum](../admin/img/Objekte.png)
+
+![Vollständiger ioBroker Objektbaum (Actions und Information)](../admin/img/Objekte_DE.png)
 
 ---
 
-### 4. Reiter: Effizienz / COP
+## 2. Reiter: Steuerung und Pumpen
 
-Berechnet vollautomatisch die Arbeitszahl (**COP** bzw. Jahresarbeitszahl **JAZ**) deiner Wärmepumpe über verschiedene Zeiträume (**Heute**, **Letzte 7 Tage**, **Aktueller Monat**, **Aktuelles Jahr**) – jeweils getrennt nach **Gesamt**, **Heizen** und **Warmwasser**.
+In diesem Reiter sind die grundlegenden Regelparameter für den Leerlauf-Schutz sowie die Pumpensteuerungen (**HUP** und **ZIP**) in drei übersichtlichen Bereichen zusammengefasst.
 
-- **COP / Effizienz-Berechnung aktivieren:** Startet die laufende Auswertung. Alle Zwischenstände und Snapshots werden absturzsicher in der internen Adapter-Datenbank (`hidden.cop_buckets`) gespeichert und überleben jeden Neustart.
-- **1. Elektrische Energie (Stromverbrauch):**
-    - _Intern (Luxtronik Schätzwerte):_ Nutzt den internen Energiezähler der Wärmepumpe.
-    - _Externe Objekt-ID (z. B. Shelly):_ Verlinke einen externen, geeichten Stromzähler (Gesamt-kWh-Datenpunkt, z. B. Shelly 3EM) für hochpräzise Messungen.
-- **2. Thermische Energie (Wärmeerzeugung):**
-    - _Intern (Luxtronik Zähler):_ Nutzt die interne Wärmemengenerfassung der Luxtronik.
-    - _Externe Objekt-ID (z. B. M-Bus Zähler):_ Verlinke einen externen Wärmemengenzähler (WMZ Gesamt-kWh).
+![Reiter Steuerung und Pumpen – Übersicht](../admin/img/Tab2_Uebersicht.png)
 
----
+### Vorgaben (Leerlauf - Hardware-Schutz)
 
-### 5. Reiter: Takt-Optimierung
+Um den internen Flash-Speicher zu schonen, greift der Adapter bei aktiven Optimierungen (z. B. Takt-Optimierung oder HUP-Steuerung) nur während eines laufenden Taktes ein. Sobald die Wärmepumpe in den **Leerlauf (Standby)** wechselt, setzt diese Funktion alle temporär veränderten Parameter automatisch auf deine sicheren Originalwerte zurück.
 
-Standardmäßig behandelt die Luxtronik-Steuerung Heiz- und Warmwassertakte strikt getrennt. Dies führt oft dazu, dass der Verdichter nach der Warmwasserbereitung stoppt, nur um kurz darauf für einen Heiztakt wieder anzulaufen (erhöhter Verschleiß). Dieser Adapter koppelt die Vorgänge, sodass der Verdichter ohne Zwischenstopp nahtlos durchläuft.
+![Leerlauf-Vorgaben Heizen und Warmwasser](../admin/img/Tab2_Vorgaben.png)
 
-- **Intelligente Takt-Optimierung aktivieren:** Schaltet die übergreifende Logik zur Vermeidung unnötiger Verdichter-Stopps ein (auch über den Datenpunkt `Actions.Regelung_Aktiv` schaltbar).
-    - **Auslöser-Regel (Vorzündung):** Wenn `(WW Soll - WW Ist) ≥ (WW Hysterese - 1,5 K)` **UND** `Heizung Rücklauf ≤ Rücklauf Soll` und die Heizgrenze nicht aktiv ist, wird direkt der Heizbetrieb gestartet und der Fußpunkt temporär auf **35 °C** gesetzt, um das Anlaufen des Verdichters zu erzwingen.
-    - **Übergang zu Warmwasser:** Erreicht der Rücklauf am Ende des Heiztaktes das Ziel und das Warmwasser ist um mehr als 2 K abgekühlt, wird der Warmwasser-Sollwert kurzzeitig angehoben, damit der Verdichter nahtlos in die Warmwasserbereitung übergeht.
-- **Heizen nach Warmwasser erzwingen:** Wenn aktiv, hält der Adapter den Fußpunkt während der Warmwasserbereitung auf 35 °C (sofern kein Heizgrenzen-Stopp vorliegt), damit der Verdichter nach dem Warmwassertakt ohne Abschaltung direkt weiterheizt.
+> 💡 **Dringende Empfehlung:** Aktiviere **„Standardwerte im Leerlauf erzwingen“** unbedingt, wenn du die **intelligente Takt-Optimierung** und/oder die **dynamische HUP-Steuerung** nutzt!
 
-> ⚠️ **Wichtiger Hinweis:** Aktiviere bei Nutzung dieser Funktion unbedingt auch **„Standardwerte im Leerlauf erzwingen“** im Reiter _Leerlauf - Vorgaben_!
+* **Vorgabewerte Heizen:** Deine Standardwerte für *Fußpunkt (°C)*, *Endpunkt (°C)*, *Heizen Parallelverschiebung (K)*, *Heizen Hysterese (K)* sowie *HUP Min (V)* und *HUP Nom (V)*.
+* **Vorgabewerte Warmwasser:** Deine Standardwerte für *WW Soll (°C)*, *WW Hysterese (K)* sowie *HUP Min (V)* und *HUP Nom (V)*.
+* **Interaktive Heizkurven-Vorschau:** Generiert live ein Diagramm deiner Heizkurve für Außentemperaturen von `-20 °C` bis `+20 °C`. _(Vielen Dank an [mnemotron.de](https://www.mnemotron.de/lux/heatcurve.html) für die Inspiration!)_
 
-![Beispiel für die Taktoptimierung](../admin/img/Takt_Optimierung.svg)
+### HUP Steuerung (0–10V Spreizungsregelung)
 
----
+Dynamische Spannungsregelung für steuerbare **0–10V Heizungsumwälzpumpen (HUP)** anhand der Temperaturspreizung zwischen Vorlauf und Rücklauf. Die Steuerspannung wird während eines laufenden Heiztaktes (nach mindestens 10 Minuten Verdichterlaufzeit) schrittweise nachgeregelt.
 
-### 6. Reiter: HUP Steuerung
-
-Dynamische Spannungsregelung für steuerbare **0–10V Heizungsumwälzpumpen (HUP)** anhand der Temperaturspreizung (Differenz zwischen Vorlauf und Rücklauf). Die Steuerspannung wird während eines laufenden Heiztaktes (sobald der Verdichter mindestens 10 Minuten läuft) schrittweise angepasst, um die Spreizung im optimalen Zielkorridor zu halten.
+![HUP Steuerung Parameter](../admin/img/Tab2_HUP.png)
 
 > ⚠️ **Wichtige Voraussetzungen:**
->
-> 1. **Hardware-Check & PWM-Erkennung:** Aktiviere dies nur, wenn deine Pumpe über ein analoges **0–10V Signal** vom Luxtronik-Regler gesteuert wird. Ist deine Anlage auf eine **PWM-Pumpe** konfiguriert (`heating_max_circ_pump_speed > 0`), erkennt der Adapter dies automatisch und überspringt die 0–10V Regelung sicherheitshalber.
-> 2. **Anlagentyp:** Die optimale Spreizung ist individuell. Eine **Fußbodenheizung (FBH)** benötigt meist **3 bis 5 Kelvin**, klassische **Radiatoren (Heizkörper)** oft **7 bis 10 Kelvin**.
-> 3. **Hardware Spannungs-Faktor:** Wähle zwingend die passende Skalierung zu deiner Firmware:
->     - `100` für Standard / Firmware V2.x (`1000 = 10,0 V`)
->     - `10` für neuere Firmware V3.x, z. B. LWCV 82 (`100 = 10,0 V`)
+> 1. **Hardware-Check & Auto-PWM-Erkennung:** Nur aktivieren, wenn die Pumpe über ein analoges **0–10V Signal** gesteuert wird. Ist deine Anlage auf eine **PWM-Pumpe** konfiguriert (`heating_max_circ_pump_speed > 0`), erkennt der Adapter dies automatisch und überspringt die 0–10V Regelung sicherheitshalber.
+> 2. **Anlagentyp:** Eine **Fußbodenheizung (FBH)** benötigt meist **3 bis 5 Kelvin**, klassische **Radiatoren** oft **7 bis 10 Kelvin** Spreizung.
+> 3. **Hardware Spannungs-Faktor:** Wähle zwingend die passende Skalierung:
+>    * `100` für Standard / Firmware V2.x (`1000 = 10,0 V`)
+>    * `10` für neuere Firmware V3.x, z. B. LWCV 82 (`100 = 10,0 V`)
 
-#### Parameter
+* **Ziel-Temperaturspreizung & Intervalle:** Definiere *Minimale Spreizung (K)*, *Maximale Spreizung (K)* und das *Regelintervall (Minuten)* (Standard: `10 Min`).
+* **Spannungsbegrenzungen:** Definiere *Untere Grenze (V)*, *Obere Grenze (V)* und *Schrittweite (V)* (z. B. `0,25 V`).
 
-- **Dynamische HUP-Spreizungsregelung aktivieren:** Schaltet die Regelung ein.
-- **Ziel-Temperaturspreizung & Intervalle:** Definiere die _Minimale Spreizung (K)_, _Maximale Spreizung (K)_ und das _Regelintervall (Minuten)_ (Standard: 10 Min).
-- **Spannungsbegrenzungen:** Lege die _Untere Grenze (V)_, _Obere Grenze (V)_ und die _Schrittweite (V)_ (z. B. `0,25 V`) fest, mit der nachgeregelt wird.
+![Beispiel für die HUP-Optimierung](../admin/img/HUP_Optimierung_de.svg)
 
-![Beispiel für die HUP-Optimierung](../admin/img/HUP_Optimierung.svg)
+### ZIP Steuerung (Zirkulationspumpe)
 
----
+Trennt die **Auslöse-Logik** (Bewegungsmelder, Warmwasser-Kopplung, Button) sauber von der **Hardware-Ansteuerung**, damit der Warmwasserspeicher nicht unnötig auskühlt.
 
-### 7. Reiter: Zirkulationspumpe (ZIP)
+![ZIP Steuerung Einstellungen](../admin/img/Tab2_ZIP.png)
 
-Die Zirkulationspumpe (ZIP) sorgt für sofortiges Warmwasser an den Zapfstellen, kühlt bei Dauerbetrieb jedoch den Speicher stark aus. Über diesen Reiter trennst du die **Auslöse-Logik** (Bewegungsmelder, Warmwasser-Kopplung, Button) sauber von der **Hardware-Ansteuerung**.
+#### 1. Steuerungsart (`zip_control_mode`)
+* **Über Luxtronik Regler (Intern):** Schaltet die Pumpe über die interne Steuerung (verursacht 4–14 Flash-Schreibvorgänge pro Lauf).
+* **Über externen Aktor (z. B. Shelly) – _Empfohlen_:** Legt den internen Luxtronik-Timer still (`00:00` / `0 Min An`) und schaltet ein smartes Relais direkt in ioBroker ➔ **0 % Flash-Verschleiß!**
+* **Über Modbus TCP (Hybrid):** Schaltet die Pumpe verschleißfrei direkt über **Modbus Coil 7** ➔ **0 % Flash-Verschleiß!**
 
-#### 1. Wie wird deine Zirkulationspumpe (ZIP) gesteuert? (`zip_control_mode`)
+#### 2. Optionen, Bewegungssensoren & Virtuelle Datenpunkte
+* **ZIP Dauer an (s) / ZIP Dauer aus (s):** Laufzeit bei Auslösung (Standard: `120 s`) und Sperrzeit/Cooldown zwischen zwei Läufen (Standard: `600–1200 s`).
+* **ZIP Dauer an bei Warmwasserbetrieb (s):** Lässt die ZIP bei verschleißfreier Steuerung automatisch während der Warmwasserbereitung mitlaufen.
+* **Bewegungssensoren & Externe Relais:** Hinterlege beliebig viele Boolean-Datenpunkte (z. B. Bewegungsmelder in Bad/Küche) sowie bei Bedarf deine externen Relais-Datenpunkte.
 
-Wähle im Dropdown-Menü deine physische Ansteuerung aus – nicht benötigte Felder werden automatisch ausgeblendet:
-
-- **Über Luxtronik Regler (Intern):** Der Adapter schaltet die Pumpe über die interne Handsteuerung/Entlüftung (im Standby) bzw. über die Zeittabelle.
-    - ⚠️ _Hinweis:_ Verursacht Schreibvorgänge im Flash-Speicher der Luxtronik (4 bis 14 Schreibvorgänge pro Lauf). Falls ein externes Relais seinen Betriebsstrom direkt vom ZIP-Ausgang der Wärmepumpe bezieht, muss der Haken bei _„Deaktiviere reguläre ZIP Werte“_ entfernt werden!
-- **Über externen Aktor (z. B. Shelly) – _Empfohlen_:** Der physische Luxtronik-Ausgang wird dauerhaft stillgelegt (`00:00` Uhr / `0 Min An`) und der Adapter steuert dein smartes Relais (Shelly, Zigbee-Steckdose etc.) direkt über ioBroker an ➔ **0 % Flash-Verschleiß!**
-- **Über Modbus TCP (Hybrid):** Die Pumpe wird komplett ohne Flash-Verschleiß direkt über **Modbus Coil 7** geschaltet (setzt aktiviertes Modbus im Reiter _Modbus_ voraus) ➔ **0 % Flash-Verschleiß!**
-
-#### 2. Optionen & Vorgabewerte
-
-- **Deaktiviere reguläre ZIP Werte (Luxtronik-Timer auf 0):** Überschreibt beim Start einmalig die internen Luxtronik-Timer mit `00:00` (`Aus: 60 Min / An: 0 Min`), um die interne Zeitsteuerung dauerhaft ruhigzustellen.
-- **ZIP-Optimierung zulassen:** Aktiviert die zeit- und bedarfsgesteuerte Logik.
-- **ZIP Dauer an (s):** Laufzeit der Pumpe bei Auslösung (Standard: `120 s`).
-- **ZIP Dauer aus (s):** Sperrzeit (Cooldown) zwischen zwei Läufen zum Schutz vor ständigem Takten (Standard: `1200 s` = 20 Min).
-- **ZIP Dauer an bei Warmwasserbetrieb (s):** Bei verschleißfreier Steuerung (Aktor oder Modbus) kann die Zirkulationspumpe automatisch synchron zur Warmwasserbereitung mitlaufen (Standard: `600 s`).
-
-#### 3. Bewegungssensoren & Externe Aktoren
-
-- **Bewegungssensoren aktiv nutzen:** Klappt eine Tabelle auf, in der du beliebig viele Bewegungsmelder oder Taster (Boolean-Datenpunkte aus ioBroker, z. B. Bad/Küche) hinterlegen kannst. Bei Bewegung startet die ZIP sofort für die eingestellte Dauer (unter Beachtung der Sperrzeit).
-- **Externe Relais/Aktoren:** (Nur sichtbar im Modus _Externer Aktor_) Tabelle zum Hinterlegen deiner Relais-Datenpunkte (z. B. `shelly.0...Switch`).
-
-> 💡 **Virtuelle Datenpunkte für deine Visualisierung (VIS / Lovelace):**
-> Unter `Information.03_Outputs` stellt der Adapter unabhängig von der gewählten Steuerungsart immer zwei Live-Datenpunkte bereit:
->
-> - `Virtual_ZIP_Status`: Zeigt an, ob aktuell ein Zirkulationszyklus aktiv ist (`true`/`false`).
-> - `Virtual_ZIP_Remaining_Time`: Ein **Live-Countdown in Sekunden**, der die verbleibende Restlaufzeit des aktuellen ZIP-Taktes herunterzählt!
+> 💡 **Live-Datenpunkte unter `Information.03_Outputs`:**
+> * `Virtual_ZIP_Status`: Zeigt an, ob aktuell ein Zirkulationszyklus aktiv ist (`true`/`false`).
+> * `Virtual_ZIP_Remaining_Time`: **Live-Countdown in Sekunden** bis zum Ende des aktuellen ZIP-Laufs.
 
 ---
 
-### 8. Reiter: Datenpunkte / Objekte
+## 3. Reiter: Automatisierung und PV
 
-Hier bestimmst du im Detail, welche Datenpunkte und Ordner der Adapter im ioBroker-Objektbaum anlegen und aktualisieren soll. Deaktivierte Datenpunkte und leere Ordner werden beim Start des Adapters automatisch bereinigt.
+Hier konfigurierst du die **PV-Überschusssteuerung** sowie die **intelligente Takt-Optimierung**.
 
-- **Nicht unterstützte Hardware-Parameter automatisch ausblenden (`filter_visibility`):** Wenn aktiviert (Standard), fragt der Adapter beim Start die internen Sichtbarkeiten der Wärmepumpe ab (Command `3005`) und blendet nicht verbaute Anlagenteile (z. B. Kühlung, Solar, Lüftung oder ungenutzte Mischkreise) vollautomatisch aus.
-- **Kategorien & Einzel-Datenpunkte:** Du kannst komplette Kategorien (z. B. `Information.01 Temperatures` bis `Information.16 Efficiency` sowie `Settings.01` bis `Settings.12`) mit einem Klick ein-/ausschalten oder einzelne Datenpunkte gezielt abwählen.
-- **Systemrelevante Datenpunkte:** Datenpunkte, die der Adapter zwingend für seine internen Schutz- und Optimierungsfunktionen benötigt (z. B. Rücklauftemperatur, Betriebszustand oder die Flash-Schreibzähler `write_cycles_today` / `write_cycles_total`), sind ausgegraut und immer aktiv.
+![Reiter Automatisierung und PV – Übersicht](../admin/img/Tab3_Uebersicht.png)
 
----
+### PV-Überschuss (PV-Ready)
 
-### 9. Reiter: Benachrichtigungen
+Nutzt überschüssigen Solarstrom, um die Wärmepumpe als thermischen Speicher zu verwenden, indem die Sollwerte für Warmwasser und/oder Heizung verschleißfrei (via Modbus-RAM) angehoben werden.
 
-Der Adapter überwacht kontinuierlich den **Fehlerspeicher**, den **Abschalt-Speicher** (inkl. kritischer Wärmepumpen-Störungen und **Durchfluss-Problemen** mit 60-Minuten-Spam-Schutz) sowie den **Verbindungsstatus** zur Anlage.
+![PV-Überschuss Zähler und Batterie](../admin/img/Tab3_PV_Zaehler.png)
 
-- **Fehlermeldungen per Telegram senden:** Sendet detaillierte Alarm- und Warnmeldungen (inkl. Fehlercode, Klartext-Beschreibung und Zeitstempel) über eine ausgewählte **Telegram-Instanz**.
-- **Empfänger (Name / Chat-ID - Optional):** Leer lassen für Versand an alle bekannten Telegram-Nutzer oder gezielt einen Benutzernamen bzw. eine numerische Chat-ID eintragen.
-- **Fehler auch als Benachrichtigung (Glocke) zeigen:** Trägt Alarme zusätzlich direkt im nativen **ioBroker Notification Center** (Glocken-Symbol oben rechts im Admin) ein.
-- **Button „TEST: LETZTEN FEHLER SENDEN“:** Liest den aktuellsten Eintrag aus dem Fehlerspeicher (oder erzeugt eine Testnachricht) und sendet ihn sofort über die gewählten Kanäle, um deine Einrichtung zu testen.
+#### 1. Netz-, Batterie- & Wärmepumpen-Leistung
+* **Netzleistung / Einspeisung:** Verlinke den Datenpunkt deines Smart-Meters oder Wechselrichters, wähle die Einheit (`Watt` oder `Kilowatt`) und das Vorzeichen bei Einspeisung (`Positiv = Einspeisung` oder `Negativ = Einspeisung`).
+* **Separater Netzbezug-Datenpunkt:** Nur aktivieren, wenn dein Zähler für Einspeisung und Netzbezug zwei getrennte Datenpunkte nutzt (bei Zweirichtungszählern mit `+/-` deaktiviert lassen).
+* **Batterieladung zum Überschuss addieren (Wärmepumpe priorisieren):** Optionaler Datenpunkt deiner Hausbatterie (inkl. optionalem separatem Entlade-Datenpunkt). Zieht der Haus-Akku gerade Solarstrom, wird diese Leistung als nutzbarer Überschuss gewertet, sodass die Wärmepumpe zuerst thermisch beladen wird.
+* **Aktuelle Leistungsaufnahme der Wärmepumpe einrechnen:** Addiert den Eigenverbrauch der Wärmepumpe zur PV-Netto-Bilanz, damit ein bereits laufender Takt den gemessenen Überschuss nicht künstlich aufhebt.
 
----
+![PV-Überschuss Aktivierung und Rückfallbedingungen](../admin/img/Tab3_PV_Bedingungen.png)
 
-### 10. Reiter: Updates (Firmware)
+#### 2. Einschalt-, Sonnenstands- & Rückfallbedingungen
+* **Aktivierung:** Definiere *Überschuss-Schwellenwert (Watt)* (z. B. `2000 W`), *Mindestdauer vor Aktivierung (Minuten)* (z. B. `5 Min`), die Anhebung für *Warmwasser (+ K)* und *Heizung Parallelverschiebung (+ K)* sowie die **Boost-Priorität** (*Gleichzeitig*, *Warmwasser zuerst* oder *Heizen zuerst* – inklusive automatischer Sättigungsumleitung).
+* **Neuen Boost vor Sonnenuntergang sperren:** Verhindert anhand der ioBroker-Systemkoordinaten den Start eines neuen PV-Boosts kurz vor Sonnenuntergang (konfigurierbarer *Puffer vor Sonnenuntergang in Minuten*, z. B. `120 Min`).
+* **Deaktivierung (Rückfallbedingungen):**
+  * **Ausschalt-Schwellenwert (Schalthysterese):** Separater Schwellenwert (z. B. `0 W`), der einen Feedback-Loop verhindert, wenn die Wärmepumpe anläuft.
+  * **Verzögerung vor Rücksetzung:** Überbrückt kurzzeitige Wolkenfelder (z. B. `10 Min`).
+  * **Aktiven Takt nach Reset bis zum Normalwert zu Ende fahren:** Wartet beim Wegfall der Sonne, bis der laufende Zyklus seinen regulären Zielwert erreicht hat, statt den Verdichter hart abzuwürgen.
 
-Der Adapter kann automatisch das offizielle Alpha Innotec Download-Portal auf neue Firmware-Versionen für deine Wärmepumpe prüfen.
+![Funktionsweise der PV-Überschusssteuerung](../admin/img/PV.jpg)
 
-- **Automatisch nach Firmware-Updates suchen:** Aktiviert die Hintergrundprüfung.
-- **Zeitplan für automatische Prüfung:** Ein frei definierbarer Cron-Job (Standard: `0 12 * * *` = Täglich um 12:00 Uhr).
-- **Telegram-Benachrichtigung bei neuem Update senden:** Informiert dich direkt via Telegram, sobald eine neue Version mitsamt Changelog bereitsteht.
-- **Manuelle Prüfung:** Über den neuen Button `Information.12_SystemInfo.check_firmware` im Objektbaum kann die Update-Prüfung jederzeit per Klick angestoßen werden.
+### Takt-Optimierung
 
-> 💡 **Hinweis:** Die gesammelten Ergebnisse (Verfügbare Version, Update-Indikator für Visualisierungen und die offiziellen Release Notes) legt der Adapter unter `Information.12_SystemInfo` ab.
+Standardmäßig behandelt die Luxtronik-Steuerung Heiz- und Warmwassertakte getrennt. Diese Funktion koordiniert beide Abläufe, sodass der Verdichter nahtlos umschaltet und unnötige Starts vermieden werden.
 
----
+![Takt-Optimierung Einstellungen](../admin/img/Tab3_Taktoptimierung.png)
 
-### 11. Reiter: PV / Überschuss
+* **Intelligente Takt-Optimierung aktivieren:** Wenn `(WW-Soll - WW-Ist) ≥ (WW-Hysterese - 1,5 K)` und `Rücklauf ≤ Rücklauf-Soll` gilt (und keine Heizgrenze/Sperrzeit vorliegt), wird der Heizbetrieb sanft vorgezogen, indem die Parallelverschiebung temporär um `Heiz-Hysterese + 0,5 K` angehoben wird (und zurückgesetzt wird, sobald der Verdichter stabil läuft). Auch über den Datenpunkt `Actions.Regelung_Aktiv` schaltbar.
+* **Heizen nach Warmwasser erzwingen:** Hält die Heizungsanforderung während der Warmwasserbereitung aktiv, damit der Verdichter im Anschluss ohne Zwischenstopp direkt weiterheizt.
 
-Integrierte "PV-Ready" Steuerung: Nutzt deinen überschüssigen Solarstrom, um die Wärmepumpe als thermischen Akku zu verwenden. Sobald deine Solaranlage genug Leistung ins Netz einspeist, hebt der Adapter vollautomatisch und verschleißfrei (via Modbus-RAM) die Sollwerte für Warmwasser und/oder Heizung an.
+> ⚠️ **Wichtiger Hinweis:** Aktiviere bei Nutzung der Takt-Optimierung unbedingt auch **„Standardwerte im Leerlauf erzwingen“** im Reiter *Steuerung und Pumpen*!
 
-- **PV-Überschusssteuerung aktivieren:** Schaltet die Logik ein.
-- **Datenpunkt für aktuelle Netzleistung:** Verlinke hier den Live-Datenpunkt deines Smart-Meters oder Wechselrichters (z.B. SMA, Shelly 3EM, Kostal).
-- **Batterieladung zum Überschuss addieren (Wärmepumpe priorisieren):** Optionaler Datenpunkt deiner Hausbatterie. Zieht die Batterie gerade Solarstrom, wird dieser als "nutzbarer Überschuss" gewertet. Die Wärmepumpe fängt den Strom somit als primärer thermischer Akku ab, bevor er in den Haus-Akku fließt.
-- **Aktivierung (Einschaltbedingungen):**
-    - Lege den _Überschuss-Schwellenwert_ (z.B. 2000 Watt) und eine _Mindestdauer_ (z.B. 5 Minuten) fest, um nervöses Takten bei Wolken zu vermeiden.
-    - Gib an, um wie viel Kelvin das Warmwasser und die Heizkurve angehoben werden sollen.
-    - **Boost-Priorität (Reihenfolge):** Wähle, ob die Wärme _Gleichzeitig_, _Warmwasser zuerst_ oder _Heizen zuerst_ ins System geleitet wird. Die intelligente Sättigungsprüfung leitet den Strom während des Boosts automatisch um, sobald das priorisierte Ziel seine Maximaltemperatur erreicht hat.
-- **Deaktivierung (Rückfallbedingungen):**
-    - **Ausschalt-Schwellenwert (Schalthysterese):** Verhindert den klassischen Feedback-Loop. Sinkt der Überschuss durch den Eigenverbrauch der startenden Wärmepumpe, bricht der Boost nicht ab, solange dieser separate Schwellenwert (z.B. 0 Watt = Netzbezug) nicht unterschritten wird.
-    - **Verzögerung vor Rücksetzung:** Verhindert einen sofortigen Abbruch, wenn die Sonne kurz verdeckt wird.
-    - **Aktiven Takt nach Reset bis zum Normalwert zu Ende fahren (Hardware-Schutz):** Fällt der Überschuss weg, wird der Sollwert nicht sofort hart zurückgesetzt. Der Adapter wartet, bis der aktuelle Zyklus seinen regulären (niedrigeren) Zielwert erreicht hat, um den Verdichter nicht abzuwürgen.
-    - _Verzögerung vor Rücksetzung:_ Verhindert einen sofortigen Abbruch, wenn die Sonne kurz verdeckt wird.
-    - _Aktiven Takt nach Reset bis zum Normalwert zu Ende fahren (Hardware-Schutz):_ Fällt der Überschuss weg, wird der Sollwert nicht sofort hart zurückgesetzt. Der Adapter wartet intelligent, bis der aktuelle Heiz- oder Warmwasserzyklus seinen regulären (niedrigeren) Zielwert erreicht hat, um den Verdichter nicht abzuwürgen.
-      ![Example PV](../admin/img/PV.png)
+![Beispiel für die Taktoptimierung](../admin/img/Takt_Optimierung_de.svg)
 
 ---
 
-### 12. Reiter: Eigene Werte (Custom)
+## 4. Reiter: Analysen und Schaltkreise
 
-Deine Wärmepumpe liefert auf einem bestimmten Index einen speziellen Wert, der noch nicht im Standard-Mapping enthalten ist? In dieser Tabelle kannst du beliebige eigene Datenpunkte definieren, die automatisch im Ordner **`Custom`** angelegt werden:
+Dieser Reiter bündelt die **COP-/JAZ-Effizienz- und Kostenberechnung** sowie den optionalen **hydraulisch-thermischen Abgleich deiner Heizkreise**.
 
-- **Aktiv:** Schaltet den benutzerdefinierten Datenpunkt ein oder aus.
-- **Luxtronik ID (Index):** Die Registernummer aus dem Array der Wärmepumpe (Tipp: Über den Button `Actions.Dump_Raw_To_Log` kannst du dir alle verfügbaren Indizes deiner Anlage ins ioBroker-Log schreiben lassen).
-- **Datenquelle:**
-    - _Messwert (`rawValues` / Telemetry):_ Reine Lese-Datenpunkte aus Befehl `3004`.
-    - _Parameter (`rawParams`):_ Konfigurationswerte aus Befehl `3003` – diese Datenpunkte werden automatisch **beschreibbar (`write: true`)** angelegt!
-- **Name, Datentyp, Faktor & Einheit:** Vergib einen freien Namen (z. B. `Meine Temperatur`), wähle den Datentyp (`Zahl`, `Text`, `Wahr/Falsch`, `Datum/Uhrzeit (Unix)`), einen optionalen Umrechnungsfaktor (z. B. `0.1` für Zehntelgrad) und die Einheit (z. B. `°C`).
+![Reiter Analysen und Schaltkreise – Übersicht](../admin/img/Tab4_Uebersicht.png)
 
----
+### Effizienz / COP & Kostenberechnung
 
-### 13. Reiter: Backup & Diagnose
+Berechnet vollautomatisch die Arbeitszahl (**COP / JAZ**) über **Heute**, **Letzte 7 Tage**, **Aktueller Monat** und **Aktuelles Jahr** – aufgeschlüsselt nach **Gesamt**, **Heizen** und **Warmwasser** (sowie **Kühlen / EER**, falls unterstützt). Alle Zwischenstände werden absturzsicher in `hidden.cop_buckets` gespeichert.
 
-Über den internen Webserver der Luxtronik-Steuerung lassen sich detaillierte System-Logs (`.dta`-Dateien) herunterladen und am PC mit kostenlosen Werkzeugen wie **[OpenDTA](https://sourceforge.net/projects/opendta/)** grafisch analysieren.
+![Effizienz COP und Strom-/Wärmekostenberechnung](../admin/img/Tab4_COP_Kosten.png)
 
-#### Manueller Download
+* **1. Elektrische Energie (Stromverbrauch):** Wahlweise über den internen Luxtronik-Zähler oder über einen externen Gesamt-kWh-Datenpunkt (z. B. Shelly 3EM).
+* **2. Thermische Energie (Wärmeerzeugung):** Wahlweise über den internen Wärmemengenzähler der Luxtronik oder über einen externen WMZ (z. B. M-Bus).
+* **3. Zeitgewichtete Strom- & Wärmekostenberechnung (`Information.16_Efficiency.Costs.*`):**
+  * Berechnet laufend Strom- und Wärmegestehungskosten (`ct/kWh`) wahlweise mit einem **festen Arbeitspreis (`€/kWh`)** oder einem **dynamischen Tarif-Datenpunkt** (z. B. Tibber / aWATTar – der feste Preis dient dabei als Fallback).
+  * **PV-Eigenverbrauch bewerten:** Optional wird selbst verbrauchter Solarstrom statt mit dem Netzbezugspreis mit der **entgangenen Einspeisevergütung (`€/kWh`)** bewertet.
 
-- **Live DTA (`/NewProc`):** Zwingt die Anlage, sofort einen frischen Speicherabzug zu generieren und lädt diesen im Browser herunter.
-- **Vorhandenes DTA (`/proclog`):** Lädt die letzte automatisch auf der Anlage gespeicherte Datei herunter (oft 2–3 Stunden alt).
+### Heizkreise (Thermischer Abgleich)
 
-#### Automatisches DTA-Backup
+Optionaler Assistent für den hydraulischen und thermischen Abgleich unter `Information.18_HeatingCircuits.*`. Während stabiler Heiztakte erfasst der Adapter automatisch Snapshots und vergleicht alle Kreise untereinander.
 
-- **Automatischen DTA-Download aktivieren:** Wenn aktiviert, ruft der Adapter das Live-DTA-Log vollautomatisch im Hintergrund von der Wärmepumpe ab (inkl. Fallback auf `/procdta`).
-- **Zeitplan (Cron):** Lege fest, wann das Backup erfolgen soll (Standard: `0 2 * * *` – jede Nacht um 02:00 Uhr).
-- **Speicherort:** Die Backups werden mit Zeitstempel (`dta_live_YYYY-MM-DDTHH-mm-ss.dta`) sicher im globalen ioBroker-Dateisystem abgelegt. Du findest sie im ioBroker-Hauptmenü unter **„Dateien“** im Ordner **`0_userdata.0/luxtronik_backups`**.
+![Heizkreise und Verteiler Übersicht](../admin/img/Tab4_Heizkreise_Verteiler.png)
 
----
+* **Globale Parameter:** *Min. Stabilisierungszeit (Min.)*, *Ziel-Spreizung ΔT (K)*, *Standard-Rohrquerschnitt* (zur Berechnung von Wasservolumen, Strömungsgeschwindigkeit und Umlaufzeit) sowie optionaler *Gesamtdurchfluss* / *Live-Gesamtdurchfluss-Sensor (l/min)*.
+* **Heizkreisverteiler (optional, z. B. EG / OG):** Hinterlege Verteiler mit eigenen Vorlaufsensoren, Sensor-Offset (`K`) und optionalem Verteiler-Durchflusssensor.
+* **Einzelne Heizkreise:** Konfiguriere beliebig viele Räume/Kreise mit *Verteiler-Zuordnung*, *Name*, *Rücklauftemperatursensor* (z. B. MQTT, Zigbee, ESPHome, 1-Wire), *Sensor-Offset (K)*, *Kreislänge (m)*, *Durchfluss (l/min)* sowie optionalem *Raumtemperatursensor* und *Raum-Soll (°C)*.
 
-## 🛡️ Eingebaute Hardware-Schutzfunktionen
-
-1. **Read-Before-Write Schutz (`safeRawWrite` / `writePumpSafe`):** Bevor ein Befehl über Port `8889`/`8214` gesendet wird, prüft der Adapter im Cache, ob der Parameter auf der Wärmepumpe bereits exakt diesen Wert hat. Unnötige Schreibzugriffe auf den EEPROM werden so komplett blockiert.
-2. **Flash-Schreibzähler:** Unter `Information.12_SystemInfo` protokolliert der Adapter über `write_cycles_today` (wird um Mitternacht zurückgesetzt) und `write_cycles_total` transparent jeden physischen Schreibzugriff mit.
-3. **Firmware `.90` Crash-Schutzschild:** Die Hersteller-Firmwares `V1.90` und `V2.90` besitzen einen bekannten Bug, der beim Beschreiben von Parametern über das Netzwerk zu Systemabstürzen führt. Erkennt der Adapter eine `.90`-Firmware, werden Schreibbefehle automatisch zum Schutz deiner Hardware blockiert und eine Warnung im Log ausgegeben.
+![Einzelner Heizkreis Konfiguration](../admin/img/Tab4_Heizkreis_Detail.png)
 
 ---
 
-## 🛠 Fehleranalyse / Troubleshooting
+## 5. Reiter: Daten und Verlauf
+
+Hier verwaltest du die **automatische Datenbank-Aufzeichnung**, **benutzerdefinierte Register** sowie die **Auswahl der erzeugten ioBroker-Objekte**.
+
+![Reiter Daten und Verlauf – Übersicht](../admin/img/Tab5_Uebersicht.png)
+
+### Verlauf & Diagramme (InfluxDB / SQL)
+
+Aktiviert oder deaktiviert mit wenigen Klicks die History-Aufzeichnung (`influxdb`, `sql` oder `history`) für genau die Datenpunkte, die von den Timeline- und Diagramm-Web-Components benötigt werden. Bestehende Vorhaltezeit- und Intervall-Einstellungen einzelner Datenpunkte bleiben dabei unangetastet.
+
+![Automatische History-Verwaltung](../admin/img/Tab5_Verlauf_History.png)
+
+* **Ziel-Instanz:** Wähle deine aktive Datenbank-Instanz (z. B. `influxdb.1`, `sql.0` oder `history.0`).
+* **Kuratiere Aufzeichnungsgruppen:**
+  1. **Takt- & Modus-Timeline:** Betriebszustand (`WP_BZ_akt`), Verdichter (`VD1out`), PV-/Adapter-Eingriff (`pv_boost_active`).
+  2. **Temperaturen, Pumpen & Leistung:** Kerntemperaturen, Wärmequellentemperaturen (`TWE`/`TWA`), `Virtual_ZIP_Status`, Pumpen/Ventile/Heizstab, aktuelle thermische & elektrische Leistung sowie Verdichterfrequenz (`Hz`).
+  3. **Effizienz, Energie & Zähler (Langzeit):** COP-/JAZ-Werte, Gesamtzähler Wärme & Strom (`kWh`) sowie Betriebsstunden & Schaltspiele.
+
+### Eigene Werte (Custom)
+
+Falls deine Wärmepumpe auf einem Index einen speziellen Wert liefert, der noch nicht im Standard-Mapping enthalten ist, kannst du ihn hier definieren. Alle aktiven Einträge werden automatisch im Ordner **`Custom`** angelegt.
+
+![Benutzerdefinierte Datenpunkte](../admin/img/Tab5_Eigene_Werte.png)
+
+* **Luxtronik-ID (Index):** Registernummer aus dem Array der Wärmepumpe (Tipp: `Actions.Dump_Raw_To_Log` schreibt alle Rohwerte deiner Anlage ins Log).
+* **Datenquelle:**
+  * *Messwert (`rawValues`):* Reine Lese-Datenpunkte aus Befehl `3004`.
+  * *Parameter (`rawParams`):* Konfigurationswerte aus Befehl `3003` – werden automatisch **beschreibbar (`write: true`)** angelegt!
+* **Name, Datentyp, Faktor & Einheit:** Wähle den Datentyp (`Zahl`, `Text`, `Wahr/Falsch`, `Datum/Uhrzeit (Unix)`), einen Umrechnungsfaktor (z. B. `0,1` oder `1/3600`) und die Einheit.
+
+### Datenpunkte / Objekte
+
+Steuert im Detail, welche Datenpunkte und Ordner im Objektbaum erzeugt und aktualisiert werden. Abgewählte Datenpunkte und leere Ordner werden beim Neustart des Adapters sauber bereinigt.
+
+![Datenpunkte und Kategorien Auswahl](../admin/img/Tab5_Datenpunkte.png)
+
+* **Nicht unterstützte Hardware-Parameter automatisch ausblenden:** Fragt beim Start die Hardware-Sichtbarkeiten ab (Befehl `3005`) und blendet nicht verbaute Komponenten (z. B. Kühlung, Solar, Lüftung, ungenutzte Mischkreise) automatisch aus.
+* **ZWE-Energie (`P1059`) in Heizungs- & Gesamt-Energiezähler einrechnen:** Addiert den Heizstab-Zähler (`P1059`) zu Heizungs- und Gesamt-Strom-/Wärmemenge, um die Werte exakt an den Luxtronik-WebUI-Energiemonitor anzugleichen.
+* **Kategorien & Einzel-Datenpunkte:** Schalte komplette Ordner per Klick ein/aus oder wähle einzelne Punkte gezielt ab. Systemrelevante Datenpunkte sind ausgegraut und bleiben immer aktiv.
+
+![Detailansicht einer Datenpunkt-Kategorie](../admin/img/Tab5_Datenpunkte_Detail.png)
+
+---
+
+## 6. Reiter: System & Wartung
+
+Alle Wartungs-, Alarm-, Protokoll- und Diagnosefunktionen an einem Ort.
+
+![Reiter System und Wartung – Übersicht](../admin/img/Tab6_Uebersicht.png)
+
+### Benachrichtigungen (Telegram & Glocke)
+
+Überwacht kontinuierlich den **Fehlerspeicher**, den **Abschalt-Speicher** (inkl. Durchfluss-Problemen mit 60-Minuten-Anti-Spam-Schutz) sowie den **Verbindungsstatus**.
+
+![Benachrichtigungen Konfiguration](../admin/img/Tab6_Benachrichtigungen.png)
+
+* **Fehlermeldungen per Telegram senden:** Wähle deine **Telegram-Instanz** und optional einen spezifischen **Empfänger** (Benutzername oder numerische Chat-ID; leer = alle bekannten Nutzer).
+* **Fehler auch als Benachrichtigung (Glocke) zeigen:** Schreibt Alarme zusätzlich direkt in das native **ioBroker Notification Center** (Glocken-Symbol oben rechts im Admin).
+* **Button „TEST: LETZTEN FEHLER SENDEN“:** Sendet den aktuellsten Fehlereintrag sofort über die aktivierten Kanäle, um die Zustellung zu prüfen.
+
+| ioBroker Notification Center (Glocke) | Telegram-Alarmnachricht |
+| :---: | :---: |
+| ![ioBroker Benachrichtigung Glocke](../admin/img/Tab6_Glocke.png) | ![Telegram Test Alarm](../admin/img/Tab6_Telegram.png) |
+
+### Updates (Firmware)
+
+Prüft das offizielle Alpha Innotec Download-Portal automatisch oder manuell auf neue Firmware-Versionen für deine Anlage und legt Version, Update-Status und Changelog unter `Information.12_SystemInfo` ab.
+
+![Firmware Update Prüfung](../admin/img/Tab6_Updates.png)
+
+* **Zeitplan & Netzwerk-Timeout:** Frei definierbarer Cron-Zeitplan (Standard: `0 12 * * *`). Da der offizielle Server (`heatpump24`) zeitweise sehr langsam antwortet, empfiehlt sich ein Timeout von mindestens `120–400 Sekunden`.
+* **Benachrichtigungswege:** Informiert dich bei neuen Releases per **Telegram** und/oder **ioBroker-Glocke**.
+* **Manuelle Prüfung:** Jederzeit über den Button `Information.12_SystemInfo.check_firmware` im Objektbaum auslösbar.
+
+### Entscheidungs- und Simulationsprotokoll
+
+Konfiguriert den Ringspeicher `Information.08_OperatingState.decision_log_json`, in dem jede Regelentscheidung (PV-Boost, Takt-Optimierung, HUP, ZIP) sowie alle Ereignisse aus dem **Simulationsmodus (Dry-Run)** mit Zeitstempel und Begründung gespeichert werden.
+
+![Entscheidungs- und Simulationsprotokoll](../admin/img/Tab6_Entscheidungsprotokoll.png)
+
+* **Max. gespeicherte Einträge:** Maximale Anzahl an Protokolleinträgen (Standard: `100`).
+* **Aufbewahrung in Stunden:** Entfernt ältere Einträge automatisch nach der angegebenen Stundenzahl (Standard: `48 Stunden`; `0` = nur Mengenbegrenzung).
+
+### Backup & Diagnose (DTA-Luchs & OpenDTA)
+
+Über den internen Webserver der Luxtronik-Steuerung lassen sich detaillierte System-Logs (`.dta`-Dateien) herunterladen und grafisch auswerten.
+
+![Backup und Diagnose Einstellungen](../admin/img/Tab6_Backup_Diagnose.png)
+
+#### Manueller & Automatischer DTA-Download
+* **Live-DTA (`/NewProc`):** Zwingt die Wärmepumpe, sofort einen frischen Speicherabzug zu generieren, und lädt ihn direkt herunter.
+* **Vorhandenes DTA (`/proclog`):** Lädt die letzte automatisch auf der Anlage gespeicherte DTA-Datei herunter.
+* **Automatisches DTA-Backup:** Ruft das Live-DTA-Log zeitgesteuert per Cron (z. B. `1 0 * * *`) im Hintergrund ab, bereinigt alte Dateien nach *Max. Anzahl* oder *Aufbewahrungsdauer (Tage)* und speichert alle Backups mit Zeitstempel (`dta_live_YYYY-MM-DDTHH-mm-ss.dta`) im globalen ioBroker-Dateisystem unter **Dateien → `0_userdata.0/luxtronik_backups`**.
+
+> 🔍 **Tipp zur grafischen Auswertung der `.dta`-Dateien – DTA-Luchs & OpenDTA:**
+> * **[DTA-Luchs](https://dtaluchs.de/):** Moderne, browserbasierte Analyse-Oberfläche für Luxtronik-`.dta`-Dateien mit übersichtlichen Kennzahlen, Zeitreihen und Takt-Analysen – auch als **Docker-Container zum Selbsthosten** auf deinem eigenen Server/NAS verfügbar: **[github.com/siedi/dta-luchs](https://github.com/siedi/dta-luchs)**.
+> * **[OpenDTA](https://sourceforge.net/projects/opendta/):** Klassisches Desktop-Analysewerkzeug für Windows/Java.
+
+---
+
+## 7. Web Components (Widgets für VIS-2, Aura & WebUI)
+
+Der Adapter bringt **14 fertige `@iobroker/web-components` Widgets** mit, die du ohne manuelles Verknüpfen Dutzender Datenpunkte direkt in **ioBroker VIS-2**, **Aura** oder der **WebUI** platzieren kannst.
+
+### Einbindung & Aktivierung
+
+1. Nach der Installation oder einem Update des Adapters einmalig im Terminal ausführen (falls nicht automatisch erfolgt):
+   ```bash
+   iobroker upload luxtronik2-controller
+   ```
+2. Browser-Cache im Dashboard einmal hart neu laden (**`Strg + F5`**).
+3. In der Widget-Auswahl von **VIS-2** oder **Aura** unter **`luxtronik2-controller`** das gewünschte Widget auswählen und in den Widget-Einstellungen deine Adapter-Instanz (z. B. `luxtronik2-controller.0`) zuweisen.
+
+### Übersicht der enthaltenen Widgets
+
+#### Haupt-Dashboards & Hydraulik
+* **`<luxtronik-hydraulics-flow-extended>` (Hydraulik- & Energiefluss Extended):** Animiertes Live-SVG der gesamten Anlage (WP mit drehzahlabhängigem Ventilator, 3-Wege-Ventil, HUP, optionaler Pufferspeicher, Warmwasserspeicher mit Heizwendel & klickbarer ZIP-Schleife, 1–2 konfigurierbare Heizkreis-Blöcke), ausführliche WP-Telemetrie (Leistung thermisch/elektrisch, Frequenz, Heißgas, HD/ND, Live-COP & JAZ), einklappbare Einzel-Heizkreis-Abgleichsleiste (`18_HeatingCircuits`), PV-/Batterie-/Smartmeter-Fußleiste sowie Tablet-optimiertes Responsive-Layout.
+
+![Hydraulik- und Energiefluss Extended Widget](../admin/img/Widget_Hydraulics_Extended.png)
+
+* **`<luxtronik-hydraulics-flow>` (Hydraulik- & Energiefluss):** Kompaktes Hydraulik-Schema mit integriertem Warmwasserspeicher, Vor-/Rücklauf-Badges und optionalen Schnellaktions-Buttons (*ZIP*, *1× Aufheizen*).
+* **`<luxtronik-dhw-tank>` (Warmwasser-Speicher & ZIP):** Grafischer Speicher-Zylinder mit Soll- und Nachlade-Linie sowie rundem ZIP-Button mit animiertem Restlaufzeit-Countdown-Ring (ideal für Wandtablets in Bad oder Flur).
+* **`<luxtronik-heating-circuits>` (Heizkreis-Abgleich):** Visualisiert Verteiler (EG/OG), Einzelkreise, Durchlaufzeiten, Wärmefront-Fortschritt und Abgleichsempfehlungen mit Umschaltung zwischen *Live* und *Snapshot*.
+
+![Kompakte Hydraulik, Warmwasser-Speicher und Heizkreis-Abgleich Widgets](../admin/img/Widget_Hydraulik_Speicher_Heizkreise.png)
+
+#### Status, Effizienz, PV, Diagnose & Verdichter-Gesundheit
+* **`<luxtronik-status-card>` (Status-Übersicht):** Kompakte Hauptkachel mit Betriebsmodus, Vorlauf/Rücklauf, Warmwasser, Außentemperatur, COP/JAZ und Schnellaktionen.
+* **`<luxtronik-diagnostics-feed>` (Diagnose- & Störungs-Feed):** Aufgeräumte Event-Timeline für Fehler-, Abschalt- und Entscheidungsprotokolle inkl. Firmware-Prüfung und optionalem Error-Reset.
+* **`<luxtronik-cop-cockpit>` (COP-, JAZ- & Kosten-Cockpit):** Vergleichsmatrix für *Heute / 7 Tage / Monat / Jahr* (Gesamt, Heizen, Warmwasser, optional Kühlen/EER) mit Live-COP-Anzeige und Strom-/Wärmekosten-Übersicht.
+* **`<luxtronik-pv-cockpit>` (PV-Überschuss-Cockpit):** Zeigt PV-Erzeugung, Netzbilanz, Batterie, WP-Anteil, Schwellen-Fortschrittsbalken, Live-Countdown, Sollwert-Anhebung, Sonnenstandssperre und Klartext-Status.
+* **`<luxtronik-health-monitor>` (Verdichter-Gesundheit & Takt-Tacho):** Berechnet die durchschnittliche Laufzeit pro Verdichterstart (`min/Takt`), blendet aktive Sperr-/Verzögerungs-/Abtau-Timer kontextabhängig ein und zeigt die Flash-Schreibzyklen an.
+
+![Dashboard mit Status-Übersicht, Diagnose-Feed, COP-Cockpit, PV-Cockpit und Verdichter-Tacho](../admin/img/Widget_Dashboard_Status_COP_PV.png)
+
+#### Verlaufs-, Timeline- & DTA-Analysen
+* **`<luxtronik-dta-analytics>` (DTA Analytics – inspiriert von DTA-Luchs):** 3-in-1-Analyse-Widget mit umschaltbaren Ansichten:
+  * *Übersicht:* Aktuelle Temperaturen/Status, 7-Tage- vs. 30-Tage-KPI-Kacheln mit Sparklines und Firmware-Verlauf.
+  * *Zeitreihen:* Synchronisierte Temperaturkurven (`°C`), Verdichterdrehzahl (`Hz`) und Betriebszustands-/Signalspuren mit Hover-Fadenkreuz, Tooltip und Tabellenansicht.
+  * *Kennzahlen:* Tages-, Wochen- oder Monats-Diagramme und Tabellen für Außentemperatur (Min/Ø/Max), gestapelte Laufzeiten (Heizen/WW/ZWE), Starts, Abtauungen, Energie und COP.
+  * Unterstützt interne Umschaltung sowie externe Steuerung über einen ioBroker-Datenpunkt (`viewStateDp`).
+
+![DTA-Analyse Widget Übersicht](../admin/img/Widget_DTA_Analytics.png)
+
+* **`<luxtronik-history-chart>` (Verlaufsdiagramm):** Dual-Y-Achsen-Diagramm (Temperaturen `°C` links, HUP-Spannung `V` rechts) mit farbigen Hintergrund-Bändern für Heizen, Warmwasser, Abtauen und ZIP.
+* **`<luxtronik-cycle-timeline>` (Takt- & Modus-Timeline):** 3-spurige Echtzeit-/Verlaufs-Timeline für Verdichter, Anlagen-Modus und Adapter-Eingriffe inkl. ausklappbarem Entscheidungsprotokoll (`decision_log_json`).
+
+![Temperatur-Verlaufschart und Takt- und Modus-Timeline Widgets](../admin/img/Widget_Verlauf_Timeline.png)
+
+#### Feinabstimmung & Zeitpläne
+* **`<luxtronik-heatcurve-tuner>` (Interaktive Live-Heizkurve):** Zeigt die aktuelle Heizkurve inkl. Hysterese-Korridor, Heizgrenze und Live-Arbeitspunkt sowie einem Parallelverschiebungs-Slider mit gestrichelter Vorschau und *Übernehmen*-Button.
+* **`<luxtronik-schedule-radar>` (24h-Zeitschaltuhr-Radar):** Stellt die aktiven Zeitprogramme für Heizungsabsenkung, Warmwasser-Sperrzeiten und Zirkulationsfreigabe als 24h-Balken mit mitlaufendem „Jetzt“-Zeiger dar.
+
+---
+
+## 8. Eingebaute Hardware-Schutzfunktionen
+
+1. **Read-Before-Write Schutz:** Vor jedem nativen Schreibbefehl über Port `8889`/`8214` prüft der Adapter im Cache, ob der Zielwert bereits auf der Steuerung gesetzt ist. Identische Werte werden komplett blockiert.
+2. **Flash-Schreibzähler:** Unter `Information.12_SystemInfo` protokollieren `write_cycles_today` (Reset um Mitternacht) und `write_cycles_total` transparent jeden physischen EEPROM-Schreibzugriff.
+3. **Firmware `.90` Crash-Schutzschild:** Erkennt der Adapter eine fehleranfällige Hersteller-Firmware (`V1.90` / `V2.90`), blockiert er automatisch alle Netzwerk-Schreibbefehle zum Schutz vor Abstürzen der Steuerung.
+4. **Simulationsmodus (Dry-Run):** Ermöglicht das gefahrlose Testen sämtlicher Automatisierungsregeln ohne Hardware-Zugriff.
+
+---
+
+## 9. Fehleranalyse / Troubleshooting
 
 ### 1. Hinweis für Raspberry Pi / ARM-Nutzer (Installations-Log)
-
-Falls während der Adapter-Installation im ioBroker-Log rote Fehlermeldungen bezüglich **`node-gyp`**, **`serialport`** oder **`usocket`** auftauchen, können diese **komplett ignoriert werden**.
-Diese Pakete sind lediglich optionale Unterabhängigkeiten für serielle Kabelverbindungen (Modbus RTU), die beim Kompilieren auf ARM-Systemen fehlschlagen können. Da der Adapter ausschließlich über das Netzwerk (TCP / WebSockets) kommuniziert, funktioniert alles ohne Einschränkungen.
+Rote Meldungen im Installations-Log zu **`node-gyp`**, **`serialport`** oder **`usocket`** stammen von optionalen Unterabhängigkeiten für serielle Kabelverbindungen und können **komplett ignoriert** werden. Die Netzwerkkommunikation (TCP / WebSockets) funktioniert ohne Einschränkungen.
 
 ### 2. Raw TCP Test-Skript (`Test_Script.ts`)
+Sollte es bei älteren Steuerungen (insbesondere V1.x) zu Schreib-Timeouts kommen (z. B. `Timeout writing TCP parameter 105`), liegt im Ordner `Scripte` dieses Repositories das isolierte Test-Skript `Test_Script.ts`:
 
-In seltenen Fällen (insbesondere bei älteren Firmware-Versionen wie V1.x) kann es zu Verbindungsabbrüchen oder Timeouts beim Schreiben von Werten kommen (z. B. `Timeout writing TCP parameter 105`).
-
-Um herauszufinden, ob das Problem am Adapter oder an der Wärmepumpe selbst liegt, liegt diesem Repository ein isoliertes Test-Skript (`Test_Script.ts` im Ordner `Scripte`) bei. Dieses Skript kommuniziert komplett am Adapter vorbei direkt über rohe TCP-Sockets mit der Luxtronik-Steuerung. Es testet den Schreib- und Lesezugriff, indem es den Warmwasser-Sollwert ausliest, ihn testweise minimal erhöht und sofort wieder den Originalwert herstellt.
-
-#### Ausführung im ioBroker:
-
-1. 🛑 **WICHTIG:** Stoppe zwingend **alle** laufenden Luxtronik-Adapter-Instanzen im ioBroker (auf „Rot“ stellen)! Alte Luxtronik-Steuerungen lassen nur eine einzige gleichzeitige Netzwerkverbindung zu. Läuft ein Adapter im Hintergrund weiter, ist der Port blockiert und das Skript rennt unweigerlich in einen Timeout.
-2. Kopiere den Inhalt der Datei `Test_Script.ts` in ein neues Skript im ioBroker **JavaScript-Adapter** (Typ: _TypeScript_ auswählen).
-3. Passe ganz oben im Skript die Konstante `HOST` an die IP-Adresse deiner Wärmepumpe an.
-4. Starte das Skript und prüfe die Log-Ausgabe des ioBrokers.
-
-#### Ergebnis-Auswertung:
-
-- **✅ ERFOLG:** Das Skript läuft zügig durch und die Wärmepumpe bestätigt den Schreibbefehl. Das bedeutet, deine Anlage (und die Firmware) akzeptieren Schreibbefehle fehlerfrei.
-- **❌ TIMEOUT / FEHLER:** Das Skript bleibt beim Lesen/Schreiben hängen oder wird abgewiesen. Dies bedeutet, dass die Anlage die TCP-Kommunikation physisch verweigert. Ursachen hierfür sind oft blockierte Ports (durch Loxone, FHEM oder andere Smart-Home-Systeme), Firmware-Schutzmechanismen oder aufgehängte Netzwerkkarten in der Wärmepumpe (hier hilft oft ein Strom-Reset der Anlage). Der Adapter kann dieses tiefliegende Netzwerkproblem nicht umgehen.
+1. 🛑 **Wichtig:** Stoppe zwingend **alle** laufenden Luxtronik-Adapter-Instanzen im ioBroker (auf „Rot“ stellen), da ältere Steuerungen nur eine gleichzeitige TCP-Verbindung erlauben.
+2. Kopiere den Inhalt von `Scripte/Test_Script.ts` in ein neues **TypeScript-Skript** im ioBroker JavaScript-Adapter.
+3. Passe oben im Skript `HOST` an die IP-Adresse deiner Wärmepumpe an und starte das Skript.
+4. Prüfe im ioBroker-Log, ob der Lese-/Schreibtest durchläuft (**✅ Erfolg**) oder vom Controller/Netzwerk blockiert wird (**❌ Timeout** – z. B. durch parallele Zugriffe von Loxone/FHEM oder eine aufgehängte Netzwerkkarte in der Wärmepumpe).

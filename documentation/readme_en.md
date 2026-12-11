@@ -1,265 +1,407 @@
-## Adapter Instance Configuration
+# ioBroker.luxtronik2-controller – Documentation & Configuration Guide
 
-After installing the adapter, the configuration interface opens. It is organized into structured tabs to make setting up and optimizing your heat pump as intuitive and clear as possible.
+After installing the adapter, the configuration UI opens. It is organized into **6 main tabs** with collapsible sections so both beginners and advanced users can set up and optimize their heat pump safely.
 
----
+## Table of Contents
 
-### 1. Tab: Connection
-
-Configure basic network parameters for communicating with the Luxtronik controller and select the adapter display language.
-
-#### Connection Settings
-
-- **IP Address (Host):** Enter the local IP address of your heat pump on your network (e.g. `192.168.178.81`).
-- **Heat Pump Port:** The communication port of the controller.
-    - `8889` = Standard port for classic TCP communication (typically firmware V1.x / V2.x / V3.x).
-    - `8214` = WebSocket port (typically required for newer systems running firmware > V3.81).
-- **Polling Interval (seconds):** Specifies how frequently the adapter queries live telemetry and parameters from the heat pump (Minimum: 10 seconds, Default: 30 seconds).
-
-> ⚠️ **IMPORTANT POLLING INTERVAL TIP:**
-> Do **not** set this value too low! Polling too frequently overburdens the heat pump's internal CPU with network requests. This causes high CPU load and makes the controller extremely sluggish (both on the physical display and over the network). A setting between **30 and 60 seconds** is strongly recommended.
-
-#### Options
-
-- **Language for texts and values:** Choose the language (`English` or `Deutsch`) used for operating states, status messages, error logs, and selection values created in the ioBroker object tree.
-
-_Example: When heating domestic water, the adapter translates state codes to `Hot water` (English) or `Warmwasser` (German)._
-
-![Example translated states in ioBroker object tree](../admin/img/Objekte.png)
-
----
-
-### 2. Tab: Modbus (Hybrid)
-
-Standard parameter adjustments made via port `8889` or `8214` write to the Luxtronik's internal EEPROM/flash memory, which has a limited number of lifetime write cycles.
-
-The **Hybrid Mode (Modbus TCP)** provides the best of both worlds:
-
-- **Reading:** All detailed telemetry, temperature sensors, and operating hours continue to be read via the native socket (`8889` / `8214`).
-- **Writing (0% Flash Wear):** Selected volatile variables (such as target setpoints, heating curves, and pump triggers) are written directly into controller RAM via **Modbus TCP** without causing EEPROM degradation.
-
-#### Settings
-
-- **Enable Modbus TCP:** Activates the hybrid routing pipeline. Upon startup, the adapter runs a pre-check verification query to ensure the Modbus interface is reachable.
-- **Modbus Port:** Default is `502` (must also be enabled in your Luxtronik network settings).
-- **Select Holding Registers (Parameters):** Check which setpoints should be routed volatilely over Modbus (e.g. _Target return temperature_, _Outside temperature_, _Operating mode heating/hot water_, _Heating curve end point/parallel offset_, _Fixed return temperature target_, _Hot water target Wunschwert_).
-- **Select Coils (Switches):** Choose which outputs can be triggered directly via Modbus coils (e.g. _BUP_, _HUP_, _Fan VEN_, _Circulation pump ZIP (Coil 7)_, _ZUP_, _SLP_, _Watchdog Modbus_, _Reset Error_).
-
-> 💡 **Object Tree Transparency:** Datapoints mapped to write volatilely via Modbus automatically receive the **`(Modbus)`** name suffix in the ioBroker tree.
+1. [Tab 1: Connection](#1-tab-1-connection)
+   * [Beginner Mode, Expert Mode & Configuration Validator](#beginner-mode-expert-mode--configuration-validator)
+   * [Connection Settings](#connection-settings)
+   * [Operating Mode & Hardware Write Access](#operating-mode--hardware-write-access)
+   * [Modbus TCP (Hybrid)](#modbus-tcp-hybrid)
+   * [Options (Language)](#options-language)
+2. [Tab 2: Control and Pumps](#2-tab-2-control-and-pumps)
+   * [Idle Defaults (Hardware Protection)](#idle-defaults-hardware-protection)
+   * [HUP Control (0–10V Spread Regulation)](#hup-control-010v-spread-regulation)
+   * [ZIP Control (Circulation Pump)](#zip-control-circulation-pump)
+3. [Tab 3: Automation and PV](#3-tab-3-automation-and-pv)
+   * [PV Surplus (PV-Ready)](#pv-surplus-pv-ready)
+   * [Cycle Optimization](#cycle-optimization)
+4. [Tab 4: Analytics and Circuits](#4-tab-4-analytics-and-circuits)
+   * [Efficiency / COP & Cost Calculation](#efficiency--cop--cost-calculation)
+   * [Heating Circuits (Thermal Balancing)](#heating-circuits-thermal-balancing)
+5. [Tab 5: Data and History](#5-tab-5-data-and-history)
+   * [History & Charts (InfluxDB / SQL)](#history--charts-influxdb--sql)
+   * [Custom Values](#custom-values)
+   * [Datapoints / Objects](#datapoints--objects)
+6. [Tab 6: System & Maintenance](#6-tab-6-system--maintenance)
+   * [Notifications (Telegram & Bell)](#notifications-telegram--bell)
+   * [Updates (Firmware)](#updates-firmware)
+   * [Decision and Simulation Log](#decision-and-simulation-log)
+   * [Backup & Diagnostics (DTA-Luchs & OpenDTA)](#backup--diagnostics-dta-luchs--opendta)
+7. [Web Components (Widgets for VIS-2, Aura & WebUI)](#7-web-components-widgets-for-vis-2-aura--webui)
+8. [Built-in Hardware Protection Features](#8-built-in-hardware-protection-features)
+9. [Troubleshooting](#9-troubleshooting)
 
 ---
 
-### 3. Tab: Idle Defaults (Flash Memory Protection)
+## 1. Tab 1: Connection
 
-To protect the Luxtronik controller from flash wear, writing optimizations only execute while an active cycle (heating or hot water) is underway.
+Configure network settings, the operating mode (Read-Only, Write, Modbus Hybrid, or Simulation), Modbus registers, and the display language.
 
-As soon as the heat pump returns to **Idle (Standby)**, this feature resets all temporarily altered values back to your defined safe baseline defaults.
+![Tab Connection – Overview](../admin/img/Tab1_Verbindung.png)
 
-> 💡 **Strong Recommendation:**
-> Enabling idle defaults is strongly recommended if you use the **Intelligent Cycle Optimization (Hot Water + Heating)** and/or **Dynamic HUP Control**!
+### Beginner Mode, Expert Mode & Configuration Validator
 
-- **Force default values during idle:** Enables the automatic fallback routine whenever standby is detected.
-- **Default values: Heating:** Fill in the baseline values of your system (_Base point (°C)_, _End point (°C)_, _Heating hysteresis (K)_, and baseline _HUP Min / Nom_ voltages for heating).
-- **Default values: Hot water:** Baseline values for domestic water (_HW Target (°C)_, _HW Hysteresis (K)_, and baseline _HUP Min / Nom_ voltages for hot water).
-- **Interactive Heat Curve Preview:** Entering Base and End points generates an SVG curve preview with tooltips for each outdoor degree between -20°C and +20°C. _(Special thanks to [mnemotron.de](https://www.mnemotron.de/lux/heatcurve.html) for inspiration!)_
+* **Expert Mode:** Disabled by default on initial setup (*Beginner Mode*) to keep the interface clean. Operating mode and safety warnings always remain visible; enable Expert Mode to reveal advanced registers, protection timers, scaling factors, and custom datapoints.
+* **"Check Configuration & Sensors" Button:** Validates all configured foreign datapoints (PV, battery, energy meters, heating circuits) for existence, data type, unit (`W` vs. `kW`), and freshness, checks threshold plausibility and custom name collisions, and reports which active features still write natively to EEPROM instead of wear-free Modbus RAM.
 
----
+### Connection Settings
 
-### 4. Tab: Efficiency / COP
+* **IP Address (Host):** Local IP address of your heat pump (e.g., `192.168.178.81`).
+* **Heat Pump Port:** Communication port of the Luxtronik controller:
+  * `8889` = Standard port for classic TCP communication (`8888` on very old V1.x firmwares).
+  * `8214` = WebSocket port (required for newer controllers running firmware > V3.81).
+* **Polling Interval (Seconds):** Interval at which telemetry and parameters are fetched (minimum: `10 s`, default: `30 s`).
 
-Calculates Coefficient of Performance (**COP**) and Seasonal Performance Factor (**JAZ**) values across multiple timeframes (**Today**, **Last 7 Days**, **Current Month**, **Current Year**) — categorized by **Total**, **Heating**, and **Hot Water**.
+> ⚠️ **Important Tip on Polling Interval:**
+> Do **not** set this value too low! Excessive polling floods the Luxtronik controller's internal CPU and makes both the on-device display and network interface sluggish. Recommended values are **30 to 60 seconds**.
 
-- **Enable COP / Efficiency calculation:** Activates tracking. Snapshots and calculation buckets are safely preserved across restarts inside `hidden.cop_buckets`.
-- **1. Electrical Energy (Power Consumption):**
-    - _Internal (Luxtronik estimates):_ Uses the internal electrical meter estimates of the controller.
-    - _External Object ID (e.g. Shelly):_ Link an external calibrated energy meter datapoint (Total kWh, e.g. Shelly 3EM).
-- **2. Thermal Energy (Heat Generation):**
-    - _Internal (Luxtronik meters):_ Uses internal thermal generation calculations.
-    - _External Object ID (e.g. M-Bus meter):_ Link an external heat meter datapoint (WMZ Total kWh).
+### Operating Mode & Hardware Write Access
 
----
+Choose how the adapter interacts with your heat pump hardware:
 
-### 5. Tab: Cycle Optimization
+![Operating Mode Selection](../admin/img/Tab1_Betriebsmodus.png)
 
-By default, Luxtronik controllers handle heating and domestic hot water (DHW) cycles as isolated operations. This frequently causes the compressor to shut down immediately after heating water, only to restart a few minutes later for space heating. This adapter links cycles to keep the compressor running continuously.
+| Operating Mode | Description & Flash Wear |
+| :--- | :--- |
+| **🔒 Read-Only** | Pure monitoring (**0% flash wear**). All write optimizations are disabled. |
+| **✍️ Read & Write: Without Modbus** | Writes via the native port (`8889` / `8214`). Parameter changes are stored in the controller's EEPROM/flash memory. |
+| **⚡ Read & Write: With Modbus TCP (Hybrid)** | **Recommended (0% flash wear):** Reads full telemetry natively while writing volatile parameters (setpoints, parallel shift, coils) directly into volatile RAM via Modbus TCP. |
+| **🧪 Simulation / Dry-Run** | Evaluates all automation rules (PV, cycle optimization, HUP, ZIP) live on real data while **blocking all hardware write commands** and recording every simulated decision in the decision log. Ideal for risk-free testing! |
 
-- **Enable intelligent cycle optimization:** Activates cross-cycle coordination (can also be toggled via `Actions.Regelung_Aktiv`).
-    - **Trigger Rule (Pre-ignition):** If `(DHW Target - DHW Actual) ≥ (DHW Hysteresis - 1.5 K)` **AND** `Heating Return ≤ Return Target` and outdoor heating threshold is inactive, heating starts immediately with Return Target set to **35°C** to force compressor engagement.
-    - **Transition to Hot Water:** Once heating return reaches target and hot water is depleted by > 2 K, hot water target temperature is raised temporarily to force compressor handoff into hot water without stopping.
-- **Heating after hot water:** Keeps the return target elevated at 35°C during water heating so the compressor immediately transitions into home heating without shutdown.
+### Modbus TCP (Hybrid)
 
-> ⚠️ **Important Note:** Always enable **"Force default values during idle"** in the _Idle Defaults_ tab when using cycle optimization!
+Regular parameter changes via Port `8889`/`8214` write to the Luxtronik's internal EEPROM/flash memory, which has a limited number of write cycles. **Hybrid Mode** combines the best of both worlds:
 
-![Example Cycle Optimization](../admin/img/Takt_Optimierung.svg)
+![Modbus TCP Holding Registers and Coils](../admin/img/Tab1_Modbus.png)
 
----
+* **Enable Modbus TCP & Port:** Enables hybrid RAM writes (default port `502` — must also be enabled on the Luxtronik controller). A startup pre-check automatically verifies Modbus server availability.
+* **Select Holding Registers (Parameters):** Choose which setpoints should be written via Modbus RAM instead of the native port (e.g., *Outside temperature*, *Operating mode heating/hot water*, *Heating curve endpoint/base/parallel shift*, *Fixed return target*, *Room thermostat target*, *Hot water target*).
+* **Select Coils (Switches):** Allows direct coil switching via Modbus (e.g., *BUP*, *HUP*, *VEN*, *Circulation pump ZIP (Coil 7)*, *ZUP*, *BOSUP*, *Watchdog Modbus*, *Reset Error*).
 
-### 6. Tab: HUP (Heating Circulation Pump)
+> 💡 **Object Tree Transparency:** All datapoints configured for hybrid Modbus writes are automatically tagged with **`(Modbus)`** in the ioBroker object tree.
 
-Dynamic voltage regulation for controllable **0–10V heating circulating pumps (HUP)** based on temperature spread (Delta T between supply and return). Pump voltage scales gradually during active heating cycles (once the compressor has run for at least 10 minutes) to keep spread within target boundaries.
+### Options (Language)
 
-> ⚠️ **Prerequisites:**
->
-> 1. **Hardware & PWM Detection:** Use only if your pump connects via an analog **0–10V signal** from the Luxtronik board. If configured for **PWM** (`heating_max_circ_pump_speed > 0`), the adapter automatically detects this and bypasses 0–10V regulation.
-> 2. **System Types:** Ideal spread depends on heating emitters. **Underfloor heating (UFH)** typically targets **3 to 5 K**, while standard **radiators** generally target **7 to 10 K**.
-> 3. **Hardware Voltage Scale:** Select the multiplier matching your firmware:
->     - `100` for Standard / Firmware V2.x (`1000 = 10.0 V`)
->     - `10` for Firmware V3.x, e.g. LWCV 82 (`100 = 10.0 V`)
+* **Language for Texts and Values:** Selects whether operating states, status texts, error messages, and dropdown values are written to the object tree in **`Deutsch`** or **`English`**.
 
-#### Parameters
+![Language selection in Connection tab](../admin/img/Tab1_Optionen_Sprache.png)
 
-- **Enable dynamic HUP spread control:** Activates dynamic regulation.
-- **Target Temperature Spread & Intervals:** Define _Minimum spread (K)_, _Maximum spread (K)_, and the evaluation _Adjustment interval (minutes)_ (Default: 10 min).
-- **Voltage Boundaries:** Define _Lower limit (V)_, _Upper limit (V)_, and _Step size (V)_ (e.g. `0.25 V`).
+![Comparison of translated states in the ioBroker object tree](../admin/img/Objekte.png)
 
-![Example HUP Optimization](../admin/img/HUP_Optimierung.svg)
+![Full ioBroker object tree structure (Actions and Information)](../admin/img/Objekte_EN.png)
 
 ---
 
-### 7. Tab: Circulation Pump (ZIP)
+## 2. Tab 2: Control and Pumps
 
-The domestic hot water circulation pump (ZIP) provides immediate hot water at taps, but running it continuously causes significant storage tank heat loss. This tab cleanly separates **trigger logic** from **hardware control**.
+Configures baseline standby restoration values as well as the **HUP** and **ZIP** pump controllers across three collapsible panels.
 
-#### 1. How is your circulation pump (ZIP) controlled? (`zip_control_mode`)
+![Tab Control and Pumps – Overview](../admin/img/Tab2_Uebersicht.png)
 
-Select your physical control path from the dropdown menu — non-applicable settings hide automatically:
+### Idle Defaults (Hardware Protection)
 
-- **Via Luxtronik controller (Internal):** The adapter triggers the pump through the internal manual/deaeration command (in standby) or timer tables.
-    - ⚠️ _Note:_ Causes flash memory write cycles on the controller (4 to 14 writes per run). If an external relay draws operating power directly from the Luxtronik ZIP output terminal, uncheck _"Disable base ZIP values"_.
-- **Via external actor (e.g. Shelly) – _Recommended_:** The physical Luxtronik output is permanently disabled (`00:00` / `0 min ON`) and the adapter commands your smart relay (Shelly, Zigbee switch, etc.) directly over ioBroker ➔ **0% Flash Wear!**
-- **Via Modbus TCP (Hybrid):** The pump is controlled with 0% flash wear directly via **Modbus Coil 7** (requires active Modbus in the _Modbus_ tab) ➔ **0% Flash Wear!**
+To minimize flash wear, the adapter only modifies parameters during active heating or DHW cycles. As soon as the heat pump returns to **Idle (Standby)**, this feature automatically restores your safe baseline settings.
 
-#### 2. Options & Defaults
+![Idle Defaults Heating and Hot Water](../admin/img/Tab2_Vorgaben.png)
 
-- **Disable base ZIP values (Set Luxtronik timers to 0):** Overwrites internal Luxtronik timers on startup with `00:00` (`OFF: 60 min / ON: 0 min`) to permanently silence the internal schedule.
-- **Allow ZIP optimization:** Enables time- and demand-driven execution.
-- **ZIP duration ON (s):** Pump run duration when triggered (Default: `120 s`).
-- **ZIP duration OFF (s):** Anti-cycling cooldown duration before another run is permitted (Default: `1200 s` = 20 min).
-- **ZIP duration ON Hot water operation (s):** In wear-free modes (Actor or Modbus), the pump can run synchronously alongside domestic hot water generation (Default: `600 s`).
+> 💡 **Strong Recommendation:** Always enable **"Enforce default values during idle"** when using **Intelligent Cycle Optimization** and/or **Dynamic HUP Control**!
 
-#### 3. Motion Sensors & External Relays
+* **Default Heating Values:** Baseline values for *Base Point (°C)*, *End Point (°C)*, *Heating Parallel Shift (K)*, *Heating Hysteresis (K)*, *HUP Min (V)*, and *HUP Nom (V)*.
+* **Default Hot Water Values:** Baseline values for *DHW Target (°C)*, *DHW Hysteresis (K)*, *HUP Min (V)*, and *HUP Nom (V)*.
+* **Interactive Heating Curve Preview:** Renders a live chart of your heating curve from `-20 °C` to `+20 °C` outside temperature. _(Special thanks to [mnemotron.de](https://www.mnemotron.de/lux/heatcurve.html) for the inspiration!)_
 
-- **Actively use motion sensors:** Expands a table to link motion sensors or wall buttons (boolean datapoints, e.g. bathroom/kitchen). Motion immediately triggers a run (subject to cooldown).
-- **External relays/actors:** (Visible only in _External actor_ mode) Table to link external switch datapoints (e.g. `shelly.0...Switch`).
+### HUP Control (0–10V Spread Regulation)
 
-> 💡 **Virtual Datapoints for Visualizations (VIS / Lovelace):**
-> Under `Information.03_Outputs`, two live datapoints are always updated regardless of control mode:
->
-> - `Virtual_ZIP_Status`: Boolean state indicating whether a circulation cycle is running (`true`/`false`).
-> - `Virtual_ZIP_Remaining_Time`: A **live countdown in seconds** tracking the remaining run duration of the active ZIP cycle!
+Dynamic voltage control for analog **0–10V heating circulation pumps (HUP)** based on supply/return temperature spread (`ΔT`). Voltage is adjusted stepwise during active heating cycles (once the compressor has run for at least 10 minutes).
 
----
+![HUP Control Parameters](../admin/img/Tab2_HUP.png)
 
-### 8. Tab: Datapoints / Objects
+> ⚠️ **Important Prerequisites:**
+> 1. **Hardware Check & Auto-PWM Detection:** Enable only if your pump is controlled by an analog **0–10V signal**. If your system uses a **PWM pump** (`heating_max_circ_pump_speed > 0`), the adapter detects this automatically and safely bypasses 0–10V regulation.
+> 2. **System Type:** **Underfloor heating** typically requires **3 to 5 K**, whereas **radiators** usually require **7 to 10 K**.
+> 3. **Hardware Voltage Factor:** Select the scaling matching your controller firmware:
+>    * `100` for Standard / Firmware V2.x (`1000 = 10.0 V`)
+>    * `10` for newer Firmware V3.x, e.g., LWCV 82 (`100 = 10.0 V`)
 
-Configure which datapoints and categories the adapter should create and maintain in the ioBroker tree. Disabled datapoints and empty folders are pruned on startup.
+* **Target Temperature Spread & Intervals:** Set *Minimum Spread (K)*, *Maximum Spread (K)*, and *Control Interval (Minutes)* (default: `10 min`).
+* **Voltage Limits:** Set *Lower Limit (V)*, *Upper Limit (V)*, and *Step Size (V)* (e.g., `0.25 V`).
 
-- **Automatically hide unsupported hardware parameters (`filter_visibility`):** When enabled (default), the adapter reads hardware capability flags on startup (Command `3005`) and hides unsupported components (e.g. Cooling, Solar, Ventilation, or uninstalled mixing circuits).
-- **Categories & Single Datapoints:** Toggle entire folders (e.g. `Information.01 Temperatures` to `Information.16 Efficiency` and `Settings.01` to `Settings.12`) or individual datapoints.
-- **System-Critical Datapoints:** Essential inputs and outputs required by internal algorithms (e.g. Return temperature, operating state, flash write counters `write_cycles_today` / `write_cycles_total`) are greyed out and always active.
+![HUP Optimization Example](../admin/img/HUP_Optimierung_en.svg)
 
----
+### ZIP Control (Circulation Pump)
 
-### 9. Tab: Notifications
+Decouples **trigger logic** (motion sensors, DHW sync, buttons) from **physical hardware switching** to prevent unnecessary tank heat loss.
 
-Monitors the **error log**, **outage log** (detecting heat pump alarms and **water flow issues** with a 60-minute anti-spam cooldown), and **controller connectivity**.
+![ZIP Control Settings](../admin/img/Tab2_ZIP.png)
 
-- **Send error messages via Telegram:** Dispatches structured alarm notifications (including error code, description, and timestamp) via a selected **Telegram instance**.
-- **Receiver (Name / Chat ID - Optional):** Target recipient username or numeric chat ID (leave blank to notify all known users).
-- **Show errors as notification (bell) too:** Logs errors directly into the native **ioBroker Notification Center** (bell icon in Admin UI).
-- **Button "TEST: SEND LATEST ERROR":** Reads the newest error log entry (or creates a mock verification alert) and dispatches it immediately.
+#### 1. Control Mode (`zip_control_mode`)
+* **Via Luxtronik Controller (Internal):** Switches the pump via the built-in controller (causes 4–14 flash write cycles per run).
+* **Via External Actor (e.g., Shelly) – _Recommended_:** Disables the internal Luxtronik timer (`00:00` / `0 min on`) and switches a smart relay directly in ioBroker ➔ **0% flash wear!**
+* **Via Modbus TCP (Hybrid):** Switches the pump directly via **Modbus Coil 7** without flash wear ➔ **0% flash wear!**
 
----
+#### 2. Options, Motion Sensors & Virtual States
+* **ZIP On Duration (s) / ZIP Off Cooldown (s):** Runtime per trigger (default: `120 s`) and anti-cycling cooldown between runs (default: `600–1200 s`).
+* **ZIP On Duration During Hot Water Operation (s):** Automatically runs circulation synchronously during DHW heating when using wear-free control (Actor or Modbus).
+* **Motion Sensors & External Relays:** Add any number of boolean motion sensors/buttons (e.g., bathroom/kitchen) and external relay datapoints.
 
-### 10. Tab: Updates (Firmware)
-
-The adapter can automatically check the official Alpha Innotec download portal for new firmware versions for your heat pump.
-
-- **Check for firmware updates automatically:** Enables the background check.
-- **Update check schedule:** A freely definable cron job (Default: `0 12 * * *` = Daily at 12:00 PM).
-- **Send Telegram notification on new update:** Informs you directly via Telegram as soon as a new version including the changelog is available.
-- **Manual check:** You can trigger the update check manually at any time using the new `Information.12_SystemInfo.check_firmware` button in the object tree.
-
-> 💡 **Note:** The collected results (available version, update indicator for visualizations, and the official release notes) are stored by the adapter under `Information.12_SystemInfo`.
+> 💡 **Live Virtual Datapoints under `Information.03_Outputs`:**
+> * `Virtual_ZIP_Status`: Indicates whether a circulation cycle is currently active (`true`/`false`).
+> * `Virtual_ZIP_Remaining_Time`: **Live countdown in seconds** until the current ZIP cycle finishes.
 
 ---
 
-### 11. Tab: PV / Surplus
+## 3. Tab 3: Automation and PV
 
-Integrated "PV-Ready" control: Uses your surplus solar power to turn the heat pump into a thermal battery. As soon as your solar system feeds enough power into the grid, the adapter automatically and wear-free (via Modbus RAM) raises the setpoints for hot water and/or heating.
+Configures **PV Surplus Management** and **Intelligent Cycle Optimization**.
 
-- **Enable PV surplus management:** Activates the logic.
-- **Datapoint for current grid power:** Link the live datapoint of your smart meter or inverter (e.g. SMA, Shelly 3EM, Kostal).
-- **Include battery charging power (Prioritize Heat Pump):** Optional datapoint for your home battery. If the battery is currently charging with solar power, this energy is treated as "usable surplus". The heat pump acts as the primary thermal battery, intercepting the power before it flows into the chemical battery.
-- **Activation (Boost):**
-    - Define the _Surplus threshold_ (e.g. 2000 Watts) and a _Minimum duration_ (e.g. 5 minutes) to prevent short-cycling during variable cloud cover.
-    - Specify how many Kelvin the hot water and heating curve offset should be increased by.
-    - **Boost Priority (Sequence):** Choose whether the power is routed _Simultaneously_, _Hot Water first_, or _Heating first_. The intelligent saturation check automatically reroutes the remaining power during the boost as soon as the prioritized target reaches its maximum temperature.
-- **Deactivation (Reset):**
-    - **Stop threshold (Schmitt trigger logic):** Prevents the classic feedback loop. If the surplus drops due to the power consumption of the starting heat pump, the boost is not cancelled as long as this separate threshold (e.g. 0 Watts = grid draw) is not undershot.
-    - **Delay before reset:** Prevents an immediate shutdown if the sun is briefly covered by a cloud.
-    - **Finish active cycle to base target after reset (Hardware Protection):** If the solar surplus drops, the setpoint is not reset abruptly. The adapter intelligently waits until the current heating or hot water cycle has naturally finished its regular (lower) target to avoid abruptly stalling the compressor.
-      ![Example PV](../admin/img/PV.png)
+![Tab Automation and PV – Overview](../admin/img/Tab3_Uebersicht.png)
 
----
+### PV Surplus (PV-Ready)
 
-### 12. Tab: Custom Values (Custom)
+Uses excess solar power to turn your heat pump into thermal storage by automatically boosting hot water and/or heating setpoints (wear-free via Modbus RAM).
 
-If your heat pump exposes unique sensor indices not covered in standard mappings, define custom objects stored under the **`Custom`** tree:
+![PV Surplus Meters and Battery](../admin/img/Tab3_PV_Zaehler.png)
 
-- **Active:** Toggles the custom datapoint.
-- **Luxtronik ID (Index):** Raw array index number (Tip: click `Actions.Dump_Raw_To_Log` to output all available indices to the ioBroker log).
-- **Data Source:**
-    - _Telemetry (`rawValues`):_ Read-only telemetry from command `3004`.
-    - _Parameter (`rawParams`):_ Configuration parameters from command `3003` – created as **writable (`write: true`)**!
-- **Name, Data type, Factor & Unit:** Assign display name, choose type (`Number`, `Text`, `True/False`, `Date/Time (Unix)`), multiplier factor (e.g. `0.1`), and measurement unit (e.g. `°C`).
+#### 1. Grid, Battery & Heat Pump Power
+* **Grid Power / Feed-in:** Link your smart meter or inverter datapoint, choose the unit (`Watt` or `Kilowatt`), and select feed-in sign polarity (`Positive = Feed-in` or `Negative = Feed-in`).
+* **Separate Grid Import Datapoint:** Enable only if your meter uses separate datapoints for export and import (keep disabled for bidirectional `+/-` meters).
+* **Add Battery Charging to Surplus (Prioritize Heat Pump):** Optional home battery power datapoint (plus optional separate discharge datapoint). Power currently charging the home battery is treated as usable surplus so the heat pump charges thermally first.
+* **Include Current Heat Pump Power Consumption:** Adds the heat pump's own power draw to the net PV balance so an active cycle does not cancel out the measured surplus.
 
----
+![PV Surplus Activation and Reset Conditions](../admin/img/Tab3_PV_Bedingungen.png)
 
-### 13. Tab: Backup & Diagnostics
+#### 2. Activation, Sunset Guard & Deactivation Conditions
+* **Activation:** Configure *Surplus Threshold (Watt)* (e.g., `2000 W`), *Minimum Duration Before Activation (Minutes)* (e.g., `5 min`), *Hot Water Boost (+ K)*, *Heating Parallel Shift Boost (+ K)*, and **Boost Priority** (*Simultaneous*, *Hot Water First*, or *Heating First* — with automatic saturation rerouting).
+* **Block New Boost Before Sunset:** Uses ioBroker system coordinates to prevent starting a new PV boost shortly before sunset (configurable *Buffer Before Sunset in Minutes*, e.g., `120 min`).
+* **Deactivation (Reset Conditions):**
+  * **Switch-Off Threshold (Hysteresis):** Separate threshold (e.g., `0 W`) preventing self-cancelling feedback loops when the compressor ramps up.
+  * **Delay Before Reset:** Bridges brief cloud cover (e.g., `10 min`).
+  * **Finish Active Cycle to Normal Target After Reset:** Waits for the active heating or DHW cycle to reach its regular baseline target before resetting, protecting the compressor.
 
-Download system log archives (`.dta` files) directly from the heat pump web server and analyze them graphically on your PC using tools such as **[OpenDTA](https://sourceforge.net/projects/opendta/)**.
+![How PV Surplus Control Works](../admin/img/PV.jpg)
 
-#### Manual Download
+### Cycle Optimization
 
-- **Live DTA (`/NewProc`):** Forces the heat pump to compile a fresh memory dump immediately and downloads it in your browser.
-- **Existing DTA (`/proclog`):** Downloads the last auto-saved system log from the controller (often 2–3 hours old).
+By default, Luxtronik controllers handle heating and DHW cycles separately. This feature coordinates both processes so the compressor transitions smoothly without unnecessary stops and restarts.
 
-#### Automated DTA Backup
+![Cycle Optimization Settings](../admin/img/Tab3_Taktoptimierung.png)
 
-- **Enable automatic DTA download:** Automatically pulls live DTA logs in the background (with fallback to `/procdta`).
-- **Schedule (Cron):** Execution schedule (Default: `0 2 * * *` — nightly at 02:00 AM).
-- **Storage Location:** Files are saved with timestamps (`dta_live_YYYY-MM-DDTHH-mm-ss.dta`) in the ioBroker storage system under **`0_userdata.0/luxtronik_backups`**.
+* **Enable Intelligent Cycle Optimization:** When `(DHW Target - DHW Actual) ≥ (DHW Hysteresis - 1.5 K)` and `Return ≤ Return Target` (with no heating limit or lock active), heating is gently pre-triggered by temporarily raising parallel shift by `Heating Hysteresis + 0.5 K` (and restored once the compressor runs stably). Also toggleable via `Actions.Regelung_Aktiv`.
+* **Force Heating After Hot Water:** Keeps heating demand active during DHW generation so the compressor seamlessly continues heating afterward.
+
+> ⚠️ **Important Note:** Always enable **"Enforce default values during idle"** under *Control and Pumps* when using Cycle Optimization!
+
+![Cycle Optimization Example](../admin/img/Takt_Optimierung_en.svg)
 
 ---
 
-## 🛡️ Built-in Hardware Protection
+## 4. Tab 4: Analytics and Circuits
 
-1. **Read-Before-Write Protection (`safeRawWrite` / `writePumpSafe`):** Before transmitting any write command over port `8889`/`8214`, the adapter verifies against its parameter cache. If the controller is already at the target value, the write is suppressed.
-2. **Flash Write Counters:** Transparent tracking under `Information.12_SystemInfo` via `write_cycles_today` (resets at midnight) and `write_cycles_total`.
-3. **Firmware `.90` Crash Shield:** Vendor firmwares `V1.90` and `V2.90` suffer from a known manufacturer bug causing hardware crashes during network parameter writes. If a `.90` firmware is detected, network writes are blocked with a log warning.
+Combines **COP / JAZ Efficiency & Cost Calculation** with the optional **Hydraulic & Thermal Heating Circuit Balancing Assistant**.
+
+![Tab Analytics and Circuits – Overview](../admin/img/Tab4_Uebersicht.png)
+
+### Efficiency / COP & Cost Calculation
+
+Automatically calculates **COP / JAZ** across **Today**, **Last 7 Days**, **Current Month**, and **Current Year** — broken down into **Total**, **Heating**, and **Hot Water** (plus **Cooling / EER** where supported). Intermediate buckets are safely persisted in `hidden.cop_buckets`.
+
+![Efficiency COP and Electricity/Heat Cost Calculation](../admin/img/Tab4_COP_Kosten.png)
+
+* **1. Electrical Energy:** Uses either internal Luxtronik estimates or an external total-kWh meter (e.g., Shelly 3EM).
+* **2. Thermal Energy:** Uses either internal Luxtronik heat counters or an external heat meter (e.g., M-Bus).
+* **3. Time-Weighted Electricity & Heat Cost Calculation (`Information.16_Efficiency.Costs.*`):**
+  * Continuously computes electricity and heat generation costs (`ct/kWh`) using either a **fixed tariff (`€/kWh`)** or a **dynamic tariff datapoint** (e.g., Tibber / aWATTar, with the fixed price acting as fallback).
+  * **Value PV Self-Consumption:** Optionally values solar self-consumption using your **lost feed-in tariff (`€/kWh`)** instead of the grid import price.
+
+### Heating Circuits (Thermal Balancing)
+
+Optional hydraulic and thermal balancing assistant under `Information.18_HeatingCircuits.*`. During stable heating cycles, the adapter captures snapshots and compares all circuits.
+
+![Heating Circuits and Manifolds Overview](../admin/img/Tab4_Heizkreise_Verteiler.png)
+
+* **Global Settings:** *Min. Stabilization Time (min)*, *Target Spread ΔT (K)*, *Default Pipe Cross-Section* (used to calculate water volume, flow velocity, and circulation time), and optional *Total Flow* / *Live Total Flow Sensor (l/min)*.
+* **Manifolds (optional, e.g., Ground Floor / Upper Floor):** Add manifolds with dedicated supply sensors, sensor offset (`K`), and optional manifold flow sensors.
+* **Individual Circuits:** Add any number of rooms/circuits with *Manifold Assignment*, *Name*, *Return Temperature Sensor* (MQTT, Zigbee, ESPHome, 1-Wire, etc.), *Sensor Offset (K)*, *Circuit Length (m)*, *Flow Rate (l/min)*, plus optional *Room Temperature Sensor* and *Room Target (°C)*.
+
+![Individual Heating Circuit Configuration](../admin/img/Tab4_Heizkreis_Detail.png)
 
 ---
 
-## 🛠 Troubleshooting
+## 5. Tab 5: Data and History
 
-### 1. Note for Raspberry Pi / ARM Users (Installation Log)
+Manages **automated history logging**, **custom register definitions**, and **ioBroker object tree filtering**.
 
-Red compilation errors in the installation log regarding **`node-gyp`**, **`serialport`**, or **`usocket`** can be **safely ignored**.
-These belong to optional serial communication dependencies (Modbus RTU). Because this adapter communicates entirely over the network (TCP / WebSockets), network functionality remains completely unaffected.
+![Tab Data and History – Overview](../admin/img/Tab5_Uebersicht.png)
+
+### History & Charts (InfluxDB / SQL)
+
+Automatically enables or disables history logging (`influxdb`, `sql`, or `history`) for the exact datapoints required by the Timeline and Chart Web Components without overwriting existing retention or interval settings.
+
+![Automatic History Management](../admin/img/Tab5_Verlauf_History.png)
+
+* **Target Instance:** Select your active database instance (e.g., `influxdb.1`, `sql.0`, or `history.0`).
+* **Curated Datapoint Groups:**
+  1. **Cycle & Mode Timeline:** Operating state (`WP_BZ_akt`), compressor (`VD1out`), PV/adapter override (`pv_boost_active`).
+  2. **Temperatures, Pumps & Power:** Core temperatures, heat source temperatures (`TWE`/`TWA`), `Virtual_ZIP_Status`, pumps/valves/backup heater, live thermal & electrical power, and compressor frequency (`Hz`).
+  3. **Efficiency, Energy & Counters (Long-Term):** COP/JAZ metrics, total thermal & electrical counters (`kWh`), and operating hours / compressor starts.
+
+### Custom Values
+
+If your controller exposes a register not included in the standard mapping, define it here. Active entries are automatically created in the **`Custom`** folder.
+
+![Custom Datapoints](../admin/img/Tab5_Eigene_Werte.png)
+
+* **Luxtronik ID (Index):** Register index from the controller array (tip: `Actions.Dump_Raw_To_Log` prints all raw registers of your heat pump to the log).
+* **Data Source:**
+  * *Telemetry (`rawValues`):* Read-only datapoints from Command `3004`.
+  * *Parameter (`rawParams`):* Configuration parameters from Command `3003` — automatically created as **writable (`write: true`)**!
+* **Name, Data Type, Factor & Unit:** Choose data type (`Number`, `String`, `Boolean`, `Date/Time (Unix)`), scaling factor (e.g., `0.1` or `1/3600`), and unit.
+
+### Datapoints / Objects
+
+Controls which datapoints and folders are created and updated in the object tree. Deselected datapoints and empty folders are cleaned up on adapter restart.
+
+![Datapoints and Categories Selection](../admin/img/Tab5_Datenpunkte.png)
+
+* **Automatically Hide Unsupported Hardware Parameters:** Queries controller visibility flags on startup (Command `3005`) and hides uninstalled components (cooling, solar, ventilation, unused mixing circuits).
+* **Include ZWE Energy (`P1059`) in Heating & Total Energy Counters:** Adds backup heater energy (`P1059`) to heating and total energy/heat counters to match the Luxtronik WebUI energy monitor 1:1.
+* **Categories & Individual Datapoints:** Toggle entire categories or individual states. System-critical states are grayed out and remain active.
+
+![Detailed View of a Datapoint Category](../admin/img/Tab5_Datenpunkte_Detail.png)
+
+---
+
+## 6. Tab 6: System & Maintenance
+
+Centralizes notifications, firmware update checks, decision logging, and `.dta` diagnostic backups.
+
+![Tab System and Maintenance – Overview](../admin/img/Tab6_Uebersicht.png)
+
+### Notifications (Telegram & Bell)
+
+Continuously monitors the **Error Log**, **Shutdown Log** (including flow rate faults with a 60-minute anti-spam cooldown), and **Connection Status**.
+
+![Notifications Configuration](../admin/img/Tab6_Benachrichtigungen.png)
+
+* **Send Error Messages via Telegram:** Select your **Telegram instance** and optionally a specific **Recipient** (username or numeric chat ID; leave empty to broadcast to all known users).
+* **Also Show Errors as Notifications (Bell):** Posts alerts directly into the native **ioBroker Notification Center** (bell icon in the top-right Admin bar).
+* **"TEST: SEND LAST ERROR" Button:** Dispatches the most recent error log entry immediately across all enabled channels to verify your setup.
+
+| ioBroker Notification Center (Bell) | Telegram Alert Message |
+| :---: | :---: |
+| ![ioBroker Notification Bell](../admin/img/Tab6_Glocke.png) | ![Telegram Test Alert](../admin/img/Tab6_Telegram.png) |
+
+### Updates (Firmware)
+
+Checks the official Alpha Innotec download portal on a schedule or on demand for new controller firmware and stores version info, update status, and release notes under `Information.12_SystemInfo`.
+
+![Firmware Update Check](../admin/img/Tab6_Updates.png)
+
+* **Schedule & Network Timeout:** Customizable Cron schedule (default: `0 12 * * *`). Because the official `heatpump24` server can respond slowly, a timeout of at least `120–400 seconds` is recommended.
+* **Notification Channels:** Alerts you via **Telegram** and/or the **ioBroker Bell** when a new release is detected.
+* **Manual Check:** Trigger anytime via `Information.12_SystemInfo.check_firmware` in the object tree.
+
+### Decision and Simulation Log
+
+Configures the ring buffer `Information.08_OperatingState.decision_log_json`, recording every automation decision (PV boost, cycle optimization, HUP, ZIP) as well as all **Simulation / Dry-Run** events with timestamp and reasoning.
+
+![Decision and Simulation Log](../admin/img/Tab6_Entscheidungsprotokoll.png)
+
+* **Max. Stored Entries:** Maximum number of log entries retained (default: `100`).
+* **Retention in Hours:** Automatically purges entries older than the configured hours (default: `48 hours`; `0` = count limit only).
+
+### Backup & Diagnostics (DTA-Luchs & OpenDTA)
+
+Download detailed internal `.dta` diagnostic logs from the controller's built-in web server for graphical analysis.
+
+![Backup and Diagnostics Settings](../admin/img/Tab6_Backup_Diagnose.png)
+
+#### Manual & Scheduled DTA Downloads
+* **Live DTA (`/NewProc`):** Forces the controller to generate a fresh memory dump immediately and downloads it.
+* **Existing DTA (`/proclog`):** Downloads the last automatically saved `.dta` log stored on the controller.
+* **Automatic DTA Backup:** Fetches live `.dta` logs on a Cron schedule (e.g., `1 0 * * *`), enforces optional max-file and retention-day limits, and saves timestamped backups (`dta_live_YYYY-MM-DDTHH-mm-ss.dta`) to the global ioBroker file storage under **Files → `0_userdata.0/luxtronik_backups`**.
+
+> 🔍 **Recommended Tools for `.dta` Log Analysis – DTA-Luchs & OpenDTA:**
+> * **[DTA-Luchs](https://dtaluchs.de/):** Modern browser-based analytics viewer for Luxtronik `.dta` files with clear KPIs, time series, and cycle breakdowns — also available for **Docker self-hosting** on your own server/NAS: **[github.com/siedi/dta-luchs](https://github.com/siedi/dta-luchs)**.
+> * **[OpenDTA](https://sourceforge.net/projects/opendta/):** Classic cross-platform Java desktop analyzer.
+
+---
+
+## 7. Web Components (Widgets for VIS-2, Aura & WebUI)
+
+The adapter includes **14 ready-to-use `@iobroker/web-components` widgets** that can be placed directly in **ioBroker VIS-2**, **Aura**, or **WebUI** without manually binding dozens of datapoints.
+
+### Setup & Activation
+
+1. Run the upload command once after installing or updating the adapter (if not performed automatically):
+   ```bash
+   iobroker upload luxtronik2-controller
+   ```
+2. Hard-reload your dashboard browser tab (**`Ctrl + F5`**).
+3. Open the widget palette in **VIS-2** or **Aura**, search under **`luxtronik2-controller`**, place your desired widget, and select your adapter instance (e.g., `luxtronik2-controller.0`) in the widget settings.
+
+### Included Widget Suite
+
+#### Main Dashboards & Hydraulics
+* **`<luxtronik-hydraulics-flow-extended>` (Hydraulics & Energy Flow Extended):** Animated live SVG of the entire system (heat pump with speed-scaled fan, 3-way valve, HUP, optional buffer tank, DHW tank with active coil & clickable ZIP loop, 1–2 configurable heating circuit blocks), full WP telemetry (thermal/electrical power, frequency, hot gas, HP/LP pressures, Live COP & JAZ), collapsible individual heating circuit balancing drawer (`18_HeatingCircuits`), PV/battery/smart meter footer, and tablet-responsive container layout.
+
+![Hydraulics and Energy Flow Extended Widget](../admin/img/Widget_Hydraulics_Extended.png)
+
+* **`<luxtronik-hydraulics-flow>` (Hydraulics & Energy Flow):** Compact hydraulic schematic with integrated DHW cylinder, supply/return badges, and optional quick action buttons (*ZIP*, *Heat Once*).
+* **`<luxtronik-dhw-tank>` (Hot Water Tank & ZIP):** Visual DHW storage cylinder with target and recharge lines plus a circular ZIP button with an animated remaining-time countdown ring (ideal for wall-mounted hallway/bathroom tablets).
+* **`<luxtronik-heating-circuits>` (Heating Circuit Balancing):** Visualizes manifolds (GF/UF), individual circuits, circulation times, heat-front progress, and balancing recommendations with *Live* vs. *Snapshot* toggle.
+
+![Compact Hydraulics, Hot Water Tank and Heating Circuit Balancing Widgets](../admin/img/Widget_Hydraulik_Speicher_Heizkreise.png)
+
+#### Status, Efficiency, PV, Diagnostics & Compressor Health
+* **`<luxtronik-status-card>` (Status Overview):** Compact summary card with operating mode badge, supply/return temperatures, DHW status, outside temperature, COP/JAZ, and quick actions.
+* **`<luxtronik-diagnostics-feed>` (Diagnostics & Fault Feed):** Event timeline for error, shutdown, and decision logs with firmware update check and optional Modbus error reset.
+* **`<luxtronik-cop-cockpit>` (COP, JAZ & Cost Cockpit):** Comparison matrix for *Today / 7 Days / Month / Year* (Total, Heating, Hot Water, optional Cooling/EER) with Live COP badge and electricity/heat cost overview.
+* **`<luxtronik-pv-cockpit>` (PV Surplus Cockpit):** Displays PV generation, grid balance, battery, WP share, threshold progress bar, live countdown, setpoint boost targets, sunset lock status, and plain-text explanation.
+* **`<luxtronik-health-monitor>` (Compressor Health & Cycle Gauge):** Calculates average runtime per compressor start (`min/cycle`), displays active lock/delay/defrost timers contextually, and monitors daily/total flash write cycles.
+
+![Dashboard with Status Overview, Diagnostics Feed, COP Cockpit, PV Cockpit and Compressor Health](../admin/img/Widget_Dashboard_Status_COP_PV.png)
+
+#### History, Timeline & DTA Analytics
+* **`<luxtronik-dta-analytics>` (DTA Analytics – inspired by DTA-Luchs):** 3-in-1 analytics widget with switchable views:
+  * *Overview:* Current temperatures/status, 7-day vs. 30-day KPI cards with sparklines, and firmware history timeline.
+  * *Time Series:* Synchronized temperature curves (`°C`), compressor frequency (`Hz`), and binary/mode signal tracks with hover crosshair, tooltip, and table toggle.
+  * *KPIs / Statistics:* Daily, weekly, or monthly charts and tables for outside temperature (Min/Avg/Max), stacked runtime hours (Heating/DHW/ZWE), compressor starts, defrosts, energy, and COP.
+  * Supports internal tab switching as well as external control via an ioBroker datapoint (`viewStateDp`).
+
+![DTA Analytics Widget Overview](../admin/img/Widget_DTA_Analytics.png)
+
+* **`<luxtronik-history-chart>` (History Chart):** Dual-Y-axis chart (temperatures `°C` on the left, HUP voltage `V` on the right) with color-coded background bands for Heating, DHW, Defrost, and ZIP.
+* **`<luxtronik-cycle-timeline>` (Cycle & Mode Timeline):** 3-track live/historical timeline for Compressor, Operating Mode, and Adapter Overrides including a collapsible decision log (`decision_log_json`).
+
+![Temperature History Chart and Cycle Timeline Widgets](../admin/img/Widget_Verlauf_Timeline.png)
+
+#### Tuning & Schedules
+* **`<luxtronik-heatcurve-tuner>` (Interactive Live Heating Curve):** Displays the active heating curve with hysteresis corridor, heating limit marker, live operating point, and a parallel-shift slider with dashed preview and *Apply* button.
+* **`<luxtronik-schedule-radar>` (24h Schedule Radar):** Renders active schedules for heating setback, hot water lock windows, and circulation enable windows as 24-hour bars with a moving "Now" marker.
+
+---
+
+## 8. Built-in Hardware Protection Features
+
+1. **Read-Before-Write Guard:** Before sending any native write command on Port `8889`/`8214`, the adapter checks its cache to verify whether the parameter already holds the target value, blocking redundant writes.
+2. **Flash Write Counters:** Under `Information.12_SystemInfo`, `write_cycles_today` (reset at midnight) and `write_cycles_total` transparently track every physical EEPROM write operation.
+3. **Firmware `.90` Crash Shield:** Automatically detects buggy manufacturer firmwares (`V1.90` / `V2.90`) and blocks network parameter writes to prevent controller crashes.
+4. **Simulation / Dry-Run Mode:** Safely test all automation rules against live telemetry without touching hardware registers.
+
+---
+
+## 9. Troubleshooting
+
+### 1. Raspberry Pi / ARM Installation Log Warnings
+Red installation log errors mentioning **`node-gyp`**, **`serialport`**, or **`usocket`** come from optional serial sub-dependencies and can be **completely ignored**. Network communication (TCP / WebSockets) works without issues.
 
 ### 2. Raw TCP Test Script (`Test_Script.ts`)
+If legacy controllers (especially V1.x) experience write timeouts (e.g., `Timeout writing TCP parameter 105`), use the standalone `Scripte/Test_Script.ts` diagnostic script:
 
-If you experience network communication drops or write timeouts on older controller revisions (e.g. `Timeout writing TCP parameter 105`), use the diagnostic script `Test_Script.ts` located in the `Scripte` repository directory. It communicates over raw TCP sockets independently from the adapter to verify controller write acceptance.
-
-#### Running in ioBroker:
-
-1. 🛑 **IMPORTANT:** Stop **all** running Luxtronik adapter instances in ioBroker! Older controllers permit only one active network socket at a time.
-2. Paste the contents of `Test_Script.ts` into a new ioBroker **JavaScript Adapter** script (select _TypeScript_).
-3. Update the `HOST` constant at the top of the script with your heat pump's IP address.
-4. Start the script and monitor the ioBroker log output.
-
-#### Diagnostic Results:
-
-- **✅ SUCCESS:** The script finishes quickly and the controller confirms the write command. Your hardware and firmware accept remote TCP writes properly.
-- **❌ TIMEOUT / ERROR:** The script times out or is rejected. The controller hardware interface is physically denying network socket writes. Typical causes include port exhaustion (competing connections from Loxone, FHEM, or other smart home hubs), manufacturer firmware locks, or an unresponsive controller network module (often resolved by power cycling the heat pump).
+1. 🛑 **Important:** Stop **all** running Luxtronik adapter instances in ioBroker first (set to red), as older controllers only accept a single concurrent TCP connection.
+2. Copy the contents of `Scripte/Test_Script.ts` into a new **TypeScript** script inside the ioBroker JavaScript adapter.
+3. Set `HOST` at the top of the script to your heat pump's IP address and run the script.
+4. Check the ioBroker log to see whether raw TCP read/write succeeds (**✅ Success**) or is blocked by the controller/network (**❌ Timeout** — often caused by parallel polling from Loxone/FHEM or a hung controller network interface).
