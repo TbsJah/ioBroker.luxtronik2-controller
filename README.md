@@ -2,7 +2,7 @@
   <img src="admin/luxtronik2-controller.png" alt="ioBroker.luxtronik2-controller Logo" width="180">
 </p>
 
-<h1 align="center">ioBroker.luxtronik2-controller</h1>
+# ioBroker.luxtronik2-controller
 
 <p align="center">
   <a href="https://www.npmjs.com/package/iobroker.luxtronik2-controller"><img src="https://img.shields.io/npm/v/iobroker.luxtronik2-controller.svg" alt="NPM version"></a>
@@ -108,7 +108,8 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 //### **WORK IN PROGRESS**
 
-## 📝 Changelog
+## Changelog
+
 ### 2.6.1 (2026-12-11)
 
 Readme/ Documentation adjusted and revised
@@ -172,7 +173,7 @@ This project builds upon the pioneering work of open-source developers in the Lu
 - **[Bouni](https://github.com/bouni/luxtronik-2):** Essential foundation for TCP communication with Luxtronik controllers.
 - **[BenPru](https://github.com/BenPru/luxtronik) & rhammen:** Continuous further development of controller access and ioBroker integration. _(Support their work: [BenPru](https://github.com/sponsors/BenPru) · [rhammen](https://github.com/sponsors/rhammen))_
 
-## 📄 License
+## License
 
 MIT License — Copyright (c) 2026 TbsJah `<github.tbsjah@googlemail.com>`
 
