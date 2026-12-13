@@ -41,6 +41,11 @@ const MAX_BACKUP_SIZE_BYTES = 20 * 1024 * 1024;
 const BACKUP_TARGET_ID = "0_userdata.0";
 const BACKUP_FOLDER = "luxtronik_backups";
 const DTA_FILENAME_REGEX = /^dta_(?:live|history)_(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})\.dta$/;
+const DTA_ENDPOINTS = [
+  { path: "/NewProc", isLive: true },
+  { path: "/procdta", isLive: false },
+  { path: "/proclog", isLive: false }
+];
 const runningBackups = /* @__PURE__ */ new WeakSet();
 async function fetchDtaWithLimit(url) {
   var _a, _b, _c, _d, _e;
@@ -55,12 +60,12 @@ async function fetchDtaWithLimit(url) {
   }
   if (!response.ok) {
     await ((_a = response.body) == null ? void 0 : _a.cancel().catch(() => void 0));
-    return { buffer: null };
+    return { buffer: null, status: response.status };
   }
   const contentType = (((_b = response.headers) == null ? void 0 : _b.get("content-type")) || "").toLowerCase();
   if (contentType.includes("text/html")) {
     await ((_c = response.body) == null ? void 0 : _c.cancel().catch(() => void 0));
-    return { buffer: null };
+    return { buffer: null, status: response.status };
   }
   const contentLengthHeader = (_d = response.headers) == null ? void 0 : _d.get("content-length");
   if (contentLengthHeader) {
@@ -108,13 +113,13 @@ async function fetchDtaWithLimit(url) {
     buffer = Buffer.from(arrayBuffer);
   }
   if (buffer.byteLength < MIN_BACKUP_SIZE_BYTES) {
-    return { buffer: null };
+    return { buffer: null, status: response.status };
   }
   const headerPreview = buffer.subarray(0, 64).toString("utf8").trimStart().toLowerCase();
   if (headerPreview.startsWith("<!doctype html") || headerPreview.startsWith("<html")) {
-    return { buffer: null };
+    return { buffer: null, status: response.status };
   }
-  return { buffer };
+  return { buffer, status: response.status };
 }
 function parseBackupTimestamp(fileName) {
   const match = fileName.match(DTA_FILENAME_REGEX);
@@ -210,36 +215,48 @@ function initAutoBackup(adapter) {
 }
 async function executeDtaBackup(adapter) {
   if (runningBackups.has(adapter)) {
-    (0, import_logger.writeLog)("Backup skipped: Another DTA backup is already in progress.", "warn", adapter);
-    return;
+    const msg = "Backup skipped: Another DTA backup is already in progress.";
+    (0, import_logger.writeLog)(msg, "warn", adapter);
+    return { ok: false, error: msg };
   }
   const config = adapter.config;
   const rawHost = typeof config.host === "string" ? config.host.trim() : "";
   const cleanHost = rawHost.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
   if (!cleanHost) {
-    (0, import_logger.writeLog)("Backup aborted: No IP address configured.", "warn", adapter);
-    return;
+    const msg = "Backup aborted: No IP address configured.";
+    (0, import_logger.writeLog)(msg, "warn", adapter);
+    return { ok: false, error: msg };
   }
   runningBackups.add(adapter);
   try {
-    (0, import_logger.writeLog)("Fetching live DTA file (/NewProc)...", "debug", adapter);
+    let buffer = null;
     let isLive = true;
-    const liveRes = await fetchDtaWithLimit(`http://${cleanHost}/NewProc`);
-    if (liveRes.networkError) {
-      throw new Error(`Network error reaching heat pump webserver (${cleanHost}): ${liveRes.networkError}`);
-    }
-    let buffer = liveRes.buffer;
-    if (!buffer) {
-      (0, import_logger.writeLog)("/NewProc did not return a valid file. Trying /procdta...", "debug", adapter);
-      isLive = false;
-      const histRes = await fetchDtaWithLimit(`http://${cleanHost}/procdta`);
-      if (histRes.networkError) {
-        throw new Error(`Network error reaching heat pump webserver (${cleanHost}): ${histRes.networkError}`);
+    let usedEndpoint = "";
+    const triedSummary = [];
+    for (const ep of DTA_ENDPOINTS) {
+      (0, import_logger.writeLog)(`Fetching DTA file (${ep.path})...`, "debug", adapter);
+      const res = await fetchDtaWithLimit(`http://${cleanHost}${ep.path}`);
+      if (res.networkError) {
+        throw new Error(`Network error reaching heat pump webserver (${cleanHost}): ${res.networkError}`);
       }
-      buffer = histRes.buffer;
+      if (res.buffer) {
+        buffer = res.buffer;
+        isLive = ep.isLive;
+        usedEndpoint = ep.path;
+        break;
+      }
+      const statusInfo = res.status !== void 0 ? `HTTP ${res.status}` : "invalid/empty";
+      triedSummary.push(`${ep.path} (${statusInfo})`);
+      (0, import_logger.writeLog)(
+        `${ep.path} did not return a valid DTA file (${statusInfo}). Trying next endpoint...`,
+        "debug",
+        adapter
+      );
     }
     if (!buffer) {
-      throw new Error("HTTP Error - No valid DTA file found on heat pump webserver.");
+      throw new Error(
+        `HTTP Error - No valid DTA file found on heat pump webserver (tried: ${triedSummary.join(", ")}).`
+      );
     }
     const now = /* @__PURE__ */ new Date();
     const y = now.getFullYear();
@@ -252,14 +269,22 @@ async function executeDtaBackup(adapter) {
     const filePrefix = isLive ? "dta_live" : "dta_history";
     const shortFileName = `${filePrefix}_${timestamp}.dta`;
     const filePath = `${BACKUP_FOLDER}/${shortFileName}`;
+    const sizeKb = Math.round(buffer.byteLength / 1024);
     await adapter.writeFileAsync(BACKUP_TARGET_ID, filePath, buffer);
     adapter.log.info(
-      `DTA Backup successfully saved as ${filePath} in folder ${BACKUP_TARGET_ID} (${Math.round(buffer.byteLength / 1024)} KB).`
+      `DTA Backup successfully saved from ${usedEndpoint} as ${filePath} in folder ${BACKUP_TARGET_ID} (${sizeKb} KB).`
     );
     await applyBackupRetention(adapter, shortFileName);
+    return {
+      ok: true,
+      endpoint: usedEndpoint,
+      filePath: `${BACKUP_TARGET_ID}/${filePath}`,
+      sizeKb
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Failed to execute automated DTA backup: ${msg}`, "error", adapter);
+    return { ok: false, error: msg };
   } finally {
     runningBackups.delete(adapter);
   }

@@ -44,12 +44,260 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 			hoursCooling: 'Information.13_Cooling.hours_cooling',
 			mode: 'Information.08_OperatingState.WP_BZ_akt',
 			heatPower: 'Information.12_SystemInfo.current_heat_output',
+			heatPowerAlt: 'Information.09_ThermalEnergy.current_heat_output',
 			elecPower: 'Information.12_SystemInfo.current_power_consumption',
+			elecPowerAlt: 'Information.10_Energy.current_power_consumption',
+			elecPowerExtAdapter: 'Information.10_Energy.power_consumption',
 			thermalTotal: 'Information.09_ThermalEnergy.thermalenergy_total',
 			energyTotal: 'Information.10_Energy.energy_total',
 			vd1: 'Information.03_Outputs.VD1out',
+			zw1: 'Information.03_Outputs.ZW1out',
 			pvBoost: 'Information.17_PV_Surplus.pv_boost_active',
 		};
+	}
+
+	constructor() {
+		super();
+		this._foreignSubs = [];
+		this._foreignValues = {};
+		this._foreignSig = '';
+		this._foreignSeq = 0;
+		this._adapterCfgSeq = 0;
+		this._adapterCfgPrefix = '';
+		this._adapterEnergyCfg = {
+			wpPowerDp: '',
+			wpPowerUnit: 'W',
+			extElecKwhDp: '',
+			extThermalKwhDp: '',
+		};
+		this._energyTrack = {
+			elec: null,
+			elecExt: null,
+			thermal: null,
+			thermalExt: null,
+		};
+	}
+
+	set socket(value) {
+		if (this.socket !== value) {
+			this._unsubscribeForeign();
+			this._adapterCfgPrefix = '';
+		}
+		super.socket = value;
+		if (this._connected) {
+			this._loadAdapterEnergyConfig(true);
+			this._resubscribeForeign(true);
+		}
+	}
+
+	get socket() {
+		return super.socket;
+	}
+
+	set settings(value) {
+		super.settings = value;
+		if (this._connected) {
+			this._loadAdapterEnergyConfig(false);
+			this._resubscribeForeign(false);
+		}
+	}
+
+	get settings() {
+		return super.settings;
+	}
+
+	connectedCallback() {
+		super.connectedCallback();
+		this._loadAdapterEnergyConfig(true);
+		this._resubscribeForeign(true);
+	}
+
+	disconnectedCallback() {
+		this._unsubscribeForeign();
+		super.disconnectedCallback();
+	}
+
+	_loadAdapterEnergyConfig(force = false) {
+		const prefix = this._getInstancePrefix();
+		if (!this.socket || !this._connected || !prefix) {
+			return;
+		}
+		if (!force && prefix === this._adapterCfgPrefix) {
+			return;
+		}
+		this._adapterCfgPrefix = prefix;
+		const seq = ++this._adapterCfgSeq;
+
+		if (typeof this.socket.getObject !== 'function') {
+			return;
+		}
+
+		Promise.resolve(this.socket.getObject(`system.adapter.${prefix}`))
+			.then(obj => {
+				if (!this._connected || seq !== this._adapterCfgSeq) {
+					return;
+				}
+				const n = obj && typeof obj.native === 'object' && obj.native ? obj.native : {};
+				this._adapterEnergyCfg = {
+					wpPowerDp: String(n.pv_wp_power_dp || '').trim(),
+					wpPowerUnit: n.pv_wp_power_unit === 'kW' ? 'kW' : 'W',
+					extElecKwhDp: n.cop_source_power === 'external' ? String(n.cop_oid_power_total || '').trim() : '',
+					extThermalKwhDp:
+						n.cop_source_thermal === 'external' ? String(n.cop_oid_thermal_total || '').trim() : '',
+				};
+				this._resubscribeForeign(false);
+			})
+			.catch(() => {});
+	}
+
+	_unsubscribeForeign() {
+		this._foreignSeq++;
+		if (this.socket && typeof this.socket.unsubscribeState === 'function') {
+			for (const { oid, handler } of this._foreignSubs) {
+				try {
+					this.socket.unsubscribeState(oid, handler);
+				} catch {
+					/* ignore */
+				}
+			}
+		}
+		this._foreignSubs = [];
+	}
+
+	_resubscribeForeign(force = false) {
+		const pairs = [];
+		const aCfg = this._adapterEnergyCfg || {};
+		if (aCfg.wpPowerDp) {
+			pairs.push(['adapterWpPower', aCfg.wpPowerDp]);
+		}
+		if (aCfg.extElecKwhDp) {
+			pairs.push(['adapterExtElecKwh', aCfg.extElecKwhDp]);
+		}
+		if (aCfg.extThermalKwhDp) {
+			pairs.push(['adapterExtThermalKwh', aCfg.extThermalKwhDp]);
+		}
+
+		const sig = pairs.map(([k, o]) => `${k}=${o}`).join('|');
+		if (!force && sig === this._foreignSig) {
+			return;
+		}
+		this._foreignSig = sig;
+		this._unsubscribeForeign();
+		this._foreignValues = {};
+
+		if (!this.socket || !this._connected || pairs.length === 0) {
+			if (this._rendered && this._connected) {
+				this._updateView();
+			}
+			return;
+		}
+
+		const oidToKeys = new Map();
+		for (const [key, oid] of pairs) {
+			if (!oidToKeys.has(oid)) {
+				oidToKeys.set(oid, []);
+			}
+			oidToKeys.get(oid).push(key);
+		}
+
+		const seq = ++this._foreignSeq;
+		for (const [oid, keys] of oidToKeys.entries()) {
+			const handler = (_id, state) => {
+				if (!this._connected || seq !== this._foreignSeq) {
+					return;
+				}
+				const val = state ? state.val : null;
+				for (const k of keys) {
+					this._foreignValues[k] = val;
+				}
+				if (this._rendered) {
+					this._updateView();
+				}
+			};
+			this._foreignSubs.push({ oid, handler });
+
+			if (typeof this.socket.subscribeState === 'function') {
+				try {
+					this.socket.subscribeState(oid, handler);
+				} catch {
+					/* ignore */
+				}
+			}
+			if (typeof this.socket.getState === 'function') {
+				Promise.resolve(this.socket.getState(oid))
+					.then(state => {
+						if (!this._connected || seq !== this._foreignSeq || !state) {
+							return;
+						}
+						for (const k of keys) {
+							this._foreignValues[k] = state.val;
+						}
+						if (this._rendered) {
+							this._updateView();
+						}
+					})
+					.catch(() => {});
+			}
+		}
+	}
+
+	_toWatts(val, explicitUnit = null) {
+		const n = this._toNum(val);
+		if (n === null || n <= 0) {
+			return null;
+		}
+		if (explicitUnit === 'kW') {
+			return n * 1000;
+		}
+		if (explicitUnit === 'W') {
+			return n;
+		}
+		return n < 30 ? n * 1000 : n;
+	}
+
+	_derivePowerFromCounter(slot, kwhVal, isRunning) {
+		const cur = this._toNum(kwhVal);
+		const now = Date.now();
+		if (cur === null || cur < 0) {
+			return null;
+		}
+		if (!isRunning) {
+			this._energyTrack[slot] = { val: cur, ts: now, anchored: false, derivedW: null, derivedTs: 0 };
+			return null;
+		}
+		const rec = this._energyTrack[slot];
+		if (!rec) {
+			this._energyTrack[slot] = { val: cur, ts: now, anchored: false, derivedW: null, derivedTs: 0 };
+			return null;
+		}
+		if (cur > rec.val) {
+			if (!rec.anchored) {
+				rec.val = cur;
+				rec.ts = now;
+				rec.anchored = true;
+				return null;
+			}
+			const dtSec = (now - rec.ts) / 1000;
+			const deltaKwh = cur - rec.val;
+			if (dtSec >= 5 && dtSec <= 900) {
+				const watts = (deltaKwh * 3600000) / dtSec;
+				if (watts >= 40 && watts <= 30000) {
+					rec.derivedW = watts;
+					rec.derivedTs = now;
+				}
+			}
+			rec.val = cur;
+			rec.ts = now;
+		} else if (cur < rec.val) {
+			rec.val = cur;
+			rec.ts = now;
+			rec.anchored = false;
+		}
+
+		if (rec.derivedW !== null && now - rec.derivedTs <= 600000) {
+			return rec.derivedW;
+		}
+		return null;
 	}
 
 	_copColor(val, isWater) {
@@ -524,12 +772,37 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 			r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
 		}
 
-		const heatW = this._toNum(v.heatPower);
-		const elecW = this._toNum(v.elecPower);
 		const vd1 = this._toBool(v.vd1);
+		const zw1 = this._toBool(v.zw1);
+		const isRunning = vd1 || zw1;
+
+		const derivedExtThermalW = this._derivePowerFromCounter(
+			'thermalExt',
+			this._foreignValues.adapterExtThermalKwh,
+			isRunning,
+		);
+		const derivedThermalW = this._derivePowerFromCounter('thermal', v.thermalTotal, isRunning);
+		const derivedExtElecW = this._derivePowerFromCounter(
+			'elecExt',
+			this._foreignValues.adapterExtElecKwh,
+			isRunning,
+		);
+		const derivedElecW = this._derivePowerFromCounter('elec', v.energyTotal, isRunning);
+
+		const heatW = isRunning
+			? (this._toWatts(v.heatPower) ?? this._toWatts(v.heatPowerAlt) ?? derivedExtThermalW ?? derivedThermalW)
+			: null;
+
+		const elecW =
+			this._toWatts(this._foreignValues.adapterWpPower, this._adapterEnergyCfg?.wpPowerUnit) ??
+			this._toWatts(v.elecPower) ??
+			this._toWatts(v.elecPowerAlt) ??
+			this._toWatts(v.elecPowerExtAdapter) ??
+			derivedExtElecW ??
+			derivedElecW;
 
 		if (r.liveCopBadge && r.subtitle) {
-			if (vd1 && heatW !== null && heatW > 0 && elecW !== null && elecW > 50) {
+			if (isRunning && heatW !== null && heatW > 0 && elecW !== null && elecW > 50) {
 				const liveRatio = heatW / elecW;
 				if (isCoolingMode) {
 					r.liveCopBadge.textContent = `Live EER ${liveRatio.toFixed(2)}`;
@@ -590,8 +863,8 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 			}
 		}
 
-		const th = this._toNum(v.thermalTotal);
-		const el = this._toNum(v.energyTotal);
+		const th = this._toNum(this._foreignValues.adapterExtThermalKwh) ?? this._toNum(v.thermalTotal);
+		const el = this._toNum(this._foreignValues.adapterExtElecKwh) ?? this._toNum(v.energyTotal);
 		if (r.thermalTotal) {
 			r.thermalTotal.textContent = th !== null ? `${Math.round(th).toLocaleString('de-DE')} kWh` : '–';
 		}

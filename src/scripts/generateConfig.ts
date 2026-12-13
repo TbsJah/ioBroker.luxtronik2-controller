@@ -1154,6 +1154,98 @@ function applyPvPanelEnhancements(pvItems: Record<string, any> | undefined): Rec
 	return rebuilt;
 }
 
+/**
+ * Aktualisiert die manuellen DTA-Download-Aktionen im Backup-Panel:
+ * - Ergänzt einen serverseitigen sendTo-Button (umgeht Edge-HTTP-Download-Blocker und nutzt /NewProc -> /procdta -> /proclog)
+ * - Korrigiert den zweiten Browser-Link von /proclog auf /procdta (Case-Sensitive-Hinweis für /NewProc)
+ * - Repariert den HTML-Link in backupInfo
+ *
+ * @param backupItems Vorhandene UI-Elemente des Backup-Panels.
+ * @returns Aktualisierte UI-Elemente für das Backup-Panel.
+ */
+function applyBackupPanelEnhancements(backupItems: Record<string, any> | undefined): Record<string, any> | undefined {
+	if (!backupItems) {
+		return backupItems;
+	}
+
+	const managedKeys = new Set(['backupInfo', 'runDtaBackupBtn', 'linkNewProc', 'linkProcLog', 'linkProcDta']);
+	const rebuilt: Record<string, any> = {};
+
+	for (const [key, val] of Object.entries(backupItems)) {
+		if (managedKeys.has(key)) {
+			continue;
+		}
+		rebuilt[key] = val;
+
+		if (key === 'headerBackup') {
+			rebuilt.backupInfo = {
+				type: 'staticText',
+				text: {
+					en: "You can download the heat pump's internal logs (.dta) via the adapter or directly from its web interface.<br><br>💡 <b>Tip:</b> For graphical analysis on your PC, you can use <a href='https://dtaluchs.de/' target='_blank' rel='noopener noreferrer'>DTA-Luchs</a> or <a href='https://sourceforge.net/projects/opendta/' target='_blank' rel='noopener noreferrer'>OpenDTA</a>.<br><br>• <b>Save DTA via Adapter now (Recommended):</b> Downloads the DTA file server-side (automatic fallback <code>/NewProc</code> → <code>/procdta</code> → <code>/proclog</code>) to <code>0_userdata.0/luxtronik_backups</code> — avoids browser security warnings (e.g. Microsoft Edge blocking HTTP downloads).<br>• <b>Live DTA (/NewProc):</b> Direct browser download (case-sensitive).<br>• <b>Existing DTA (/procdta):</b> Direct browser download of the last auto-saved log (not available on all firmwares).",
+					de: "Du kannst die internen Diagnose-Logs (.dta) deiner Wärmepumpe über den Adapter oder direkt über deren Weboberfläche herunterladen.<br><br>💡 <b>Tipp:</b> Zur grafischen Auswertung eignen sich <a href='https://dtaluchs.de/' target='_blank' rel='noopener noreferrer'>DTA-Luchs</a> oder <a href='https://sourceforge.net/projects/opendta/' target='_blank' rel='noopener noreferrer'>OpenDTA</a>.<br><br>• <b>DTA jetzt über Adapter sichern (Empfohlen):</b> Lädt die Datei serverseitig herunter (automatischer Fallback <code>/NewProc</code> → <code>/procdta</code> → <code>/proclog</code>) und speichert sie in <code>0_userdata.0/luxtronik_backups</code> – umgeht Browser-Warnungen (z. B. Edge-Meldung „kann nicht sicher heruntergeladen werden“).<br>• <b>Live DTA (/NewProc):</b> Direkter Browser-Download (Groß-/Kleinschreibung beachten).<br>• <b>Vorhandene DTA (/procdta):</b> Direkter Browser-Download des zuletzt gespeicherten Logs (je nach Firmware ggf. nicht vorhanden).",
+				},
+				style: {
+					marginBottom: '20px',
+					fontSize: '14px',
+				},
+				...FULL_WIDTH,
+			};
+			rebuilt.runDtaBackupBtn = {
+				type: 'sendTo',
+				command: 'runDtaBackup',
+				variant: 'contained',
+				color: 'primary',
+				label: {
+					en: 'Save DTA via Adapter now',
+					de: 'DTA jetzt über Adapter sichern',
+				},
+				help: {
+					en: 'Saves the current DTA file directly to 0_userdata.0/luxtronik_backups (no browser HTTP warning).',
+					de: 'Speichert die aktuelle DTA-Datei direkt in 0_userdata.0/luxtronik_backups (ohne Browser-HTTP-Warnung).',
+				},
+				xs: 12,
+				sm: 12,
+				md: 4,
+				lg: 4,
+				xl: 4,
+			};
+			rebuilt.linkNewProc = {
+				type: 'staticLink',
+				label: {
+					en: 'Live DTA (/NewProc)',
+					de: 'Live DTA (/NewProc)',
+				},
+				href: 'http://${data.host}/NewProc',
+				button: true,
+				variant: 'outlined',
+				color: 'primary',
+				xs: 12,
+				sm: 6,
+				md: 4,
+				lg: 4,
+				xl: 4,
+			};
+			rebuilt.linkProcDta = {
+				type: 'staticLink',
+				label: {
+					en: 'Existing DTA (/procdta)',
+					de: 'Vorhandene DTA (/procdta)',
+				},
+				href: 'http://${data.host}/procdta',
+				button: true,
+				variant: 'outlined',
+				color: 'primary',
+				xs: 12,
+				sm: 6,
+				md: 4,
+				lg: 4,
+				xl: 4,
+			};
+		}
+	}
+
+	return rebuilt;
+}
 // =========================================================
 // 5. admin/jsonConfig.json MIGRIEREN ODER GEZIELT PATCHEN
 // =========================================================
@@ -1241,7 +1333,10 @@ try {
 				items: {
 					panel_notifications: makeCollapsablePanel('Notifications', old.notifications.items),
 					panel_updates: makeCollapsablePanel('Updates', old.tab_updates.items),
-					panel_backup: makeCollapsablePanel('Backup & Diagnostics', old.backupTab.items),
+					panel_backup: makeCollapsablePanel(
+						'Backup & Diagnostics',
+						applyBackupPanelEnhancements(old.backupTab.items) || old.backupTab.items,
+					),
 				},
 			},
 		};
@@ -1283,6 +1378,12 @@ try {
 		if (old.analyticsTab?.items) {
 			old.analyticsTab.items.panel_cop = copPanel;
 			old.analyticsTab.items.panel_heating_circuits = heatingCircuitsPanel;
+		}
+
+		if (old.systemTab?.items?.panel_backup?.items) {
+			old.systemTab.items.panel_backup.items = applyBackupPanelEnhancements(
+				old.systemTab.items.panel_backup.items,
+			);
 		}
 		console.log('✅ admin/jsonConfig.json erfolgreich im 6-Tab-Layout aktualisiert!');
 	}

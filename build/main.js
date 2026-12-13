@@ -197,6 +197,16 @@ class Luxtronik2Controller extends utils.Adapter {
       }
     } else if (obj.callback) {
       this.sendTo(obj.from, obj.command, { error: `Unknown command: ${obj.command}` }, obj.callback);
+    } else if (obj.command === "runDtaBackup") {
+      const res = await (0, import_backupManager.executeDtaBackup)(this);
+      if (obj.callback) {
+        this.sendTo(
+          obj.from,
+          obj.command,
+          res.ok ? { result: `DTA gespeichert (${res.endpoint}, ${res.sizeKb} KB): ${res.filePath}` } : { error: res.error || "DTA backup failed." },
+          obj.callback
+        );
+      }
     }
   }
   /**

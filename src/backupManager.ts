@@ -9,12 +9,36 @@ const BACKUP_TARGET_ID = '0_userdata.0';
 const BACKUP_FOLDER = 'luxtronik_backups';
 const DTA_FILENAME_REGEX = /^dta_(?:live|history)_(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})\.dta$/;
 
+/** Reihenfolge der getesteten DTA-Endpunkte (Case-Sensitive auf Luxtronik-Webservern!) */
+const DTA_ENDPOINTS: ReadonlyArray<{ path: string; isLive: boolean }> = [
+	{ path: '/NewProc', isLive: true },
+	{ path: '/procdta', isLive: false },
+	{ path: '/proclog', isLive: false },
+];
+
 /** Schutz vor parallelen Backup-Läufen je Adapter-Instanz */
 const runningBackups = new WeakSet<LuxtronikAdapter>();
 
 interface FetchDtaResult {
 	buffer: Buffer | null;
+	status?: number;
 	networkError?: string;
+}
+
+/**
+ * Ergebnis eines DTA-Backup-Laufs für Logging oder Admin-Rückmeldungen.
+ */
+export interface DtaBackupResult {
+	/** Gibt an, ob das DTA-Backup erfolgreich geladen und gespeichert wurde */
+	ok: boolean;
+	/** Genutzter HTTP-Endpunkt auf der Wärmepumpe (z. B. `/NewProc`) */
+	endpoint?: string;
+	/** Vollständiger Zielpfad der gespeicherten Backup-Datei */
+	filePath?: string;
+	/** Dateigröße des Backups in Kilobyte */
+	sizeKb?: number;
+	/** Fehlermeldung bei abgebrochenem oder fehlgeschlagenem Backup */
+	error?: string;
 }
 
 /**
@@ -22,7 +46,7 @@ interface FetchDtaResult {
  * Unterscheidet zwischen Netzwerk-/Timeout-Fehlern und fehlenden/ungültigen Endpunkten.
  *
  * @param url Die abzurufende HTTP-URL auf dem Luxtronik-Webserver
- * @returns Ergebnisobjekt mit gültigem Buffer oder optionaler Netzwerk-Fehlermeldung
+ * @returns Ergebnisobjekt mit gültigem Buffer, optionalem HTTP-Status oder Netzwerk-Fehlermeldung
  */
 async function fetchDtaWithLimit(url: string): Promise<FetchDtaResult> {
 	let response: Response;
@@ -37,13 +61,13 @@ async function fetchDtaWithLimit(url: string): Promise<FetchDtaResult> {
 
 	if (!response.ok) {
 		await response.body?.cancel().catch(() => undefined);
-		return { buffer: null };
+		return { buffer: null, status: response.status };
 	}
 
 	const contentType = (response.headers?.get('content-type') || '').toLowerCase();
 	if (contentType.includes('text/html')) {
 		await response.body?.cancel().catch(() => undefined);
-		return { buffer: null };
+		return { buffer: null, status: response.status };
 	}
 
 	const contentLengthHeader = response.headers?.get('content-length');
@@ -96,16 +120,16 @@ async function fetchDtaWithLimit(url: string): Promise<FetchDtaResult> {
 	}
 
 	if (buffer.byteLength < MIN_BACKUP_SIZE_BYTES) {
-		return { buffer: null };
+		return { buffer: null, status: response.status };
 	}
 
 	// Zusätzlicher Schutz gegen HTML-Fehlerseiten mit Status 200 und fehlendem Content-Type
 	const headerPreview = buffer.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
 	if (headerPreview.startsWith('<!doctype html') || headerPreview.startsWith('<html')) {
-		return { buffer: null };
+		return { buffer: null, status: response.status };
 	}
 
-	return { buffer };
+	return { buffer, status: response.status };
 }
 
 /**
@@ -234,17 +258,18 @@ export function initAutoBackup(adapter: LuxtronikAdapter): void {
 }
 
 /**
- * Führt den automatischen DTA-Download von der Luxtronik-Wärmepumpe aus
+ * Führt den DTA-Download von der Luxtronik-Wärmepumpe aus (Fallback-Kette: /NewProc -> /procdta -> /proclog)
  * und speichert die Datei sicher im globalen ioBroker-Dateisystem (0_userdata.0).
  * Geschützt gegen parallele Läufe, übergroße Downloads und HTML-Fehlerseiten.
  *
  * @param adapter Die ioBroker Adapter-Instanz (für Konfiguration, Logs und Dateisystemzugriff)
- * @returns Ein Promise, das nach Abschluss des Downloads aufgelöst wird
+ * @returns Ergebnisobjekt mit Status, Dateipfad und Größe für Logging oder Admin-sendTo-Rückmeldungen
  */
-export async function executeDtaBackup(adapter: LuxtronikAdapter): Promise<void> {
+export async function executeDtaBackup(adapter: LuxtronikAdapter): Promise<DtaBackupResult> {
 	if (runningBackups.has(adapter)) {
-		writeLog('Backup skipped: Another DTA backup is already in progress.', 'warn', adapter);
-		return;
+		const msg = 'Backup skipped: Another DTA backup is already in progress.';
+		writeLog(msg, 'warn', adapter);
+		return { ok: false, error: msg };
 	}
 
 	const config = adapter.config;
@@ -252,39 +277,45 @@ export async function executeDtaBackup(adapter: LuxtronikAdapter): Promise<void>
 	const cleanHost = rawHost.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
 
 	if (!cleanHost) {
-		writeLog('Backup aborted: No IP address configured.', 'warn', adapter);
-		return;
+		const msg = 'Backup aborted: No IP address configured.';
+		writeLog(msg, 'warn', adapter);
+		return { ok: false, error: msg };
 	}
 
 	runningBackups.add(adapter);
 	try {
-		writeLog('Fetching live DTA file (/NewProc)...', 'debug', adapter);
-
+		let buffer: Buffer | null = null;
 		let isLive = true;
-		// 1. NewProc liefert den DTA-Speicher als direkten Datei-Stream (mit 30s Timeout & 20 MB Limit)
-		const liveRes = await fetchDtaWithLimit(`http://${cleanHost}/NewProc`);
-		if (liveRes.networkError) {
-			throw new Error(`Network error reaching heat pump webserver (${cleanHost}): ${liveRes.networkError}`);
-		}
+		let usedEndpoint = '';
+		const triedSummary: string[] = [];
 
-		let buffer = liveRes.buffer;
-
-		// 2. Fallback auf /procdta, falls NewProc leer ist oder fehlt
-		if (!buffer) {
-			writeLog('/NewProc did not return a valid file. Trying /procdta...', 'debug', adapter);
-			isLive = false;
-			const histRes = await fetchDtaWithLimit(`http://${cleanHost}/procdta`);
-			if (histRes.networkError) {
-				throw new Error(`Network error reaching heat pump webserver (${cleanHost}): ${histRes.networkError}`);
+		for (const ep of DTA_ENDPOINTS) {
+			writeLog(`Fetching DTA file (${ep.path})...`, 'debug', adapter);
+			const res = await fetchDtaWithLimit(`http://${cleanHost}${ep.path}`);
+			if (res.networkError) {
+				throw new Error(`Network error reaching heat pump webserver (${cleanHost}): ${res.networkError}`);
 			}
-			buffer = histRes.buffer;
+			if (res.buffer) {
+				buffer = res.buffer;
+				isLive = ep.isLive;
+				usedEndpoint = ep.path;
+				break;
+			}
+			const statusInfo = res.status !== undefined ? `HTTP ${res.status}` : 'invalid/empty';
+			triedSummary.push(`${ep.path} (${statusInfo})`);
+			writeLog(
+				`${ep.path} did not return a valid DTA file (${statusInfo}). Trying next endpoint...`,
+				'debug',
+				adapter,
+			);
 		}
 
 		if (!buffer) {
-			throw new Error('HTTP Error - No valid DTA file found on heat pump webserver.');
+			throw new Error(
+				`HTTP Error - No valid DTA file found on heat pump webserver (tried: ${triedSummary.join(', ')}).`,
+			);
 		}
 
-		// 3. Datei für das Dateisystem vorbereiten
 		const now = new Date();
 		const y = now.getFullYear();
 		const m = String(now.getMonth() + 1).padStart(2, '0');
@@ -297,19 +328,26 @@ export async function executeDtaBackup(adapter: LuxtronikAdapter): Promise<void>
 
 		const shortFileName = `${filePrefix}_${timestamp}.dta`;
 		const filePath = `${BACKUP_FOLDER}/${shortFileName}`;
+		const sizeKb = Math.round(buffer.byteLength / 1024);
 
-		// Speichern im ioBroker-Dateisystem
 		await adapter.writeFileAsync(BACKUP_TARGET_ID, filePath, buffer);
 
 		adapter.log.info(
-			`DTA Backup successfully saved as ${filePath} in folder ${BACKUP_TARGET_ID} (${Math.round(buffer.byteLength / 1024)} KB).`,
+			`DTA Backup successfully saved from ${usedEndpoint} as ${filePath} in folder ${BACKUP_TARGET_ID} (${sizeKb} KB).`,
 		);
 
-		// 4. Optionale Aufbewahrungsregel anwenden (falls konfiguriert)
 		await applyBackupRetention(adapter, shortFileName);
+
+		return {
+			ok: true,
+			endpoint: usedEndpoint,
+			filePath: `${BACKUP_TARGET_ID}/${filePath}`,
+			sizeKb,
+		};
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`Failed to execute automated DTA backup: ${msg}`, 'error', adapter);
+		return { ok: false, error: msg };
 	} finally {
 		runningBackups.delete(adapter);
 	}

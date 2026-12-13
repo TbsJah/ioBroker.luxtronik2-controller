@@ -4,7 +4,7 @@
 import * as utils from '@iobroker/adapter-core';
 import * as schedule from 'node-schedule';
 import { handleZwangsheizen, handleZwangswarmwasser } from './actionHandlers';
-import { initAutoBackup, stopAutoBackup } from './backupManager';
+import { executeDtaBackup, initAutoBackup, stopAutoBackup } from './backupManager';
 import { generatePvPreviewSvg, validateAdapterConfig } from './configValidator';
 import { dateStringToUnixSeconds, formatTimerSecondsToTime, timeStringToSeconds } from './convert';
 import { processCopData } from './copManager';
@@ -239,6 +239,18 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			}
 		} else if (obj.callback) {
 			this.sendTo(obj.from, obj.command, { error: `Unknown command: ${obj.command}` }, obj.callback);
+		} else if (obj.command === 'runDtaBackup') {
+			const res = await executeDtaBackup(this);
+			if (obj.callback) {
+				this.sendTo(
+					obj.from,
+					obj.command,
+					res.ok
+						? { result: `DTA gespeichert (${res.endpoint}, ${res.sizeKb} KB): ${res.filePath}` }
+						: { error: res.error || 'DTA backup failed.' },
+					obj.callback,
+				);
+			}
 		}
 	}
 

@@ -206,7 +206,7 @@ async function updateHistory(adapter, rawValues, timeStartIndex, codeStartIndex,
     const jsonStr = JSON.stringify(cleanList);
     const result = await adapter.setStateChangedAsync(targetStateId, { val: jsonStr, ack: true });
     if (result) {
-      (0, import_logger.writeLog)(`History for ${targetStateId} updated from raw data.`, "info", adapter);
+      (0, import_logger.writeLog)(`History for ${targetStateId} updated from raw data.`, "debug", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

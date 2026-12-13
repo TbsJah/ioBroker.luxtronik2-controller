@@ -12962,11 +12962,13 @@
 						},
 						"backupInfo": {
 							"type": "staticText",
-							"text": "You can download the heat pump's internal logs (.dta) directly via its web interface.\n\n💡 Tip: To graphically analyze the .dta files on your PC, we recommend the free tool OpenDTA (<a href='https://sourceforge.net/projects/opendta/').\n\n• Live DTA (/NewProc): Generates a fresh log right now.\n• Existing DTA (/proclog): Downloads the last auto-saved log (can be 2-3 hours old).",
+							"text": {
+								"en": "You can download the heat pump's internal logs (.dta) via the adapter or directly from its web interface.<br><br>💡 <b>Tip:</b> For graphical analysis on your PC, you can use <a href='https://dtaluchs.de/' target='_blank' rel='noopener noreferrer'>DTA-Luchs</a> or <a href='https://sourceforge.net/projects/opendta/' target='_blank' rel='noopener noreferrer'>OpenDTA</a>.<br><br>• <b>Save DTA via Adapter now (Recommended):</b> Downloads the DTA file server-side (automatic fallback <code>/NewProc</code> → <code>/procdta</code> → <code>/proclog</code>) to <code>0_userdata.0/luxtronik_backups</code> — avoids browser security warnings (e.g. Microsoft Edge blocking HTTP downloads).<br>• <b>Live DTA (/NewProc):</b> Direct browser download (case-sensitive).<br>• <b>Existing DTA (/procdta):</b> Direct browser download of the last auto-saved log (not available on all firmwares).",
+								"de": "Du kannst die internen Diagnose-Logs (.dta) deiner Wärmepumpe über den Adapter oder direkt über deren Weboberfläche herunterladen.<br><br>💡 <b>Tipp:</b> Zur grafischen Auswertung eignen sich <a href='https://dtaluchs.de/' target='_blank' rel='noopener noreferrer'>DTA-Luchs</a> oder <a href='https://sourceforge.net/projects/opendta/' target='_blank' rel='noopener noreferrer'>OpenDTA</a>.<br><br>• <b>DTA jetzt über Adapter sichern (Empfohlen):</b> Lädt die Datei serverseitig herunter (automatischer Fallback <code>/NewProc</code> → <code>/procdta</code> → <code>/proclog</code>) und speichert sie in <code>0_userdata.0/luxtronik_backups</code> – umgeht Browser-Warnungen (z. B. Edge-Meldung „kann nicht sicher heruntergeladen werden“).<br>• <b>Live DTA (/NewProc):</b> Direkter Browser-Download (Groß-/Kleinschreibung beachten).<br>• <b>Vorhandene DTA (/procdta):</b> Direkter Browser-Download des zuletzt gespeicherten Logs (je nach Firmware ggf. nicht vorhanden)."
+							},
 							"style": {
-								"marginBottom": "30px",
-								"fontSize": "14px",
-								"whiteSpace": "pre-wrap"
+								"marginBottom": "20px",
+								"fontSize": "14px"
 							},
 							"xs": 12,
 							"sm": 12,
@@ -12974,31 +12976,56 @@
 							"lg": 12,
 							"xl": 12
 						},
-						"linkNewProc": {
-							"type": "staticLink",
-							"label": "Live DTA (/NewProc)",
-							"href": "http://${data.host}/NewProc",
-							"button": true,
+						"runDtaBackupBtn": {
+							"type": "sendTo",
+							"command": "runDtaBackup",
 							"variant": "contained",
 							"color": "primary",
+							"label": {
+								"en": "Save DTA via Adapter now",
+								"de": "DTA jetzt über Adapter sichern"
+							},
+							"help": {
+								"en": "Saves the current DTA file directly to 0_userdata.0/luxtronik_backups (no browser HTTP warning).",
+								"de": "Speichert die aktuelle DTA-Datei direkt in 0_userdata.0/luxtronik_backups (ohne Browser-HTTP-Warnung)."
+							},
 							"xs": 12,
-							"sm": 6,
+							"sm": 12,
 							"md": 4,
-							"lg": 3,
-							"xl": 3
+							"lg": 4,
+							"xl": 4
 						},
-						"linkProcLog": {
+						"linkNewProc": {
 							"type": "staticLink",
-							"label": "Existing DTA (/proclog)",
-							"href": "http://${data.host}/proclog",
+							"label": {
+								"en": "Live DTA (/NewProc)",
+								"de": "Live DTA (/NewProc)"
+							},
+							"href": "http://${data.host}/NewProc",
 							"button": true,
 							"variant": "outlined",
 							"color": "primary",
 							"xs": 12,
 							"sm": 6,
 							"md": 4,
-							"lg": 3,
-							"xl": 3
+							"lg": 4,
+							"xl": 4
+						},
+						"linkProcDta": {
+							"type": "staticLink",
+							"label": {
+								"en": "Existing DTA (/procdta)",
+								"de": "Vorhandene DTA (/procdta)"
+							},
+							"href": "http://${data.host}/procdta",
+							"button": true,
+							"variant": "outlined",
+							"color": "primary",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 4,
+							"xl": 4
 						},
 						"divider1": {
 							"type": "divider",

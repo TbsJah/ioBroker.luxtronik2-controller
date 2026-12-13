@@ -89,7 +89,6 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 			thermalCooling: 'Information.13_Cooling.thermalenergy_cooling',
 			copToday: 'Information.16_Efficiency.Total.cop_total_today',
 			copYear: 'Information.16_Efficiency.Total.cop_total_year',
-			copLiveAdapter: 'Information.16_Efficiency.Total.cop_live',
 			pvBoost: 'Information.17_PV_Surplus.pv_boost_active',
 			pvStatusJson: 'Information.17_PV_Surplus.pv_status_json',
 			circuitsSummaryJson: 'Information.18_HeatingCircuits.circuits_summary_json',
@@ -337,15 +336,26 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 		if (cur === null || cur < 0) {
 			return null;
 		}
+		if (!isRunning) {
+			this._energyTrack[slot] = { val: cur, ts: now, anchored: false, derivedW: null, derivedTs: 0 };
+			return null;
+		}
 		const rec = this._energyTrack[slot];
 		if (!rec) {
-			this._energyTrack[slot] = { val: cur, ts: now, derivedW: null, derivedTs: 0 };
+			this._energyTrack[slot] = { val: cur, ts: now, anchored: false, derivedW: null, derivedTs: 0 };
 			return null;
 		}
 		if (cur > rec.val) {
+			if (!rec.anchored) {
+				// Erster Zählimpuls nach Taktstart/Reload dient nur als Zeitanker
+				rec.val = cur;
+				rec.ts = now;
+				rec.anchored = true;
+				return null;
+			}
 			const dtSec = (now - rec.ts) / 1000;
 			const deltaKwh = cur - rec.val;
-			if (dtSec >= 2 && dtSec <= 900) {
+			if (dtSec >= 5 && dtSec <= 900) {
 				const watts = (deltaKwh * 3600000) / dtSec;
 				if (watts >= 40 && watts <= 30000) {
 					rec.derivedW = watts;
@@ -357,12 +367,9 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 		} else if (cur < rec.val) {
 			rec.val = cur;
 			rec.ts = now;
+			rec.anchored = false;
 		}
 
-		if (!isRunning) {
-			rec.derivedW = null;
-			return null;
-		}
 		if (rec.derivedW !== null && now - rec.derivedTs <= 600000) {
 			return rec.derivedW;
 		}
@@ -1225,7 +1232,7 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 								<text x="183" y="335" text-anchor="middle" class="svg-mini" font-weight="700" data-ref="wpNd">ND: –</text>
 
 								<rect class="box-sub" x="28" y="354" width="204" height="32" rx="8" stroke="#22c55e" stroke-opacity="0.45" />
-								<text x="130" y="374" text-anchor="middle" class="svg-val" style="font-size:12px; fill:#22c55e" data-ref="wpCopLine">COP Live: – · JAZ: –</text>
+								<text x="130" y="374" text-anchor="middle" class="svg-val" style="font-size:10.8px; fill:#22c55e" data-ref="wpCopLine">Live: – · Heute: – · JAZ: –</text>
 
 								<rect class="box-sub" x="28" y="396" width="204" height="44" rx="8" />
 								<text x="130" y="414" text-anchor="middle" class="svg-mini" data-ref="wpRuntimeLine1">Laufzeit VD: –</text>
@@ -1831,8 +1838,8 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 
 		const thHz = this._toNum(this._values.thermalHz);
 		const thWw = this._toNum(this._values.thermalWw);
-		const thTot = this._toNum(this._values.thermalTotal);
-		const elTot = this._toNum(this._values.energyTotal);
+		const thTot = this._toNum(this._foreignValues.adapterExtThermalKwh) ?? this._toNum(this._values.thermalTotal);
+		const elTot = this._toNum(this._foreignValues.adapterExtElecKwh) ?? this._toNum(this._values.energyTotal);
 		const impKwh = this._toNum(this._foreignValues.meterImport);
 		const expKwh = this._toNum(this._foreignValues.meterExport);
 
@@ -1998,7 +2005,7 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 			r.fanRing.setAttribute('stroke', venOn ? bladeColor : 'var(--border)');
 		}
 
-		// Vorlauf / Rücklauf / Spreizung / Durchfluss vorab ermitteln
+		// Vorlauf / Rücklauf / Spreizung / Durchfluss
 		const pvSnap = this._parseJson(v.pvStatusJson, null);
 		const hcData = this._parseJson(v.circuitsSummaryJson, null);
 		const flowLph = this._toNum(v.flowRate) ?? this._toNum(hcData?.totalFlowLph);
@@ -2023,25 +2030,15 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 			isRunning,
 		);
 
-		// Leistung & Telemetrie
-		let heatW =
-			this._toWatts(this._foreignValues.thermalPowerExt) ??
-			this._toWatts(v.heatPower) ??
-			this._toWatts(v.heatPowerAlt);
-
-		if (
-			heatW === null &&
-			isFlowing &&
-			flowLph !== null &&
-			flowLph > 50 &&
-			spreadK !== null &&
-			Math.abs(spreadK) > 0.15
-		) {
-			heatW = flowLph * Math.abs(spreadK) * 1.163;
-		}
-		if (heatW === null) {
-			heatW = derivedExtThermalW ?? derivedThermalW;
-		}
+		// Thermische Leistung: ausschließlich aus Konfig-Quelle (Widget/Adapter) oder Adapter-Wärmemenge/-Leistung,
+		// niemals aus Durchfluss × |ΔT| schätzen und nur bei aktivem Verdichter/ZWE anzeigen
+		const heatW = isRunning
+			? (this._toWatts(this._foreignValues.thermalPowerExt) ??
+				this._toWatts(v.heatPower) ??
+				this._toWatts(v.heatPowerAlt) ??
+				derivedExtThermalW ??
+				derivedThermalW)
+			: null;
 
 		const pvWpPowerW =
 			pvSnap?.sensors?.wpConfigured && (this._toNum(pvSnap?.surplus?.wpPowerW) ?? 0) > 0
@@ -2082,15 +2079,16 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 			r.wpNd.textContent = `ND: ${this._fmtDe(v.ndPressure, 1, 'bar')}`;
 		}
 
-		const liveCop =
-			(vd1 || isFlowing) && heatW !== null && heatW > 0 && elecW !== null && elecW > 50
-				? heatW / elecW
-				: this._toNum(v.copLiveAdapter);
-		const jaz = this._toNum(v.copYear) ?? this._toNum(v.copToday);
+		// Live-COP ausschließlich bei aktivem Verdichter/ZWE aus Thermisch / Elektrisch;
+		// Heute & JAZ direkt aus Information.16_Efficiency.Total
+		const liveCop = isRunning && heatW !== null && heatW > 0 && elecW !== null && elecW > 50 ? heatW / elecW : null;
+		const copToday = this._toNum(v.copToday);
+		const jaz = this._toNum(v.copYear);
 		if (r.wpCopLine) {
 			const liveTxt = liveCop !== null && liveCop > 0 ? this._fmtDe(liveCop, 2) : '–';
-			const jazTxt = jaz !== null ? this._fmtDe(jaz, 2) : '–';
-			r.wpCopLine.textContent = `COP Live: ${liveTxt} · JAZ: ${jazTxt}`;
+			const todayTxt = copToday !== null && copToday > 0 ? this._fmtDe(copToday, 2) : '–';
+			const jazTxt = jaz !== null && jaz > 0 ? this._fmtDe(jaz, 2) : '–';
+			r.wpCopLine.textContent = `Live: ${liveTxt} · Heute: ${todayTxt} · JAZ: ${jazTxt}`;
 		}
 		if (r.wpRuntimeLine1) {
 			r.wpRuntimeLine1.textContent = `Laufzeit VD: ${this._fmtDe(v.hoursVd1, 0, 'h')}`;

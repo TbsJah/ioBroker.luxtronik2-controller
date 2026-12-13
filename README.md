@@ -112,6 +112,14 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 ### **WORK IN PROGRESS**
 
+- Reduced info-log noise in `src/virtualStates.ts`: moved recurring `History for Information.06_ErrorLog.Fehlerspeicher / Information.07_Outages.Abschaltungen updated from raw data.` messages from `info` to `debug`
+- Fixed thermal power and live COP calculation in `<luxtronik-hydraulics-flow-extended>` and `<luxtronik-cop-cockpit>` (`admin/webcomponents/`):
+    - Removed the `flow × |ΔT| × 1.163` fallback estimation that produced false idle thermal power values, removed the non-existent `Information.16_Efficiency.Total.cop_live` subscription, and restricted live thermal power and live COP strictly to active compressor/ZWE cycles using configured or internal heat/electricity sources with tick-anchored counter deltas
+    - Added today's COP (`cop_total_today`) alongside Live COP and annual JAZ in `<luxtronik-hydraulics-flow-extended>`
+    - Added `system.adapter.<instance>` config loading in `<luxtronik-cop-cockpit>` so externally configured thermal/electricity meters (`cop_oid_thermal_total`, `cop_oid_power_total`, `pv_wp_power_dp`) are reflected in lifetime hero KPIs and Live COP
+- Improved manual and automated DTA downloads (`src/backupManager.ts`, `src/main.ts`, `src/scripts/generateConfig.ts`, `admin/jsonConfig.json`):
+    - Added a server-side `Save DTA via Adapter now` (`runDtaBackup`) button in _System & Maintenance → Backup & Diagnostics_ to bypass Microsoft Edge's HTTP download warning
+    - Extended the DTA endpoint fallback chain to `/NewProc` → `/procdta` → `/proclog` with debug HTTP status logging, updated the second direct browser link from `/proclog` to `/procdta`, and fixed the broken HTML link in `backupInfo`
 - Fix issues reported by ioBroker Repository Checker
 
 ### 2.6.1 (2026-12-11)

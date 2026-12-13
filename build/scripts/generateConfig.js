@@ -29,7 +29,7 @@ var import_settings = require("../mapping/settings");
 var import_tablesInfo = require("../mapping/tablesInfo");
 var import_tablesSettings = require("../mapping/tablesSettings");
 var import_mappingValidator = require("../mappingValidator");
-var _a, _b, _c, _d, _e, _f;
+var _a, _b, _c, _d, _e, _f, _g, _h, _i;
 const FULL_WIDTH = { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 };
 const SYSTEM_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='currentColor' d='M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z'/%3E%3C/svg%3E";
 const allMappings = {
@@ -1072,6 +1072,85 @@ function applyPvPanelEnhancements(pvItems) {
   }
   return rebuilt;
 }
+function applyBackupPanelEnhancements(backupItems) {
+  if (!backupItems) {
+    return backupItems;
+  }
+  const managedKeys = /* @__PURE__ */ new Set(["backupInfo", "runDtaBackupBtn", "linkNewProc", "linkProcLog", "linkProcDta"]);
+  const rebuilt = {};
+  for (const [key, val] of Object.entries(backupItems)) {
+    if (managedKeys.has(key)) {
+      continue;
+    }
+    rebuilt[key] = val;
+    if (key === "headerBackup") {
+      rebuilt.backupInfo = {
+        type: "staticText",
+        text: {
+          en: "You can download the heat pump's internal logs (.dta) via the adapter or directly from its web interface.<br><br>\u{1F4A1} <b>Tip:</b> For graphical analysis on your PC, you can use <a href='https://dtaluchs.de/' target='_blank' rel='noopener noreferrer'>DTA-Luchs</a> or <a href='https://sourceforge.net/projects/opendta/' target='_blank' rel='noopener noreferrer'>OpenDTA</a>.<br><br>\u2022 <b>Save DTA via Adapter now (Recommended):</b> Downloads the DTA file server-side (automatic fallback <code>/NewProc</code> \u2192 <code>/procdta</code> \u2192 <code>/proclog</code>) to <code>0_userdata.0/luxtronik_backups</code> \u2014 avoids browser security warnings (e.g. Microsoft Edge blocking HTTP downloads).<br>\u2022 <b>Live DTA (/NewProc):</b> Direct browser download (case-sensitive).<br>\u2022 <b>Existing DTA (/procdta):</b> Direct browser download of the last auto-saved log (not available on all firmwares).",
+          de: "Du kannst die internen Diagnose-Logs (.dta) deiner W\xE4rmepumpe \xFCber den Adapter oder direkt \xFCber deren Weboberfl\xE4che herunterladen.<br><br>\u{1F4A1} <b>Tipp:</b> Zur grafischen Auswertung eignen sich <a href='https://dtaluchs.de/' target='_blank' rel='noopener noreferrer'>DTA-Luchs</a> oder <a href='https://sourceforge.net/projects/opendta/' target='_blank' rel='noopener noreferrer'>OpenDTA</a>.<br><br>\u2022 <b>DTA jetzt \xFCber Adapter sichern (Empfohlen):</b> L\xE4dt die Datei serverseitig herunter (automatischer Fallback <code>/NewProc</code> \u2192 <code>/procdta</code> \u2192 <code>/proclog</code>) und speichert sie in <code>0_userdata.0/luxtronik_backups</code> \u2013 umgeht Browser-Warnungen (z. B. Edge-Meldung \u201Ekann nicht sicher heruntergeladen werden\u201C).<br>\u2022 <b>Live DTA (/NewProc):</b> Direkter Browser-Download (Gro\xDF-/Kleinschreibung beachten).<br>\u2022 <b>Vorhandene DTA (/procdta):</b> Direkter Browser-Download des zuletzt gespeicherten Logs (je nach Firmware ggf. nicht vorhanden)."
+        },
+        style: {
+          marginBottom: "20px",
+          fontSize: "14px"
+        },
+        ...FULL_WIDTH
+      };
+      rebuilt.runDtaBackupBtn = {
+        type: "sendTo",
+        command: "runDtaBackup",
+        variant: "contained",
+        color: "primary",
+        label: {
+          en: "Save DTA via Adapter now",
+          de: "DTA jetzt \xFCber Adapter sichern"
+        },
+        help: {
+          en: "Saves the current DTA file directly to 0_userdata.0/luxtronik_backups (no browser HTTP warning).",
+          de: "Speichert die aktuelle DTA-Datei direkt in 0_userdata.0/luxtronik_backups (ohne Browser-HTTP-Warnung)."
+        },
+        xs: 12,
+        sm: 12,
+        md: 4,
+        lg: 4,
+        xl: 4
+      };
+      rebuilt.linkNewProc = {
+        type: "staticLink",
+        label: {
+          en: "Live DTA (/NewProc)",
+          de: "Live DTA (/NewProc)"
+        },
+        href: "http://${data.host}/NewProc",
+        button: true,
+        variant: "outlined",
+        color: "primary",
+        xs: 12,
+        sm: 6,
+        md: 4,
+        lg: 4,
+        xl: 4
+      };
+      rebuilt.linkProcDta = {
+        type: "staticLink",
+        label: {
+          en: "Existing DTA (/procdta)",
+          de: "Vorhandene DTA (/procdta)"
+        },
+        href: "http://${data.host}/procdta",
+        button: true,
+        variant: "outlined",
+        color: "primary",
+        xs: 12,
+        sm: 6,
+        md: 4,
+        lg: 4,
+        xl: 4
+      };
+    }
+  }
+  return rebuilt;
+}
 const configPath = path.resolve(process.cwd(), "admin/jsonConfig.json");
 try {
   const currentConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
@@ -1150,7 +1229,10 @@ try {
         items: {
           panel_notifications: makeCollapsablePanel("Notifications", old.notifications.items),
           panel_updates: makeCollapsablePanel("Updates", old.tab_updates.items),
-          panel_backup: makeCollapsablePanel("Backup & Diagnostics", old.backupTab.items)
+          panel_backup: makeCollapsablePanel(
+            "Backup & Diagnostics",
+            applyBackupPanelEnhancements(old.backupTab.items) || old.backupTab.items
+          )
         }
       }
     };
@@ -1185,6 +1267,11 @@ try {
     if ((_f = old.analyticsTab) == null ? void 0 : _f.items) {
       old.analyticsTab.items.panel_cop = copPanel;
       old.analyticsTab.items.panel_heating_circuits = heatingCircuitsPanel;
+    }
+    if ((_i = (_h = (_g = old.systemTab) == null ? void 0 : _g.items) == null ? void 0 : _h.panel_backup) == null ? void 0 : _i.items) {
+      old.systemTab.items.panel_backup.items = applyBackupPanelEnhancements(
+        old.systemTab.items.panel_backup.items
+      );
     }
     console.log("\u2705 admin/jsonConfig.json erfolgreich im 6-Tab-Layout aktualisiert!");
   }
