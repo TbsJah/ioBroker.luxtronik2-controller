@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.6.2 (2026-12-13)
 
 - Reduced info-log noise in `src/virtualStates.ts`: moved recurring `History for Information.06_ErrorLog.Fehlerspeicher / Information.07_Outages.Abschaltungen updated from raw data.` messages from `info` to `debug`
 - Fixed thermal power and live COP calculation in `<luxtronik-hydraulics-flow-extended>` and `<luxtronik-cop-cockpit>` (`admin/webcomponents/`):
@@ -173,10 +172,6 @@ _Web Components Bug Fixes (`admin/webcomponents/`)_
 _Tests_
 
 - **Added regression tests (`src/main.test.ts`):** Covered parameter bounds rejection in `syncConfigValue()` and `onStateChange()`, as well as HUP PWM fallback (`P1032`) and unknown pump-type guards.
-
-### 2.3.4 (2026-12-08)
-
-- Fixed `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`):
 
 ## 🙌 Acknowledgements & History
 
