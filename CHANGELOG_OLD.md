@@ -23,6 +23,14 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.4.0 (2026-12-09)
+
+- Added fully configurable `@iobroker/web-components` widget `<luxtronik-hydraulics-flow-extended>` featuring an animated hydraulic & energy flow SVG (heat pump with inverter-scaled fan, 3-way valve, HUP, optional buffer tank, DHW tank with active coil & ZIP loop, 1–2 configurable heating circuit blocks, detailed WP telemetry, collapsible individual heating circuit balancing cards from `Information.18_HeatingCircuits`, PV/battery/smart meter footer, and interactive quick actions)
+- Hardened core TCP, Modbus, cost & shutdown handling (`src/rawFunctions.ts`, `src/main.ts`, `src/costManager.ts`, `src/modbusManager.ts`, `src/zipManager.ts`, `src/updateManager.ts`, `src/virtualStates.ts`, `src/mapping/info.ts`)
+- Fixed Web Component edge cases (`luxtronik-base.js`, `luxtronik-history-chart.js`, `luxtronik-cycle-timeline.js`) and expanded the automated regression test suite (`src/main.test.ts`)
+
+---
+
 ## 2.3.5 (2026-12-09)
 
 _Backend Bug Fixes & Hardening_

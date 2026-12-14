@@ -31,8 +31,18 @@ __export(objectManager_exports, {
 module.exports = __toCommonJS(objectManager_exports);
 var import_logger = require("./logger");
 var import_stateMapping = require("./stateMapping");
-const PROTECTED_DYNAMIC_PREFIXES = ["Custom.", "hidden.", "Information.18_HeatingCircuits."];
-const PROTECTED_DYNAMIC_ROOTS = /* @__PURE__ */ new Set(["Custom", "hidden", "Information.18_HeatingCircuits"]);
+const PROTECTED_DYNAMIC_PREFIXES = [
+  "Custom.",
+  "hidden.",
+  "Information.18_HeatingCircuits.",
+  "Information.16_Efficiency.Live."
+];
+const PROTECTED_DYNAMIC_ROOTS = /* @__PURE__ */ new Set([
+  "Custom",
+  "hidden",
+  "Information.18_HeatingCircuits",
+  "Information.16_Efficiency.Live"
+]);
 function isProtectedDynamicId(localId) {
   if (PROTECTED_DYNAMIC_ROOTS.has(localId)) {
     return true;
