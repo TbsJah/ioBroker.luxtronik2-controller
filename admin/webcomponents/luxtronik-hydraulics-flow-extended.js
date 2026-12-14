@@ -89,6 +89,10 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 			thermalCooling: 'Information.13_Cooling.thermalenergy_cooling',
 			copToday: 'Information.16_Efficiency.Total.cop_total_today',
 			copYear: 'Information.16_Efficiency.Total.cop_total_year',
+			liveThermalPower: 'Information.16_Efficiency.Live.live_thermal_power',
+			liveElectricalPower: 'Information.16_Efficiency.Live.live_electrical_power',
+			liveCop: 'Information.16_Efficiency.Live.live_cop',
+			lifetimeJaz: 'Information.16_Efficiency.Live.lifetime_jaz',
 			pvBoost: 'Information.17_PV_Surplus.pv_boost_active',
 			pvStatusJson: 'Information.17_PV_Surplus.pv_status_json',
 			circuitsSummaryJson: 'Information.18_HeatingCircuits.circuits_summary_json',
@@ -2017,43 +2021,17 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 
 		// Zähler-Delta-Tracking (interne & externe Energie-/Wärmezähler aus COP/PV-Config)
 		const isRunning = vd1 || zw1On;
-		const derivedElecW = this._derivePowerFromCounter('elec', v.energyTotal, isRunning);
-		const derivedExtElecW = this._derivePowerFromCounter(
-			'elecExt',
-			this._foreignValues.adapterExtElecKwh,
-			isRunning,
-		);
-		const derivedThermalW = this._derivePowerFromCounter('thermal', v.thermalTotal, isRunning);
-		const derivedExtThermalW = this._derivePowerFromCounter(
-			'thermalExt',
-			this._foreignValues.adapterExtThermalKwh,
-			isRunning,
-		);
 
-		// Thermische Leistung: ausschließlich aus Konfig-Quelle (Widget/Adapter) oder Adapter-Wärmemenge/-Leistung,
-		// niemals aus Durchfluss × |ΔT| schätzen und nur bei aktivem Verdichter/ZWE anzeigen
+		const liveHeatW = this._toNum(v.liveThermalPower);
+		const liveElecW = this._toNum(v.liveElectricalPower);
+
 		const heatW = isRunning
 			? (this._toWatts(this._foreignValues.thermalPowerExt) ??
-				this._toWatts(v.heatPower) ??
-				this._toWatts(v.heatPowerAlt) ??
-				derivedExtThermalW ??
-				derivedThermalW)
+				(liveHeatW !== null && liveHeatW > 0 ? liveHeatW : null))
 			: null;
 
-		const pvWpPowerW =
-			pvSnap?.sensors?.wpConfigured && (this._toNum(pvSnap?.surplus?.wpPowerW) ?? 0) > 0
-				? this._toNum(pvSnap.surplus.wpPowerW)
-				: null;
-
 		const elecW =
-			this._toWatts(this._foreignValues.elecPowerExt) ??
-			this._toWatts(this._foreignValues.adapterWpPower, this._adapterEnergyCfg?.wpPowerUnit) ??
-			pvWpPowerW ??
-			this._toWatts(v.elecPower) ??
-			this._toWatts(v.elecPowerAlt) ??
-			this._toWatts(v.elecPowerExtAdapter) ??
-			derivedExtElecW ??
-			derivedElecW;
+			this._toWatts(this._foreignValues.elecPowerExt) ?? (liveElecW !== null && liveElecW > 0 ? liveElecW : null);
 
 		if (r.wpThermalPower) {
 			r.wpThermalPower.textContent = `Thermisch: ${this._fmtW(heatW)}`;
@@ -2081,9 +2059,9 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 
 		// Live-COP ausschließlich bei aktivem Verdichter/ZWE aus Thermisch / Elektrisch;
 		// Heute & JAZ direkt aus Information.16_Efficiency.Total
-		const liveCop = isRunning && heatW !== null && heatW > 0 && elecW !== null && elecW > 50 ? heatW / elecW : null;
+		const liveCop = isRunning ? this._toNum(v.liveCop) : null;
 		const copToday = this._toNum(v.copToday);
-		const jaz = this._toNum(v.copYear);
+		const jaz = this._toNum(v.lifetimeJaz) ?? this._toNum(v.copYear);
 		if (r.wpCopLine) {
 			const liveTxt = liveCop !== null && liveCop > 0 ? this._fmtDe(liveCop, 2) : '–';
 			const todayTxt = copToday !== null && copToday > 0 ? this._fmtDe(copToday, 2) : '–';

@@ -4,8 +4,18 @@ import { STATE_MAPPING, type StateDefinition } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
 
 /** Dynamisch verwaltete Objekt-Präfixe, die nicht im statischen STATE_MAPPING stehen und vom Cleanup verschont bleiben */
-const PROTECTED_DYNAMIC_PREFIXES = ['Custom.', 'hidden.', 'Information.18_HeatingCircuits.'];
-const PROTECTED_DYNAMIC_ROOTS = new Set(['Custom', 'hidden', 'Information.18_HeatingCircuits']);
+const PROTECTED_DYNAMIC_PREFIXES = [
+	'Custom.',
+	'hidden.',
+	'Information.18_HeatingCircuits.',
+	'Information.16_Efficiency.Live.',
+];
+const PROTECTED_DYNAMIC_ROOTS = new Set([
+	'Custom',
+	'hidden',
+	'Information.18_HeatingCircuits',
+	'Information.16_Efficiency.Live',
+]);
 
 /**
  * Prüft, ob eine lokale ID zu einem dynamisch verwalteten Bereich gehört.

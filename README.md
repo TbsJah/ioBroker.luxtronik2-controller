@@ -66,7 +66,7 @@
 - **Hardware & EEPROM Flash Protection:** Read-before-write cache, daily/total flash write cycle counters (`write_cycles_today` / `write_cycles_total`), automatic standby baseline restoration with an interactive SVG heating curve preview, and an automatic **Firmware `.90` Crash Shield** (`V1.90` / `V2.90`).
 - **Automatic History Management & Custom Datapoints:** One-click InfluxDB / SQL / History logging configuration for curated telemetry groups, hardware visibility filtering (Command `3005`), and custom read/write register definitions (`rawValues` / `rawParams`).
 - **Decision Log, Alerts & Firmware Checks:** Records every automation decision in `decision_log_json`, dispatches error/flow/update alerts via **Telegram** and the **ioBroker Notification Center**, and checks for official firmware updates including changelogs.
-- **DTA Backups & DTA-Luchs / OpenDTA Support:** One-click manual downloads (`/NewProc`, `/proclog`) and Cron-scheduled `.dta` backups to `0_userdata.0/luxtronik_backups` for visual analysis in **[DTA-Luchs](https://dtaluchs.de/)** (also available for Docker self-hosting via [GitHub](https://github.com/siedi/dta-luchs)) or **[OpenDTA](https://sourceforge.net/projects/opendta/)**.
+- **DTA Backups & DTA-Luchs / OpenDTA Support:** One-click manual downloads (`/NewProc`, `/proclog`) and Cron-scheduled `.dta` backups to `0_userdata.0/luxtronik_backups` for visual analysis in **[DTA-Luchs](https://dtaluchs.de/)** (also available for Docker self-hosting via [GitHub](https://github.com/siedi/dtaluchs)) or **[OpenDTA](https://sourceforge.net/projects/opendta/)**.
 
 ### 🧩 Ready-to-Use Web Components (`@iobroker/web-components`)
 
@@ -109,6 +109,15 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- Added central live efficiency and synchronized JAZ datapoints under `Information.16_Efficiency.Live` (`live_thermal_power`, `live_electrical_power`, `live_cop`, `lifetime_jaz`) in `src/copManager.ts` and protected the channel from startup cleanup in `src/objectManager.ts`:
+    - Calculates current electrical power (`W`) from configured heat pump power sensors (`pv_wp_power_dp`), internal controller states, or meter deltas
+    - Calculates current thermal power (`W`) during active compressor/ZWE cycles (excluding defrost) from internal heat output, meter deltas, or the hydraulic fallback (`heat_amount_flow_rate × 1.163 × ΔT`)
+    - Calculates `lifetime_jaz` from the synchronized `Total` COP buckets (with fallback to `cop_total_year`) instead of dividing unsynchronized lifetime thermal and electrical meter totals
+- Updated `<luxtronik-cop-cockpit>` and `<luxtronik-hydraulics-flow-extended>` (`admin/webcomponents/`) to read live thermal/electrical power, live COP/EER, and synchronized JAZ directly from `Information.16_Efficiency.Live.*`, removing redundant client-side power calculations
+
 ### 2.6.3 (2026-12-13)
 
 "declareUsedResources": false,

@@ -9,6 +9,17 @@ const initializedAdapters = new WeakSet<LuxtronikAdapter>();
 const ensuredObjectsByAdapter = new WeakMap<LuxtronikAdapter, Set<string>>();
 /** Entprellungs-Zähler für konsistente Zähler-Resets (3 Polls in Folge kleiner als Referenz) */
 const decreaseStreakByAdapter = new WeakMap<LuxtronikAdapter, Map<string, number>>();
+/** Zeitstempel-Speicher pro Adapter für Live-Leistung aus Zähler-Deltas */
+const livePowerTrackByAdapter = new WeakMap<
+	LuxtronikAdapter,
+	{
+		lastPollTs: number;
+		elecDerivedW: number;
+		elecDerivedTs: number;
+		thermalDerivedW: number;
+		thermalDerivedTs: number;
+	}
+>();
 
 const COP_CATEGORIES = ['Total', 'Heating', 'HotWater', 'Cooling'] as const;
 type CopCategory = (typeof COP_CATEGORIES)[number];
@@ -71,23 +82,75 @@ function getDecreaseStreakMap(adapter: LuxtronikAdapter): Map<string, number> {
 }
 
 /**
+ * Extrahiert eine gültige, endliche Zahl (auch negativ, z. B. für Spreizung im Kühlbetrieb).
+ *
+ * @param state Der gelesene ioBroker-State.
+ * @returns Endliche Zahl oder null.
+ */
+function readFiniteNumber(state: ioBroker.State | null | undefined): number | null {
+	if (!state || state.val === null || state.val === undefined || state.val === '') {
+		return null;
+	}
+	if (typeof state.val === 'number') {
+		return Number.isFinite(state.val) ? state.val : null;
+	}
+	if (typeof state.val === 'string') {
+		const parsed = Number(state.val.trim().replace(',', '.'));
+		return Number.isFinite(parsed) ? parsed : null;
+	}
+	return null;
+}
+
+/**
  * Extrahiert einen gültigen, nicht-negativen Zählerstand aus einem State oder liefert null bei Ausfall/Ungültigkeit.
  *
  * @param state Der gelesene ioBroker-State.
  * @returns Endliche nicht-negative Zahl oder null.
  */
 function readFiniteMeter(state: ioBroker.State | null | undefined): number | null {
-	if (!state || state.val === null || state.val === undefined || state.val === '') {
+	const num = readFiniteNumber(state);
+	return num !== null && num >= 0 ? num : null;
+}
+
+/**
+ * Liest einen gemappten Adapter-State sicher aus (ignoriert nicht vorhandene Pfade).
+ *
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param mappingKey Der Schlüssel im STATE_MAPPING.
+ * @returns Der gelesene State oder null.
+ */
+async function getMappedStateSafe(
+	adapter: LuxtronikAdapter,
+	mappingKey: string,
+): Promise<ioBroker.State | null | undefined> {
+	const path = getDpPath(mappingKey);
+	if (!path) {
 		return null;
 	}
-	if (typeof state.val === 'number') {
-		return Number.isFinite(state.val) && state.val >= 0 ? state.val : null;
+	return adapter.getStateAsync(path);
+}
+
+/**
+ * Normiert eine Leistungsangabe (W oder kW) auf ganze Watt.
+ *
+ * @param raw Der Rohwert.
+ * @param unitHint Optionale Einheitsvorgabe ('W' oder 'kW').
+ * @returns Leistung in Watt oder null.
+ */
+function normalizeToWatts(raw: number | null, unitHint?: string): number | null {
+	if (raw === null || !Number.isFinite(raw) || raw < 0) {
+		return null;
 	}
-	if (typeof state.val === 'string') {
-		const parsed = Number(state.val.trim().replace(',', '.'));
-		return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+	if (raw === 0) {
+		return 0;
 	}
-	return null;
+	if (unitHint === 'kW') {
+		return Math.round(raw * 1000);
+	}
+	if (unitHint === 'W') {
+		return Math.round(raw);
+	}
+	return Math.round(raw < 30 ? raw * 1000 : raw);
 }
 
 /**
@@ -180,6 +243,62 @@ async function ensureCopObject(adapter: LuxtronikAdapter, id: string, obj: ioBro
 }
 
 /**
+ * Legt die Live-Kontroll-States unter `Information.16_Efficiency.Live` an.
+ *
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ */
+async function ensureLiveEfficiencyObjects(adapter: LuxtronikAdapter): Promise<void> {
+	await ensureCopObject(adapter, 'Information.16_Efficiency.Live', {
+		type: 'channel',
+		common: { name: 'Live Efficiency & Power' },
+		native: {},
+	});
+
+	const defs: { id: string; name: ioBroker.StringOrTranslated; unit: string; role: string }[] = [
+		{
+			id: 'Information.16_Efficiency.Live.live_thermal_power',
+			name: { en: 'Current Thermal Power', de: 'Thermische Leistung aktuell' },
+			unit: 'W',
+			role: 'value.power',
+		},
+		{
+			id: 'Information.16_Efficiency.Live.live_electrical_power',
+			name: { en: 'Current Electrical Power', de: 'Elektrische Leistung aktuell' },
+			unit: 'W',
+			role: 'value.power',
+		},
+		{
+			id: 'Information.16_Efficiency.Live.live_cop',
+			name: { en: 'Current Live COP / EER', de: 'COP / EER aktuell' },
+			unit: '',
+			role: 'value',
+		},
+		{
+			id: 'Information.16_Efficiency.Live.lifetime_jaz',
+			name: { en: 'Overall JAZ (Synchronized)', de: 'Gesamt-JAZ (synchronisiert)' },
+			unit: '',
+			role: 'value',
+		},
+	];
+
+	for (const d of defs) {
+		await ensureCopObject(adapter, d.id, {
+			type: 'state',
+			common: {
+				name: d.name,
+				type: 'number',
+				role: d.role,
+				unit: d.unit,
+				read: true,
+				write: false,
+			},
+			native: {},
+		});
+		adapter.createdStates.add(d.id);
+	}
+}
+
+/**
  * Berechnet das Zählerdelta rein lesend (OHNE den Referenzzähler vorab zu überschreiben).
  * Der Referenzzähler wird erst gemeinsam mit allen Verbrauchsspeichern transaktional fortgeschrieben.
  *
@@ -197,7 +316,6 @@ async function planMeterDelta(
 	const currentStreak = streaks.get(id) ?? 0;
 
 	if (currentVal === null) {
-		// Fehlender/nicht verfügbarer Zähler darf den Referenzwert niemals überschreiben
 		return {
 			id,
 			delta: 0,
@@ -237,7 +355,6 @@ async function planMeterDelta(
 		};
 	}
 
-	// Zählerstand kleiner als Referenz: Entprellen gegen kurzzeitige 0-Ausreißer, echte Resets nach 3 Polls übernehmen
 	const nextStreak = currentStreak + 1;
 	if (nextStreak >= RESET_CONFIRM_POLLS) {
 		return {
@@ -270,8 +387,7 @@ async function planMeterDelta(
 /**
  * Führt alle Bucket-Buchungen und das anschließende Fortschreiben der Referenzzähler gemeinsam aus.
  * Schlägt ein beliebiger Datenbank-Schreibzugriff (Bucket ODER Referenz) fehl, werden sämtliche
- * bereits geschriebenen Buckets UND Referenzzähler in umgekehrter Reihenfolge zurückgesetzt,
- * sodass der nächste Poll die Energie vollständig und verlustfrei wiederholen kann.
+ * bereits geschriebenen Buckets UND Referenzzähler in umgekehrter Reihenfolge zurückgesetzt.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param bookings Liste der zu buchenden Energie-Deltas.
@@ -285,7 +401,6 @@ async function executeAtomicBookingsAndCommit(
 	const appliedWrites: AppliedStateWrite[] = [];
 
 	try {
-		// 1. Energie-Buckets fortschreiben und jeden einzelnen State-Write für Rollback protokollieren
 		for (const booking of bookings) {
 			const prevPower = await getAbsoluteValue(adapter, booking.category, 'power');
 			const prevThermal = await getAbsoluteValue(adapter, booking.category, 'thermal');
@@ -300,7 +415,6 @@ async function executeAtomicBookingsAndCommit(
 			appliedWrites.push({ id: thermalId, prevVal: prevThermal });
 		}
 
-		// 2. Referenzzähler fortschreiben und ebenfalls für Rollback protokollieren
 		for (const plan of plans) {
 			if (plan.shouldCommitRef && plan.nextRef !== null) {
 				await adapter.setState(plan.id, { val: plan.nextRef, ack: true });
@@ -308,7 +422,6 @@ async function executeAtomicBookingsAndCommit(
 			}
 		}
 
-		// 3. Erst nach vollständig erfolgreichem Commit aller DB-Writes die In-Memory-Streaks & Logs übernehmen
 		const streaks = getDecreaseStreakMap(adapter);
 		for (const plan of plans) {
 			if (plan.shouldCommitRef && plan.nextRef !== null && plan.resetConfirmed) {
@@ -325,7 +438,6 @@ async function executeAtomicBookingsAndCommit(
 			}
 		}
 	} catch (err: unknown) {
-		// Vollständiger Rollback aller bereits geschriebenen Referenzen UND Buckets (LIFO)
 		for (let i = appliedWrites.length - 1; i >= 0; i--) {
 			const entry = appliedWrites[i];
 			try {
@@ -337,6 +449,139 @@ async function executeAtomicBookingsAndCommit(
 		}
 		throw err;
 	}
+}
+
+/**
+ * Berechnet die Live-Werte (Wärme aktuell, Strom aktuell, COP aktuell) sowie die synchronisierte Gesamt-JAZ
+ * und schreibt sie in `Information.16_Efficiency.Live.*`.
+ *
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param bzVal Der aktuelle Betriebszustand der Wärmepumpe als String.
+ * @param deltaPowerW Abgeleitete elektrische Leistung aus Zähler-Deltas in Watt.
+ * @param deltaThermalW Abgeleitete thermische Leistung aus Zähler-Deltas in Watt.
+ */
+async function updateLiveEfficiencyStates(
+	adapter: LuxtronikAdapter,
+	bzVal: string,
+	deltaPowerW: number,
+	deltaThermalW: number,
+): Promise<void> {
+	const config = adapter.config as Record<string, any>;
+	await ensureLiveEfficiencyObjects(adapter);
+
+	const [
+		vd1State,
+		zw1State,
+		heatOutState,
+		powerOutState,
+		powerExtState,
+		flowRateState,
+		spreadState,
+		supplyState,
+		returnState,
+	] = await Promise.all([
+		getMappedStateSafe(adapter, 'VD1out'),
+		getMappedStateSafe(adapter, 'ZW1out'),
+		getMappedStateSafe(adapter, 'current_heat_output'),
+		getMappedStateSafe(adapter, 'current_power_consumption'),
+		getMappedStateSafe(adapter, 'power_consumption'),
+		getMappedStateSafe(adapter, 'heat_amount_flow_rate'),
+		getMappedStateSafe(adapter, 'spreizung_vorlauf_ruecklauf'),
+		getMappedStateSafe(adapter, 'temperature_supply'),
+		getMappedStateSafe(adapter, 'temperature_return'),
+	]);
+
+	const vd1 = vd1State?.val === true || vd1State?.val === 1 || String(vd1State?.val).toLowerCase() === 'true';
+	const zw1 = zw1State?.val === true || zw1State?.val === 1 || String(zw1State?.val).toLowerCase() === 'true';
+	const isDefrost = bzVal === '4';
+	const isCooling = bzVal === '7';
+	const isRunning = vd1 || zw1;
+
+	// 1. Elektrische Leistung aktuell (W)
+	let extWpPowerW: number | null = null;
+	if (config.pv_wp_power_dp) {
+		const extState = await adapter.getForeignStateAsync(String(config.pv_wp_power_dp).trim());
+		extWpPowerW = normalizeToWatts(readFiniteMeter(extState), config.pv_wp_power_unit === 'kW' ? 'kW' : 'W');
+	}
+
+	const elecW =
+		extWpPowerW ??
+		normalizeToWatts(readFiniteMeter(powerOutState)) ??
+		normalizeToWatts(readFiniteMeter(powerExtState)) ??
+		(isRunning && deltaPowerW > 0 ? Math.round(deltaPowerW) : 0);
+
+	// 2. Thermische Leistung aktuell (W)
+	let thermalW = 0;
+	if (isRunning && !isDefrost) {
+		const directHeatW = normalizeToWatts(readFiniteMeter(heatOutState));
+		if (directHeatW !== null && directHeatW > 0) {
+			thermalW = directHeatW;
+		} else if (deltaThermalW > 0) {
+			thermalW = Math.round(deltaThermalW);
+		} else {
+			// Hydraulischer Fallback: P_th [W] = Volumenstrom [l/h] * 1,163 * ΔT [K]
+			const flowLph = readFiniteMeter(flowRateState);
+			const supplyT = readFiniteNumber(supplyState);
+			const returnT = readFiniteNumber(returnState);
+			const spreadK =
+				readFiniteNumber(spreadState) ?? (supplyT !== null && returnT !== null ? supplyT - returnT : null);
+
+			if (flowLph !== null && flowLph > 50 && spreadK !== null) {
+				const effectiveDeltaK = isCooling ? -spreadK : spreadK;
+				if (effectiveDeltaK > 0.2) {
+					const calcW = Math.round(flowLph * 1.163 * effectiveDeltaK);
+					if (calcW >= 100 && calcW <= 40000) {
+						thermalW = calcW;
+					}
+				}
+			}
+		}
+	}
+
+	// 3. COP / EER aktuell
+	let liveCop = 0;
+	if (isRunning && !isDefrost && thermalW > 0 && elecW > 50) {
+		const ratio = Math.round((thermalW / elecW) * 100) / 100;
+		if (ratio > 0 && ratio <= 15) {
+			liveCop = ratio;
+		}
+	}
+
+	// 4. Gesamt-JAZ aus synchronisierten Total-Buckets (Fallback auf Jahres-JAZ)
+	const [totalPowerBucket, totalThermalBucket, copYearState] = await Promise.all([
+		getAbsoluteValue(adapter, 'Total', 'power'),
+		getAbsoluteValue(adapter, 'Total', 'thermal'),
+		getMappedStateSafe(adapter, 'cop_total_year'),
+	]);
+
+	let lifetimeJaz = 0;
+	if (totalPowerBucket > 0.5 && totalThermalBucket > 0) {
+		lifetimeJaz = Math.round((totalThermalBucket / totalPowerBucket) * 100) / 100;
+	} else {
+		const yearVal = readFiniteMeter(copYearState);
+		if (yearVal !== null && yearVal > 0) {
+			lifetimeJaz = Math.round(yearVal * 100) / 100;
+		}
+	}
+
+	await Promise.all([
+		adapter.setStateChangedAsync('Information.16_Efficiency.Live.live_thermal_power', {
+			val: thermalW,
+			ack: true,
+		}),
+		adapter.setStateChangedAsync('Information.16_Efficiency.Live.live_electrical_power', {
+			val: elecW,
+			ack: true,
+		}),
+		adapter.setStateChangedAsync('Information.16_Efficiency.Live.live_cop', {
+			val: liveCop,
+			ack: true,
+		}),
+		adapter.setStateChangedAsync('Information.16_Efficiency.Live.lifetime_jaz', {
+			val: lifetimeJaz,
+			ack: true,
+		}),
+	]);
 }
 
 /**
@@ -354,6 +599,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 
 	try {
 		writeLog(`COP Manager gestartet. Modus: ${bzVal}`, 'debug', adapter);
+		await ensureLiveEfficiencyObjects(adapter);
 
 		const isExternalPower = config.cop_source_power === 'external' && Boolean(config.cop_oid_power_total);
 		const isExternalThermal = config.cop_source_thermal === 'external' && Boolean(config.cop_oid_thermal_total);
@@ -374,10 +620,10 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			currentPowerTotal = readFiniteMeter(state);
 		} else {
 			const [sTotal, sHeat, sWater, sCool] = await Promise.all([
-				adapter.getStateAsync(getDpPath('energy_total')),
-				adapter.getStateAsync(getDpPath('energy_heating')),
-				adapter.getStateAsync(getDpPath('energy_warmwater')),
-				adapter.getStateAsync(getDpPath('energy_cooling')),
+				getMappedStateSafe(adapter, 'energy_total'),
+				getMappedStateSafe(adapter, 'energy_heating'),
+				getMappedStateSafe(adapter, 'energy_warmwater'),
+				getMappedStateSafe(adapter, 'energy_cooling'),
 			]);
 			currentPowerTotal = readFiniteMeter(sTotal);
 			currentPowerHeating = readFiniteMeter(sHeat);
@@ -396,10 +642,10 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			currentThermalTotal = readFiniteMeter(state);
 		} else {
 			const [sTotal, sHeat, sWater, sCool] = await Promise.all([
-				adapter.getStateAsync(getDpPath('thermalenergy_total')),
-				adapter.getStateAsync(getDpPath('thermalenergy_heating')),
-				adapter.getStateAsync(getDpPath('thermalenergy_warmwater')),
-				adapter.getStateAsync(getDpPath('thermalenergy_cooling')),
+				getMappedStateSafe(adapter, 'thermalenergy_total'),
+				getMappedStateSafe(adapter, 'thermalenergy_heating'),
+				getMappedStateSafe(adapter, 'thermalenergy_warmwater'),
+				getMappedStateSafe(adapter, 'thermalenergy_cooling'),
 			]);
 			currentThermalTotal = readFiniteMeter(sTotal);
 			currentThermalHeating = readFiniteMeter(sHeat);
@@ -407,7 +653,6 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			currentThermalCooling = readFiniteMeter(sCool);
 		}
 
-		// --- SEPARATE REFERENZ-SPEICHER (Verhindert Sprünge beim Taktwechsel!) ---
 		const rawPowerTotalId = 'hidden.cop_buckets.last_raw_power';
 		const rawPowerHeatId = 'hidden.cop_buckets.last_raw_power_heating';
 		const rawPowerWaterId = 'hidden.cop_buckets.last_raw_power_water';
@@ -473,7 +718,6 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 				});
 			}
 
-			// Quellenwechsel beim Start erkennen und ggf. Referenzwerte sauber neu setzen (auch bei aktuellem null -> leeren!)
 			const [prevPowerSrcState, prevThermalSrcState] = await Promise.all([
 				adapter.getStateAsync(powerSourceId),
 				adapter.getStateAsync(thermalSourceId),
@@ -533,17 +777,26 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			await adapter.setStateChangedAsync(powerSourceId, { val: powerSourceSignature, ack: true });
 			await adapter.setStateChangedAsync(thermalSourceId, { val: thermalSourceSignature, ack: true });
 
+			livePowerTrackByAdapter.set(adapter, {
+				lastPollTs: Date.now(),
+				elecDerivedW: 0,
+				elecDerivedTs: 0,
+				thermalDerivedW: 0,
+				thermalDerivedTs: 0,
+			});
+
 			initializedAdapters.add(adapter);
 			await handleTimeRollover(adapter);
 			await ensureInitialSnapshots(adapter);
+			await updateLiveEfficiencyStates(adapter, bzVal, 0, 0);
 			await processCostData(adapter);
 			return;
 		}
 
-		// 3. ZEITWECHSEL PRÜFEN (vor der Buchung, damit Tageswechsel-Snapshots sauber getrennt bleiben)
+		// 3. ZEITWECHSEL PRÜFEN
 		await handleTimeRollover(adapter);
 
-		// 4. LETZTE ZÄHLERSTÄNDE PARALLEL LADEN & DELTAS REIN LESEND PLANEN (noch KEIN Schreiben der Referenzen!)
+		// 4. LETZTE ZÄHLERSTÄNDE PARALLEL LADEN & DELTAS REIN LESEND PLANEN
 		const plans = await Promise.all([
 			planMeterDelta(adapter, rawPowerTotalId, currentPowerTotal),
 			planMeterDelta(adapter, rawPowerHeatId, currentPowerHeating),
@@ -576,10 +829,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 		const deltaThermalWater = planThermalWater.delta;
 		const deltaThermalCooling = planThermalCooling.delta;
 
-		// 5. BUCHUNGSLISTE AUFBAUEN:
-		// Bei internen Zählern immer die echten Einzelzähler-Deltas ihrer Kategorie zuordnen (erfasst auch
-		// verzögert persistierte CMD-3003-Impulse im Leerlauf oder nach Taktwechsel).
-		// Fallback auf Total-Delta nur, wenn alle internen Einzelzähler 0 melden (z. B. Novelan-WW-Bug).
+		// 5. BUCHUNGSLISTE AUFBAUEN
 		let bookPowerHeating = 0;
 		let bookPowerWater = 0;
 		let bookPowerCooling = 0;
@@ -615,7 +865,6 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 				}
 			}
 
-			// TOTAL-BUCKET (Heizen + WW JAZ): im Kühlbetrieb nur nachlaufende Heiz-/WW-Impulse zählen
 			const heatWwPowerSum = bookPowerHeating + bookPowerWater;
 			bookPowerTotal = bzVal === '7' ? heatWwPowerSum : deltaPowerTotal > 0 ? deltaPowerTotal : heatWwPowerSum;
 		}
@@ -675,13 +924,51 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			bookings.push({ category: 'Total', deltaPower: bookPowerTotal, deltaThermal: bookThermalTotal });
 		}
 
-		// 6. ATOMARE BUCHUNG & REFERENZ-COMMIT (bei DB-Fehler vollständiger Rollback inkl. Referenzen)
+		// 6. ATOMARE BUCHUNG & REFERENZ-COMMIT
 		await executeAtomicBookingsAndCommit(adapter, bookings, plans);
 
-		// 7. LIVE COP / EER BERECHNEN UND SCHREIBEN
+		// 7. ZEITRAUM-COP / EER BERECHNEN UND SCHREIBEN
 		await Promise.all(COP_CATEGORIES.map(cat => calculateAndWriteCop(adapter, cat)));
 
-		// 8. ZEITGEWICHTETE STROM- & WÄRMEKOSTEN BERECHNEN
+		// 8. LIVE-LEISTUNG & LIVE-COP / GESAMT-JAZ BERECHNEN UND SCHREIBEN
+		const now = Date.now();
+		const tracker = livePowerTrackByAdapter.get(adapter) ?? {
+			lastPollTs: now,
+			elecDerivedW: 0,
+			elecDerivedTs: 0,
+			thermalDerivedW: 0,
+			thermalDerivedTs: 0,
+		};
+		const dtSec = (now - tracker.lastPollTs) / 1000;
+		tracker.lastPollTs = now;
+
+		const totalPowerDeltaKwh = Math.max(bookPowerTotal, bookPowerCooling);
+		const totalThermalDeltaKwh = Math.max(bookThermalTotal, bookThermalCooling);
+
+		if (dtSec >= 5 && dtSec <= 900) {
+			if (totalPowerDeltaKwh > 0) {
+				const w = (totalPowerDeltaKwh * 3600000) / dtSec;
+				if (w >= 40 && w <= 30000) {
+					tracker.elecDerivedW = w;
+					tracker.elecDerivedTs = now;
+				}
+			}
+			if (totalThermalDeltaKwh > 0) {
+				const w = (totalThermalDeltaKwh * 3600000) / dtSec;
+				if (w >= 100 && w <= 40000) {
+					tracker.thermalDerivedW = w;
+					tracker.thermalDerivedTs = now;
+				}
+			}
+		}
+		livePowerTrackByAdapter.set(adapter, tracker);
+
+		const activeElecW = now - tracker.elecDerivedTs <= 600000 ? tracker.elecDerivedW : 0;
+		const activeThermalW = now - tracker.thermalDerivedTs <= 600000 ? tracker.thermalDerivedW : 0;
+
+		await updateLiveEfficiencyStates(adapter, bzVal, activeElecW, activeThermalW);
+
+		// 9. ZEITGEWICHTETE STROM- & WÄRMEKOSTEN BERECHNEN
 		await processCostData(adapter);
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -754,9 +1041,9 @@ async function handleTimeRollover(adapter: LuxtronikAdapter): Promise<void> {
 	const y = now.getFullYear();
 	const m = String(now.getMonth() + 1).padStart(2, '0');
 	const d = String(now.getDate()).padStart(2, '0');
-	const currentDate = `${y}-${m}-${d}`; // Lokales Datum: YYYY-MM-DD
-	const currentMonth = `${y}-${m}`; // Lokaler Monat: YYYY-MM
-	const currentYear = `${y}`; // Lokales Jahr: YYYY
+	const currentDate = `${y}-${m}-${d}`;
+	const currentMonth = `${y}-${m}`;
+	const currentYear = `${y}`;
 
 	if (lastDate !== currentDate) {
 		const lastMonth = lastDate ? lastDate.substring(0, 7) : '';
@@ -768,18 +1055,13 @@ async function handleTimeRollover(adapter: LuxtronikAdapter): Promise<void> {
 				getAbsoluteValue(adapter, cat, 'thermal'),
 			]);
 
-			// IMMER: Tageswechsel Snapshot
 			await setSnapshot(adapter, cat, 'today', powerAbs, thermalAbs);
-
-			// Historie für 7-Tage-COP aktualisieren
 			await update7DaysHistory(adapter, cat, powerAbs, thermalAbs);
 
-			// Monatswechsel Snapshot
 			if (lastMonth !== currentMonth) {
 				await setSnapshot(adapter, cat, 'month', powerAbs, thermalAbs);
 			}
 
-			// Jahreswechsel Snapshot
 			if (lastYear !== currentYear) {
 				await setSnapshot(adapter, cat, 'year', powerAbs, thermalAbs);
 			}
@@ -890,7 +1172,7 @@ async function update7DaysHistory(
 
 	history.push({ power: currentPower, thermal: currentThermal });
 	while (history.length > 7) {
-		history.shift(); // Ältesten Eintrag entfernen (Ringpuffer)
+		history.shift();
 	}
 
 	await adapter.setState(historyId, { val: JSON.stringify(history), ack: true });
@@ -930,7 +1212,6 @@ async function calculateAndWriteCop(adapter: LuxtronikAdapter, category: string)
 		getAbsoluteValue(adapter, category, 'thermal'),
 	]);
 
-	// 1. Berechnung für Heute, Monat, Jahr (gebündelt parallel)
 	const timeframes = ['today', 'month', 'year'] as const;
 	await Promise.all(
 		timeframes.map(async tf => {
@@ -962,7 +1243,6 @@ async function calculateAndWriteCop(adapter: LuxtronikAdapter, category: string)
 		}),
 	);
 
-	// 2. Berechnung für rollierende 7 Tage
 	const target7dId = getDpPath(categoryMap['7d']);
 	if (!target7dId || !adapter.createdStates.has(target7dId)) {
 		return;
