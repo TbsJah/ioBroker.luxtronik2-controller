@@ -18,6 +18,9 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var costManager_exports = {};
 __export(costManager_exports, {
+  getStateAgeMs: () => getStateAgeMs,
+  hasGoodStateQuality: () => hasGoodStateQuality,
+  isStateFresh: () => isStateFresh,
   processCostData: () => processCostData
 });
 module.exports = __toCommonJS(costManager_exports);
@@ -28,8 +31,28 @@ const CATEGORIES = ["Total", "Heating", "HotWater", "Cooling"];
 const COST_BUCKET_PREFIX = "hidden.cop_buckets";
 const MIN_PLAUSIBLE_PRICE_EUR = -2;
 const MAX_PLAUSIBLE_PRICE_EUR = 5;
+const DEFAULT_EXTERNAL_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1e3;
 const ensuredObjectsByAdapter = /* @__PURE__ */ new WeakSet();
 const idleCacheByAdapter = /* @__PURE__ */ new WeakMap();
+function hasGoodStateQuality(state) {
+  return Boolean(state && (state.q === void 0 || state.q === 0));
+}
+function getStateAgeMs(state, nowMs = Date.now()) {
+  if (!state || typeof state.ts !== "number" || !Number.isFinite(state.ts) || state.ts <= 0) {
+    return null;
+  }
+  return Math.max(0, nowMs - state.ts);
+}
+function isStateFresh(state, maxAgeMs, nowMs = Date.now()) {
+  if (!hasGoodStateQuality(state)) {
+    return false;
+  }
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) {
+    return true;
+  }
+  const ageMs = getStateAgeMs(state, nowMs);
+  return ageMs === null || ageMs <= maxAgeMs;
+}
 function parseNumber(val, fallback) {
   if (typeof val === "number" && Number.isFinite(val)) {
     return val;
@@ -52,9 +75,19 @@ function getLocalDateStr(date = /* @__PURE__ */ new Date()) {
   const d = String(date.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
+function getExternalPriceMaxAgeMs(cfg) {
+  if (cfg.cop_price_max_age_hours === void 0 || cfg.cop_price_max_age_hours === null || cfg.cop_price_max_age_hours === "") {
+    return DEFAULT_EXTERNAL_PRICE_MAX_AGE_MS;
+  }
+  const hours = parseNumber(cfg.cop_price_max_age_hours, 24);
+  if (hours <= 0) {
+    return 0;
+  }
+  return Math.round(hours * 36e5);
+}
 async function readStateNumber(adapter, id) {
   const st = await adapter.getStateAsync(id);
-  if (!st || st.val === null || st.val === void 0 || st.val === "") {
+  if (!st || !hasGoodStateQuality(st) || st.val === null || st.val === void 0 || st.val === "") {
     return null;
   }
   const num = parseNumber(st.val, NaN);
@@ -126,6 +159,7 @@ async function ensureCostBucketObjects(adapter) {
   ensuredObjectsByAdapter.add(adapter);
 }
 async function resolveCurrentPricing(adapter) {
+  var _a;
   const cfg = adapter.config;
   const source = cfg.cop_price_source === "external" ? "external" : "fixed";
   const fixedPriceEur = Math.max(0, parseNumber(cfg.cop_price_fixed_eur, 0.32));
@@ -135,16 +169,34 @@ async function resolveCurrentPricing(adapter) {
   let usedFallbackPrice = false;
   if (source === "external") {
     const oid = typeof cfg.cop_price_oid === "string" ? cfg.cop_price_oid.trim() : "";
+    const maxPriceAgeMs = getExternalPriceMaxAgeMs(cfg);
     if (oid) {
       try {
         const st = await adapter.getForeignStateAsync(oid);
-        const raw = parseNumber(st == null ? void 0 : st.val, NaN);
-        const unit = cfg.cop_price_unit === "ct" ? "ct" : "eur";
-        const normalizedEur = unit === "ct" ? raw / 100 : raw;
-        if (Number.isFinite(normalizedEur) && normalizedEur >= MIN_PLAUSIBLE_PRICE_EUR && normalizedEur <= MAX_PLAUSIBLE_PRICE_EUR) {
-          gridPriceEur = normalizedEur;
-        } else {
+        if (!st || !hasGoodStateQuality(st)) {
           usedFallbackPrice = true;
+          (0, import_logger.writeLog)(
+            `[Cost] Ignoring external tariff '${oid}' due to missing state or bad quality flag (q=${String(st == null ? void 0 : st.q)}). Using fixed fallback price.`,
+            "warn",
+            adapter
+          );
+        } else if (!isStateFresh(st, maxPriceAgeMs)) {
+          usedFallbackPrice = true;
+          const ageMin = Math.round(((_a = getStateAgeMs(st)) != null ? _a : 0) / 6e4);
+          (0, import_logger.writeLog)(
+            `[Cost] Ignoring stale external tariff '${oid}' (age ${ageMin} min > ${Math.round(maxPriceAgeMs / 6e4)} min). Using fixed fallback price.`,
+            "warn",
+            adapter
+          );
+        } else {
+          const raw = parseNumber(st.val, NaN);
+          const unit = cfg.cop_price_unit === "ct" ? "ct" : "eur";
+          const normalizedEur = unit === "ct" ? raw / 100 : raw;
+          if (Number.isFinite(normalizedEur) && normalizedEur >= MIN_PLAUSIBLE_PRICE_EUR && normalizedEur <= MAX_PLAUSIBLE_PRICE_EUR) {
+            gridPriceEur = normalizedEur;
+          } else {
+            usedFallbackPrice = true;
+          }
         }
       } catch {
         usedFallbackPrice = true;
@@ -550,6 +602,9 @@ async function processCostData(adapter) {
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  getStateAgeMs,
+  hasGoodStateQuality,
+  isStateFresh,
   processCostData
 });
 //# sourceMappingURL=costManager.js.map

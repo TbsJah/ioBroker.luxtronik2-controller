@@ -195,18 +195,26 @@ class Luxtronik2Controller extends utils.Adapter {
         const msg = err instanceof Error ? err.message : String(err);
         this.log.error(`Error generating PV preview SVG: ${msg}`);
       }
+    } else if (obj.command === "runDtaBackup") {
+      try {
+        const res = await (0, import_backupManager.executeDtaBackup)(this);
+        if (obj.callback) {
+          this.sendTo(
+            obj.from,
+            obj.command,
+            res.ok ? { result: `DTA gespeichert (${res.endpoint}, ${res.sizeKb} KB): ${res.filePath}` } : { error: res.error || "DTA backup failed." },
+            obj.callback
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.log.error(`Error executing manual DTA backup: ${msg}`);
+        if (obj.callback) {
+          this.sendTo(obj.from, obj.command, { error: msg }, obj.callback);
+        }
+      }
     } else if (obj.callback) {
       this.sendTo(obj.from, obj.command, { error: `Unknown command: ${obj.command}` }, obj.callback);
-    } else if (obj.command === "runDtaBackup") {
-      const res = await (0, import_backupManager.executeDtaBackup)(this);
-      if (obj.callback) {
-        this.sendTo(
-          obj.from,
-          obj.command,
-          res.ok ? { result: `DTA gespeichert (${res.endpoint}, ${res.sizeKb} KB): ${res.filePath}` } : { error: res.error || "DTA backup failed." },
-          obj.callback
-        );
-      }
     }
   }
   /**
@@ -522,8 +530,8 @@ class Luxtronik2Controller extends utils.Adapter {
   }
   /**
    * Synchronizes a single state configuration parameter with the Luxtronik physical controller.
-   * Automatically routes via Modbus TCP if hybrid mode is enabled for the target datapoint.
-   * Propagates hardware write failures to the caller so success flags are never set on failed writes.
+   * Normalizes numeric inputs (including numeric strings) before applying bounds checks and scaling,
+   * automatically routes via Modbus TCP if hybrid mode is enabled, and propagates hardware write failures.
    *
    * @param mappingKey - The unique key identifier within the STATE_MAPPING structure.
    * @param val - The raw or parsed value to apply.
@@ -537,6 +545,32 @@ class Luxtronik2Controller extends utils.Adapter {
     }
     if (val === void 0 || val === null) {
       return;
+    }
+    const definition = import_stateMapping.STATE_MAPPING[mappingKey];
+    if (!definition) {
+      return;
+    }
+    let normalizedVal = val;
+    const isTimeOrDateRole = definition.role === "date" || definition.isDurationFormat === true || definition.role === "value.time" || definition.role === "value.datetime";
+    if (definition.type === "number" && !isTimeOrDateRole) {
+      const numericVal = typeof val === "number" ? val : typeof val === "string" && val.trim() !== "" ? Number(val.trim().replace(",", ".")) : NaN;
+      if (!Number.isFinite(numericVal)) {
+        const msg = `syncConfigValue: Refusing to sync invalid/non-finite numeric value (${String(val)}) for ${String(mappingKey)}.`;
+        (0, import_logger.writeLog)(msg, "warn", this);
+        throw new Error(msg);
+      }
+      normalizedVal = numericVal;
+    } else if (typeof normalizedVal === "number" && !Number.isFinite(normalizedVal)) {
+      const msg = `syncConfigValue: Refusing to sync non-finite value (${String(val)}) for ${String(mappingKey)}.`;
+      (0, import_logger.writeLog)(msg, "warn", this);
+      throw new Error(msg);
+    }
+    if (typeof normalizedVal === "number") {
+      if (definition.min !== void 0 && normalizedVal < definition.min || definition.max !== void 0 && normalizedVal > definition.max) {
+        const msg = `syncConfigValue: Value ${normalizedVal} for '${String(mappingKey)}' is out of allowed bounds (${(_a = definition.min) != null ? _a : "-\u221E"}..${(_b = definition.max) != null ? _b : "+\u221E"}). Aborting write.`;
+        (0, import_logger.writeLog)(msg, "warn", this);
+        throw new Error(msg);
+      }
     }
     if ((0, import_decisionLogger.isSimulationMode)(this)) {
       const isDe = config.language === "de";
@@ -564,33 +598,17 @@ class Luxtronik2Controller extends utils.Adapter {
       const meta = labelMap[keyStr];
       const displayTarget = meta ? isDe ? meta.de : meta.en : keyStr;
       const unit = meta ? meta.unit : "";
-      (0, import_logger.writeLog)(`[SIMULATION] Would set ${keyStr} to ${String(val)}${unit} (blocked).`, "info", this);
+      (0, import_logger.writeLog)(`[SIMULATION] Would set ${keyStr} to ${String(normalizedVal)}${unit} (blocked).`, "info", this);
       await (0, import_decisionLogger.recordDecision)(this, {
         rule: "System",
         outcome: "simulated",
         channel: "simulation",
         target: keyStr,
-        requestedValue: typeof val === "string" || typeof val === "number" || typeof val === "boolean" ? val : String(val),
+        requestedValue: typeof normalizedVal === "string" || typeof normalizedVal === "number" || typeof normalizedVal === "boolean" ? normalizedVal : String(normalizedVal),
         confirmedValue: null,
-        summary: isDe ? `W\xFCrde ${displayTarget} auf ${String(val)}${unit} setzen.` : `Would set ${displayTarget} to ${String(val)}${unit}.`
+        summary: isDe ? `W\xFCrde ${displayTarget} auf ${String(normalizedVal)}${unit} setzen.` : `Would set ${displayTarget} to ${String(normalizedVal)}${unit}.`
       });
       return;
-    }
-    if (typeof val === "number" && !Number.isFinite(val)) {
-      const msg = `syncConfigValue: Refusing to sync non-finite value (${String(val)}) for ${mappingKey}.`;
-      (0, import_logger.writeLog)(msg, "warn", this);
-      throw new Error(msg);
-    }
-    const definition = import_stateMapping.STATE_MAPPING[mappingKey];
-    if (!definition) {
-      return;
-    }
-    if (typeof val === "number") {
-      if (definition.min !== void 0 && val < definition.min || definition.max !== void 0 && val > definition.max) {
-        const msg = `syncConfigValue: Value ${val} for '${String(mappingKey)}' is out of allowed bounds (${(_a = definition.min) != null ? _a : "-\u221E"}..${(_b = definition.max) != null ? _b : "+\u221E"}). Aborting write.`;
-        (0, import_logger.writeLog)(msg, "warn", this);
-        throw new Error(msg);
-      }
     }
     const id = (0, import_stateMapping.getDpPath)(mappingKey);
     const state = await this.getStateAsync(id);
@@ -598,18 +616,18 @@ class Luxtronik2Controller extends utils.Adapter {
     if (mappingKey === "heating_system_circ_pump_voltage_nominal" || mappingKey === "heating_system_circ_pump_voltage_minimal") {
       appliedFactor = config.hup_voltage_factor !== void 0 ? Number(config.hup_voltage_factor) : 100;
     }
-    let valueToWrite = val;
+    let valueToWrite = normalizedVal;
     if (typeof valueToWrite === "boolean") {
       valueToWrite = valueToWrite ? 1 : 0;
-    } else if (appliedFactor && typeof val === "number") {
-      valueToWrite = val * appliedFactor;
+    } else if (appliedFactor && typeof normalizedVal === "number") {
+      valueToWrite = normalizedVal * appliedFactor;
     }
     const isRawWrite = definition.dataSource === "raw_parameter" || definition.dataSource === "raw_value" || !definition.dataSource && /^\d+$/.test(definition.luxWriteId || "");
-    if (isRawWrite && definition.unit === "\xB0C" && typeof val === "number" && !appliedFactor) {
-      valueToWrite = val * 10;
+    if (isRawWrite && definition.unit === "\xB0C" && typeof normalizedVal === "number" && !appliedFactor) {
+      valueToWrite = normalizedVal * 10;
     }
     if (typeof valueToWrite === "number" && !Number.isFinite(valueToWrite)) {
-      const msg = `syncConfigValue: Calculated hardware value for ${mappingKey} is not finite (${String(valueToWrite)}). Aborting write.`;
+      const msg = `syncConfigValue: Calculated hardware value for ${String(mappingKey)} is not finite (${String(valueToWrite)}). Aborting write.`;
       (0, import_logger.writeLog)(msg, "warn", this);
       throw new Error(msg);
     }
@@ -618,9 +636,13 @@ class Luxtronik2Controller extends utils.Adapter {
     );
     const writeId = definition.luxWriteId ? parseInt(definition.luxWriteId, 10) : NaN;
     const hardwareOutOfSync = !isModbusEnabled && !definition.isVirtual && !isNaN(writeId) && writeId < 9e3 && this.currentRawParams.length > writeId && this.currentRawParams[writeId] !== Math.round(Number(valueToWrite));
-    if (!state || state.val !== val || hardwareOutOfSync) {
+    if (!state || state.val !== normalizedVal || hardwareOutOfSync) {
       if (this.isDebugLogActive) {
-        (0, import_logger.writeLog)(`Writing value directly into heat pump controller: ${mappingKey} = ${val}`, "info", this);
+        (0, import_logger.writeLog)(
+          `Writing value directly into heat pump controller: ${String(mappingKey)} = ${String(normalizedVal)}`,
+          "info",
+          this
+        );
       }
       const hasModbusTarget = isModbusEnabled && Boolean(definition.modbus);
       const hasNativeTarget = definition.write === true && !isNaN(writeId) && writeId < 9e3;
@@ -637,19 +659,19 @@ class Luxtronik2Controller extends utils.Adapter {
           } else if (hasNativeTarget) {
             await (0, import_rawFunctions.queueWrite)(this, writeId, valueToWrite);
           }
-          await this.setState(id, { val, ack: true });
+          await this.setState(id, { val: normalizedVal, ack: true });
           await (0, import_utils.delay)(this, 200);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           (0, import_logger.writeLog)(
-            `Failed to transmit ${mappingKey} to the heat pump hardware interface: ${msg}`,
+            `Failed to transmit ${String(mappingKey)} to the heat pump hardware interface: ${msg}`,
             "error",
             this
           );
           throw err instanceof Error ? err : new Error(msg);
         }
       } else {
-        await this.setState(id, { val, ack: true });
+        await this.setState(id, { val: normalizedVal, ack: true });
       }
     }
   }
@@ -1307,7 +1329,6 @@ class Luxtronik2Controller extends utils.Adapter {
    * @returns A promise that resolves when the internal update registers conclude.
    */
   async updateData() {
-    var _a;
     if (this.updateRunning) {
       return;
     }
@@ -1355,7 +1376,7 @@ class Luxtronik2Controller extends utils.Adapter {
       const effectiveParamsForZwe = hasRawParams ? rawParams : this.currentRawParams;
       const includeZweInHeating = config.include_zwe_in_heating_energy === true;
       const zweEnergyKwh = includeZweInHeating && typeof effectiveParamsForZwe[1059] === "number" && Number.isFinite(effectiveParamsForZwe[1059]) && effectiveParamsForZwe[1059] > 0 ? Math.round(effectiveParamsForZwe[1059] / 10 * 100) / 100 : 0;
-      const modbusData = config.modbus_active && ((_a = this.modbusManager) == null ? void 0 : _a.isAvailable) ? await this.modbusManager.readAllRegisters() : null;
+      const modbusData = config.modbus_active && this.modbusManager ? await this.modbusManager.readAllRegisters() : null;
       if (hasRawValues) {
         this.errorCount = 0;
         this.telemetryErrorCount = 0;
@@ -1499,10 +1520,10 @@ class Luxtronik2Controller extends utils.Adapter {
           if (isEnergyCounter) {
             statePromises.push(
               (async () => {
-                var _a2;
+                var _a;
                 const oldState = await this.getStateAsync(stateId);
                 if (oldState && typeof oldState.val === "number" && value < oldState.val) {
-                  const nextStreak = ((_a2 = this.energyResetStreaks.get(stateId)) != null ? _a2 : 0) + 1;
+                  const nextStreak = ((_a = this.energyResetStreaks.get(stateId)) != null ? _a : 0) + 1;
                   if (nextStreak < ENERGY_RESET_CONFIRM_POLLS) {
                     this.energyResetStreaks.set(stateId, nextStreak);
                     (0, import_logger.writeLog)(
@@ -1547,14 +1568,14 @@ class Luxtronik2Controller extends utils.Adapter {
       await (0, import_virtualStates.updateErrorHistory)(this, rawValues);
       const newFehlerState = fehlerDp ? await this.getStateAsync(fehlerDp) : null;
       const newFehlerVal = newFehlerState == null ? void 0 : newFehlerState.val;
-      await (0, import_notificationManager.checkAndSendErrorNotifications)(this, oldFehlerVal, newFehlerVal);
+      await (0, import_notificationManager.checkAndSendErrorNotifications)(this, oldFehlerVal, newFehlerVal, { awaitDelivery: false });
       const abschaltungDp = (0, import_stateMapping.getDpPath)("Abschaltungen");
       const oldAbschaltungState = abschaltungDp ? await this.getStateAsync(abschaltungDp) : null;
       const oldAbschaltungVal = oldAbschaltungState == null ? void 0 : oldAbschaltungState.val;
       await (0, import_virtualStates.updateOutageHistory)(this, rawValues);
       const newAbschaltungState = abschaltungDp ? await this.getStateAsync(abschaltungDp) : null;
       const newAbschaltungVal = newAbschaltungState == null ? void 0 : newAbschaltungState.val;
-      await (0, import_notificationManager.checkAndSendOutageNotifications)(this, oldAbschaltungVal, newAbschaltungVal);
+      await (0, import_notificationManager.checkAndSendOutageNotifications)(this, oldAbschaltungVal, newAbschaltungVal, { awaitDelivery: false });
       await (0, import_virtualStates.calculateTemperatureSpread)(this);
       const statusRawParams = hasRawParams ? [...rawParams] : [...this.currentRawParams];
       if (modbusData && config.modbus_active && config.sync_modbus_holding_23 === true && modbusData.holdings[23] !== void 0) {
@@ -1627,6 +1648,7 @@ class Luxtronik2Controller extends utils.Adapter {
     const finishUnload = () => {
       if (!callbackInvoked) {
         callbackInvoked = true;
+        (0, import_notificationManager.resetNotificationState)(this);
         (0, import_logger.unregisterLogger)(this);
         (0, import_decisionLogger.clearDecisionLog)(this);
         callback();
@@ -1733,20 +1755,20 @@ class Luxtronik2Controller extends utils.Adapter {
    */
   async onStateChange(id, state) {
     var _a, _b, _c;
-    if (!state) {
-      return;
-    }
     const config = this.config;
     const isReadOnly = config.operation_mode === "readonly";
     if (!id.startsWith(`${this.namespace}.`)) {
       if (this.heatingCircuitManager) {
         await this.heatingCircuitManager.handleForeignStateChange(id, state);
       }
-      if (isReadOnly) {
+      if (!state || isReadOnly) {
         return;
       }
       (0, import_pvManager.handlePvFeedInChange)(this, id, state);
       await (0, import_zipManager.checkAndHandleMotionSensor)(this, id, state);
+      return;
+    }
+    if (!state) {
       return;
     }
     if (state.ack) {

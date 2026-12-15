@@ -37,6 +37,22 @@ var import_logger = require("./logger");
 var import_utils = require("./utils");
 const INT16_MIN = -32768;
 const INT16_MAX = 32767;
+const DEFAULT_RECHECK_BACKOFF_MS = 3e4;
+const DEFAULT_MAX_RECHECK_BACKOFF_MS = 3e5;
+function isModbusConnectionError(err) {
+  if (!err) {
+    return false;
+  }
+  const record = err;
+  const code = typeof record.code === "string" ? record.code.toUpperCase() : "";
+  if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "EHOSTUNREACH" || code === "ENETUNREACH" || code === "ETIMEDOUT" || code === "EPIPE" || code === "ECONNABORTED") {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : typeof record.message === "string" ? record.message : typeof err === "string" ? err : "";
+  return /timed out|timeout|port not open|client not open|econnrefused|econnreset|ehostunreach|enetunreach|epipe|socket.*closed|connection.*lost|connect/i.test(
+    msg
+  );
+}
 class ModbusManager {
   /** Indicates whether the Modbus interface on the heat pump is reachable */
   isAvailable = false;
@@ -45,6 +61,10 @@ class ModbusManager {
   adapter;
   host;
   port;
+  baseRecheckBackoffMs;
+  maxRecheckBackoffMs;
+  consecutiveCheckFailures = 0;
+  nextAvailabilityCheckTs = 0;
   /** Promise-Queue zur Vermeidung gleichzeitiger Socket-Zugriffe auf Port 502 */
   operationQueue = Promise.resolve();
   /**
@@ -54,10 +74,53 @@ class ModbusManager {
    */
   constructor(adapter) {
     this.adapter = adapter;
+    const cfg = adapter.config;
     const rawHost = typeof adapter.config.host === "string" ? adapter.config.host.trim() : "";
     this.host = rawHost || "127.0.0.1";
     const parsedPort = Number(adapter.config.modbus_port);
     this.port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 502;
+    const rawBaseBackoff = Number(cfg.modbus_recheck_backoff_ms);
+    this.baseRecheckBackoffMs = Number.isFinite(rawBaseBackoff) && rawBaseBackoff >= 10 && rawBaseBackoff <= DEFAULT_MAX_RECHECK_BACKOFF_MS ? Math.round(rawBaseBackoff) : DEFAULT_RECHECK_BACKOFF_MS;
+    const rawMaxBackoff = Number(cfg.modbus_max_recheck_backoff_ms);
+    this.maxRecheckBackoffMs = Number.isFinite(rawMaxBackoff) && rawMaxBackoff >= this.baseRecheckBackoffMs ? Math.round(rawMaxBackoff) : Math.max(this.baseRecheckBackoffMs, DEFAULT_MAX_RECHECK_BACKOFF_MS);
+  }
+  /**
+   * Liefert den frühesten Zeitstempel (Unix-ms) für den nächsten automatischen Verfügbarkeitstest.
+   *
+   * @returns Zeitstempel in ms (0 = sofort prüfbar).
+   */
+  getNextAvailabilityCheckTs() {
+    return this.nextAvailabilityCheckTs;
+  }
+  /**
+   * Markiert die Modbus-Schnittstelle konsistent als nicht erreichbar und plant den nächsten
+   * Verfügbarkeitstest mit begrenztem exponentiellem Backoff ein.
+   *
+   * @param reason - Fehlerbeschreibung für die Protokollierung.
+   * @param logAsWarn - Protokolliert den Übergang auf warn-Level (Standard: true bei Zustandswechsel).
+   */
+  markUnavailable(reason, logAsWarn) {
+    const wasAvailable = this.isAvailable;
+    this.isAvailable = false;
+    this.consecutiveCheckFailures += 1;
+    const exponent = Math.min(this.consecutiveCheckFailures - 1, 5);
+    const backoffMs = Math.min(this.maxRecheckBackoffMs, this.baseRecheckBackoffMs * Math.pow(2, exponent));
+    this.nextAvailabilityCheckTs = Date.now() + backoffMs;
+    const shouldWarn = logAsWarn != null ? logAsWarn : wasAvailable;
+    (0, import_logger.writeLog)(
+      `[Modbus] Schnittstelle nicht erreichbar (${reason}). N\xE4chster Verf\xFCgbarkeitstest in ${Math.round(backoffMs / 1e3)}s.`,
+      shouldWarn ? "warn" : "debug",
+      this.adapter
+    );
+  }
+  /**
+   * Markiert die Modbus-Schnittstelle nach erfolgreicher Kommunikation wieder als verfügbar
+   * und setzt den Backoff-Zähler zurück.
+   */
+  markAvailable() {
+    this.isAvailable = true;
+    this.consecutiveCheckFailures = 0;
+    this.nextAvailabilityCheckTs = 0;
   }
   /**
    * Reiht eine Modbus-Operation in die serielle Warteschlange ein, um Socket-Kollisionen zu verhindern.
@@ -123,7 +186,24 @@ class ModbusManager {
     return { rounded, wireValue, coilVal: rounded !== 0 };
   }
   /**
-   * Prüft beim Start automatisch, ob das neue V3.9x SHI (10000+) oder das klassische Modbus (0..23) aktiv ist.
+   * Stellt bei aktiviertem Modbus mit begrenztem Backoff sicher, ob die Schnittstelle wieder erreichbar ist.
+   *
+   * @returns true, wenn Modbus aktuell oder nach erneutem Check verfügbar ist.
+   */
+  async ensureAvailability() {
+    if (!this.adapter.config.modbus_active) {
+      return false;
+    }
+    if (this.isAvailable) {
+      return true;
+    }
+    if (Date.now() < this.nextAvailabilityCheckTs) {
+      return false;
+    }
+    return this.checkAvailability();
+  }
+  /**
+   * Prüft direkt (unabhängig vom Backoff), ob das neue V3.9x SHI (10000+) oder das klassische Modbus (0..23) aktiv ist.
    */
   async checkAvailability() {
     if (!this.adapter.config.modbus_active) {
@@ -137,8 +217,9 @@ class ModbusManager {
         client.setID(1);
         try {
           await client.readHoldingRegisters(1e4, 1);
-          this.isAvailable = true;
+          const recovered = this.consecutiveCheckFailures > 0;
           this.protocolVersion = "shi";
+          this.markAvailable();
           let fwInfo = "";
           try {
             const fwRes = await client.readInputRegisters(10400, 3);
@@ -146,7 +227,7 @@ class ModbusManager {
           } catch {
           }
           (0, import_logger.writeLog)(
-            `[Modbus] Pre-Check erfolgreich auf Port ${this.port}! Modernes V3.9x Smart Home Interface (Register 10000+) erkannt${fwInfo}.`,
+            `[Modbus] ${recovered ? "Verbindung wiederhergestellt" : "Pre-Check erfolgreich"} auf Port ${this.port}! Modernes V3.9x Smart Home Interface (Register 10000+) erkannt${fwInfo}.`,
             "info",
             this.adapter
           );
@@ -157,10 +238,11 @@ class ModbusManager {
         for (const reg of legacyProbes) {
           try {
             await client.readHoldingRegisters(reg, 1);
-            this.isAvailable = true;
+            const recovered = this.consecutiveCheckFailures > 0;
             this.protocolVersion = "legacy";
+            this.markAvailable();
             (0, import_logger.writeLog)(
-              `[Modbus] Pre-Check erfolgreich auf Port ${this.port}! Klassisches Register-Mapping (0..23) erkannt.`,
+              `[Modbus] ${recovered ? "Verbindung wiederhergestellt" : "Pre-Check erfolgreich"} auf Port ${this.port}! Klassisches Register-Mapping (0..23) erkannt.`,
               "info",
               this.adapter
             );
@@ -168,21 +250,14 @@ class ModbusManager {
           } catch {
           }
         }
-        this.isAvailable = false;
-        (0, import_logger.writeLog)(
-          `[Modbus] Port ${this.port} ist erreichbar, aber weder SHI (10000+) noch klassische Register (0..23) antworten. Bitte 'Dump_Raw_To_Log' ausf\xFChren!`,
-          "warn",
-          this.adapter
+        this.markUnavailable(
+          `Port ${this.port} erreichbar, aber weder SHI (10000+) noch klassische Register (0..23) antworten`,
+          this.consecutiveCheckFailures === 0
         );
         return false;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        (0, import_logger.writeLog)(
-          `[Modbus] Pre-Check fehlgeschlagen (${msg}). Hybrid-Schreibfunktionen werden deaktiviert.`,
-          "warn",
-          this.adapter
-        );
-        this.isAvailable = false;
+        this.markUnavailable(msg, this.consecutiveCheckFailures === 0);
         return false;
       } finally {
         await this.safeClose(client);
@@ -192,12 +267,23 @@ class ModbusManager {
   /**
    * Liest die aktivierten Register passend zur Protokoll-Version ('legacy' oder 'shi') aus
    * und legt sie auf die erwarteten Array-Indizes (holdings[reg] / coils[reg]), damit main.ts nahtlos weiterläuft.
+   * Führt bei zuvor ausgefallener Schnittstelle automatisch Backoff-gesteuerte Re-Checks durch und
+   * aktualisiert `isAvailable` konsistent bei Verbindungsfehlern.
    */
   async readAllRegisters() {
-    if (!this.isAvailable || !this.adapter.config.modbus_active) {
+    if (!this.adapter.config.modbus_active) {
       return null;
     }
+    if (!this.isAvailable) {
+      const recovered = await this.ensureAvailability();
+      if (!recovered) {
+        return null;
+      }
+    }
     return this.enqueue(async () => {
+      if (!this.isAvailable) {
+        return null;
+      }
       const client = new import_modbus_serial.default();
       try {
         client.setTimeout(2500);
@@ -206,15 +292,26 @@ class ModbusManager {
         const config = this.adapter.config;
         const holdings = new Array(24).fill(void 0);
         const coils = new Array(14).fill(void 0);
+        let attemptedReads = 0;
+        let successfulReads = 0;
+        let lastConnectionErr = "";
+        const recordReadError = (err) => {
+          if (isModbusConnectionError(err)) {
+            lastConnectionErr = err instanceof Error ? err.message : String(err);
+          }
+        };
         if (this.protocolVersion === "shi") {
           if (config.sync_modbus_holding_0 === true) {
+            attemptedReads++;
             try {
               const res = await client.readInputRegisters(10108, 1);
+              successfulReads++;
               const raw = res.data[0];
               if (raw !== 32767) {
                 holdings[0] = raw > 32767 ? raw - 65536 : raw;
               }
             } catch (regErr) {
+              recordReadError(regErr);
               if (this.adapter.isDebugLogActive) {
                 const msg = regErr instanceof Error ? regErr.message : String(regErr);
                 (0, import_logger.writeLog)(`[Modbus SHI] Register 10108 nicht lesbar: ${msg}`, "debug", this.adapter);
@@ -224,9 +321,11 @@ class ModbusManager {
           const wantReturnSetpoint = config.sync_modbus_holding_2 === true;
           const wantHeatingOffset = config.sync_modbus_holding_23 === true;
           if (wantReturnSetpoint || wantHeatingOffset) {
+            attemptedReads++;
             try {
               const count = wantHeatingOffset ? 3 : 2;
               const res = await client.readHoldingRegisters(1e4, count);
+              successfulReads++;
               const mode = res.data[0];
               if (wantReturnSetpoint && mode === 1) {
                 const rawSetpoint = res.data[1];
@@ -241,6 +340,7 @@ class ModbusManager {
                 }
               }
             } catch (regErr) {
+              recordReadError(regErr);
               if (this.adapter.isDebugLogActive) {
                 const msg = regErr instanceof Error ? regErr.message : String(regErr);
                 (0, import_logger.writeLog)(
@@ -252,14 +352,17 @@ class ModbusManager {
             }
           }
           if (config.sync_modbus_holding_5 === true) {
+            attemptedReads++;
             try {
               const res = await client.readHoldingRegisters(10005, 2);
+              successfulReads++;
               const mode = res.data[0];
               const raw = res.data[1];
               if (mode !== 0 && raw !== 32767) {
                 holdings[5] = raw > 32767 ? raw - 65536 : raw;
               }
             } catch (regErr) {
+              recordReadError(regErr);
               if (this.adapter.isDebugLogActive) {
                 const msg = regErr instanceof Error ? regErr.message : String(regErr);
                 (0, import_logger.writeLog)(`[Modbus SHI] Register 10006 nicht lesbar: ${msg}`, "debug", this.adapter);
@@ -282,26 +385,37 @@ class ModbusManager {
           ];
           for (const item of shiCoilMap) {
             if (config[`sync_modbus_coil_${item.legacyCoil}`] === true) {
+              attemptedReads++;
               try {
                 const res = item.fc === "input" ? await client.readInputRegisters(item.shiReg, 1) : await client.readHoldingRegisters(item.shiReg, 1);
+                successfulReads++;
                 const raw = res.data[0];
                 if (raw !== 32767) {
                   coils[item.legacyCoil] = raw === 1;
                 }
-              } catch {
+              } catch (coilErr) {
+                recordReadError(coilErr);
               }
             }
           }
+          if (attemptedReads > 0 && successfulReads === 0 && lastConnectionErr !== "") {
+            this.markUnavailable(lastConnectionErr);
+            return null;
+          }
+          this.markAvailable();
           return { holdings, coils };
         }
         const holdingRegs = [0, 1, 2, 5, 7, 8, 15, 16, 23];
         for (const reg of holdingRegs) {
           if (config[`sync_modbus_holding_${reg}`] === true) {
+            attemptedReads++;
             try {
               const res = await client.readHoldingRegisters(reg, 1);
+              successfulReads++;
               const val = res.data[0];
               holdings[reg] = val > 32767 ? val - 65536 : val;
             } catch (regErr) {
+              recordReadError(regErr);
               if (this.adapter.isDebugLogActive) {
                 const msg = regErr instanceof Error ? regErr.message : String(regErr);
                 (0, import_logger.writeLog)(
@@ -316,10 +430,13 @@ class ModbusManager {
         const coilRegs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
         for (const reg of coilRegs) {
           if (config[`sync_modbus_coil_${reg}`] === true) {
+            attemptedReads++;
             try {
               const res = await client.readCoils(reg, 1);
+              successfulReads++;
               coils[reg] = Boolean(res.data[0]);
             } catch (coilErr) {
+              recordReadError(coilErr);
               if (this.adapter.isDebugLogActive) {
                 const msg = coilErr instanceof Error ? coilErr.message : String(coilErr);
                 (0, import_logger.writeLog)(
@@ -331,12 +448,15 @@ class ModbusManager {
             }
           }
         }
+        if (attemptedReads > 0 && successfulReads === 0 && lastConnectionErr !== "") {
+          this.markUnavailable(lastConnectionErr);
+          return null;
+        }
+        this.markAvailable();
         return { holdings, coils };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (this.adapter.isDebugLogActive) {
-          (0, import_logger.writeLog)(`[Modbus] Lese-Zyklus fehlgeschlagen: ${msg}`, "debug", this.adapter);
-        }
+        this.markUnavailable(msg);
         return null;
       } finally {
         await this.safeClose(client);
@@ -366,7 +486,7 @@ class ModbusManager {
    * Schreibt einen flüchtigen Wert per Modbus TCP.
    * Übersetzt im SHI-Modus (V3.9x) automatisch die klassischen Register-Nummern auf 10000+
    * und setzt das erforderliche SHI-Mode-Register (10000 / 10005).
-   * Wirft Fehler explizit weiter, damit Aufrufer fehlgeschlagene Schreibvorgänge nicht als bestätigt markieren.
+   * Wirft Fehler explizit weiter und aktualisiert `isAvailable` bei Verbindungsfehlern.
    *
    * @param register - Die klassische Modbus-Register- oder Coil-Adresse (z.B. 2, 5, 23 oder Coil 7).
    * @param value - Der zu schreibende Rohwert (inkl. passendem Skalierungsfaktor, z.B. 235 für 23,5 °C).
@@ -412,6 +532,7 @@ class ModbusManager {
             if (register === 7) {
               const zipVal = coilVal ? 1 : 0;
               await client.writeRegister(10070, zipVal);
+              this.markAvailable();
               if (this.adapter.isDebugLogActive) {
                 (0, import_logger.writeLog)(
                   `[Modbus SHI] ZIP (Holding 10070) erfolgreich auf ${zipVal} gesetzt.`,
@@ -486,6 +607,7 @@ class ModbusManager {
             (0, import_logger.writeLog)(unsupportedRegMsg, "warn", this.adapter);
             throw new Error(unsupportedRegMsg);
           }
+          this.markAvailable();
           return;
         }
         if (isCoil) {
@@ -507,8 +629,12 @@ class ModbusManager {
             );
           }
         }
+        this.markAvailable();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (isModbusConnectionError(err)) {
+          this.markUnavailable(msg);
+        }
         (0, import_logger.writeLog)(`[Modbus] Schreibfehler auf Register ${register}: ${msg}`, "error", this.adapter);
         throw err instanceof Error ? err : new Error(msg);
       } finally {

@@ -25,7 +25,58 @@ const BASE_FOLDER = "Information.18_HeatingCircuits";
 const SENSOR_DEBOUNCE_MS = 300;
 const SENSOR_MAX_DEBOUNCE_WAIT_MS = 1e3;
 const DEFAULT_SNAPSHOT_MAX_AGE_DAYS = 14;
-const RESERVED_CIRCUIT_SLUGS_LOWER = /* @__PURE__ */ new Set(["manifolds"]);
+const DEFAULT_SENSOR_MAX_AGE_MS = 30 * 6e4;
+const GLOBAL_STATE_DEFS = [
+  { id: "is_stable_heating", name: "Stable heating phase active", type: "boolean", role: "indicator" },
+  { id: "last_stable_snapshot", name: "Last stable snapshot timestamp", type: "number", role: "value.time" },
+  {
+    id: "avg_circuit_return",
+    name: "Average circuit return temperature",
+    type: "number",
+    role: "value.temperature",
+    unit: "\xB0C"
+  },
+  {
+    id: "max_return_spread",
+    name: "Max return difference across circuits",
+    type: "number",
+    role: "value.temperature",
+    unit: "K"
+  },
+  {
+    id: "calculated_total_flow_lpm",
+    name: "Calculated total flow rate (l/min)",
+    type: "number",
+    role: "value",
+    unit: "l/min"
+  },
+  {
+    id: "calculated_total_flow_lph",
+    name: "Calculated total flow rate (l/h)",
+    type: "number",
+    role: "value",
+    unit: "l/h"
+  },
+  {
+    id: "max_transit_time_min",
+    name: "Longest circuit transit time",
+    type: "number",
+    role: "value",
+    unit: "min"
+  },
+  {
+    id: "effective_stabilize_min",
+    name: "Effective snapshot stabilization time",
+    type: "number",
+    role: "value",
+    unit: "min"
+  },
+  { id: "circuits_summary_json", name: "Heating circuits summary JSON", type: "string", role: "json" }
+];
+const RESERVED_CIRCUIT_SLUGS_LOWER = /* @__PURE__ */ new Set([
+  "manifolds",
+  ...GLOBAL_STATE_DEFS.map((def) => def.id.toLowerCase())
+]);
 function toSlug(name, fallbackPrefix, index) {
   const cleaned = (name || `${fallbackPrefix}_${index + 1}`).trim().replace(/ä/gi, "ae").replace(/ö/gi, "oe").replace(/ü/gi, "ue").replace(/ß/g, "ss").replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
   return cleaned || `${fallbackPrefix}_${index + 1}`;
@@ -67,6 +118,15 @@ function toNumber(val) {
   }
   return null;
 }
+function getFreshValue(val, ts, nowMs, maxAgeMs) {
+  if (val === null) {
+    return null;
+  }
+  if (ts !== null && ts > 0 && nowMs - ts > maxAgeMs) {
+    return null;
+  }
+  return val;
+}
 function resolveFlowDivisor(unit) {
   if (typeof unit !== "string") {
     return 1;
@@ -98,6 +158,7 @@ class HeatingCircuitManager {
   flowDivisorById = /* @__PURE__ */ new Map();
   totalFlowDp = "";
   liveTotalFlowLpm = null;
+  liveTotalFlowTs = null;
   heatingStartTs = null;
   lastIsHeatingNow = false;
   isStableHeating = false;
@@ -127,6 +188,19 @@ class HeatingCircuitManager {
    */
   constructor(adapter) {
     this.adapter = adapter;
+  }
+  /**
+   * Ermittelt das maximal zulässige Messwertalter für Fremdsensoren in Millisekunden.
+   *
+   * @returns Maximales Alter in ms (Standard 30 Minuten)
+   */
+  getMaxSensorAgeMs() {
+    const cfg = this.adapter.config;
+    const mins = toNumber(cfg.hc_sensor_max_age_min);
+    if (mins !== null && mins > 0) {
+      return Math.round(mins * 6e4);
+    }
+    return DEFAULT_SENSOR_MAX_AGE_MS;
   }
   /**
    * Räumt offene Debounce-Timer und wartende Promises beim Adapter-Shutdown sauber auf.
@@ -180,6 +254,8 @@ class HeatingCircuitManager {
     this.watchedManifoldFlowIds.clear();
     this.flowDivisorById.clear();
     this.lastPublishedValues.clear();
+    this.liveTotalFlowLpm = null;
+    this.liveTotalFlowTs = null;
     this.lastIsHeatingNow = false;
     this.lastStableSnapshotTs = 0;
     this.stableSupplyTemp = null;
@@ -212,7 +288,9 @@ class HeatingCircuitManager {
         configSignature: buildManifoldConfigSignature(normalizedManifoldCfg),
         cfg: normalizedManifoldCfg,
         rawSupply: null,
+        rawSupplyTs: null,
         rawFlow: null,
+        rawFlowTs: null,
         stableSupply: null,
         stableSupplyDropVsWp: null
       };
@@ -255,7 +333,9 @@ class HeatingCircuitManager {
         configSignature: buildCircuitConfigSignature(normalizedCircuitCfg, matchedManifold, innerDiaMm),
         cfg: normalizedCircuitCfg,
         rawReturn: null,
+        rawReturnTs: null,
         rawRoom: null,
+        rawRoomTs: null,
         stableReturn: null,
         stableSpread: null,
         stableRoom: null
@@ -296,9 +376,7 @@ class HeatingCircuitManager {
         }
         await this.adapter.subscribeForeignStatesAsync(foreignId);
         const st = await this.adapter.getForeignStateAsync(foreignId);
-        if (st) {
-          this.applyForeignValue(foreignId, st);
-        }
+        this.applyForeignValue(foreignId, st);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         this.adapter.log.warn(`[HeatingCircuits] Could not subscribe to ${foreignId}: ${msg}`);
@@ -311,15 +389,15 @@ class HeatingCircuitManager {
     await this.scheduleRecalculate(true);
   }
   /**
-   * Verarbeitet eingehende Änderungen abonnierter Fremd-States aus onStateChange().
+   * Verarbeitet eingehende Änderungen und Löschungen (`state === null`) abonnierter Fremd-States aus onStateChange().
    * Behält den zuletzt bekannten Heizbetrieb bei und bündelt schnelle Updates zeitlich (300 ms Debounce).
    *
    * @param id - Vollständige ioBroker-State-ID
-   * @param state - Neuer State
+   * @param state - Neuer State oder null/undefined bei Löschung
    * @returns true, wenn der State zu einem überwachten Heizkreis-Sensor gehörte
    */
   async handleForeignStateChange(id, state) {
-    if (this.disposed || this.circuits.length === 0 || !state) {
+    if (this.disposed || this.circuits.length === 0) {
       return false;
     }
     const matched = this.applyForeignValue(id, state);
@@ -482,7 +560,7 @@ class HeatingCircuitManager {
    * Schreibt einen Datenpunkt nur dann in die ioBroker-DB, wenn sich der Wert gegenüber dem letzten Publish geändert hat.
    *
    * @param id - Relative State-ID
-   * @param val - Neuer State-Wert
+   * @param val - Neuer State-Wert (inkl. explizitem null bei ungültigen/gelöschten Livewerten)
    */
   async publishStateIfChanged(id, val) {
     if (this.lastPublishedValues.has(id) && this.lastPublishedValues.get(id) === val) {
@@ -497,19 +575,41 @@ class HeatingCircuitManager {
   }
   /**
    * Überträgt den Wert eines abonnierten Fremd-States auf die zugehörigen Laufzeit-Objekte.
+   * Prüft Qualitätskennzeichen (`q === 0` oder nicht gesetzt), Messwertalter (`ts`) und Löschungen (`state === null`).
    *
    * @param id - Fremde State-ID
-   * @param state - ioBroker-State
+   * @param state - ioBroker-State oder null/undefined bei Löschung
    * @returns true, wenn mindestens ein Sensor zugeordnet war
    */
   applyForeignValue(id, state) {
     var _a;
     let matched = false;
-    const val = toNumber(state.val);
+    const nowMs = Date.now();
+    const maxAgeMs = this.getMaxSensorAgeMs();
+    let val = null;
+    let ts = null;
+    if (state !== null && state !== void 0) {
+      const qualityOk = state.q === void 0 || state.q === 0;
+      const stateTs = typeof state.ts === "number" && Number.isFinite(state.ts) && state.ts > 0 ? state.ts : null;
+      const isStale = stateTs !== null && nowMs - stateTs > maxAgeMs;
+      if (!qualityOk) {
+        this.adapter.log.debug(
+          `[HeatingCircuits] Ignoring sensor '${id}' due to bad quality flag q=${String(state.q)}.`
+        );
+      } else if (isStale) {
+        this.adapter.log.debug(
+          `[HeatingCircuits] Ignoring stale sensor '${id}' (age ${Math.round((nowMs - stateTs) / 1e3)}s > ${Math.round(maxAgeMs / 1e3)}s).`
+        );
+      } else {
+        val = toNumber(state.val);
+        ts = val !== null ? stateTs != null ? stateTs : nowMs : null;
+      }
+    }
     const retCircuits = this.watchedReturnIds.get(id);
     if (retCircuits) {
       for (const c of retCircuits) {
         c.rawReturn = val;
+        c.rawReturnTs = ts;
       }
       matched = true;
     }
@@ -517,6 +617,7 @@ class HeatingCircuitManager {
     if (roomCircuits) {
       for (const c of roomCircuits) {
         c.rawRoom = val;
+        c.rawRoomTs = ts;
       }
       matched = true;
     }
@@ -524,6 +625,7 @@ class HeatingCircuitManager {
     if (supManifolds) {
       for (const m of supManifolds) {
         m.rawSupply = val;
+        m.rawSupplyTs = ts;
       }
       matched = true;
     }
@@ -533,34 +635,41 @@ class HeatingCircuitManager {
     if (flowManifolds) {
       for (const m of flowManifolds) {
         m.rawFlow = normalizedFlow;
+        m.rawFlowTs = normalizedFlow !== null ? ts : null;
       }
       matched = true;
     }
     if (this.totalFlowDp && id === this.totalFlowDp) {
       this.liveTotalFlowLpm = normalizedFlow;
+      this.liveTotalFlowTs = normalizedFlow !== null ? ts : null;
       matched = true;
     }
     return matched;
   }
   /**
-   * Liefert die effektive Live-Vorlauftemperatur für einen Heizkreis (Verteiler-Fühler oder WP-Vorlauf).
+   * Liefert die effektive Live-Vorlauftemperatur für einen Heizkreis (frischer Verteiler-Fühler oder WP-Vorlauf).
    *
    * @param c - Laufzeit-Objekt des Heizkreises
+   * @param nowMs - Aktueller Zeitstempel (ms)
+   * @param maxAgeMs - Maximal zulässiges Messwertalter (ms)
    * @returns Effektive Vorlauftemperatur in °C oder null
    */
-  getEffectiveSupplyForCircuit(c) {
+  getEffectiveSupplyForCircuit(c, nowMs, maxAgeMs) {
     var _a;
     if (c.manifoldKey) {
       const m = this.manifoldByKey.get(c.manifoldKey);
-      if (m && m.rawSupply !== null) {
-        return roundTo(m.rawSupply + ((_a = m.cfg.offset) != null ? _a : 0), 2);
+      if (m) {
+        const freshSupply = getFreshValue(m.rawSupply, m.rawSupplyTs, nowMs, maxAgeMs);
+        if (freshSupply !== null) {
+          return roundTo(freshSupply + ((_a = m.cfg.offset) != null ? _a : 0), 2);
+        }
       }
     }
     return this.lastSupplyTemp;
   }
   /**
-   * Berechnet alle Hydraulik-, Durchlaufzeit- und Thermik-Kennzahlen getrennt für Live und Snapshot
-   * und schreibt geänderte States.
+   * Berechnet alle Hydraulik-, Durchlaufzeit- und Thermik-Kennzahlen getrennt für Live und Snapshot,
+   * setzt ungültige/gelöschte Live-States ausdrücklich auf null und behält stabile Snapshots unberührt.
    *
    * @param isHeatingNow - Gibt an, ob gerade aktiver Heizbetrieb mit Verdichter läuft
    */
@@ -571,6 +680,8 @@ class HeatingCircuitManager {
     const targetSpread = (_b = toNumber(cfg.hc_target_spread)) != null ? _b : 5;
     const innerDiaMm = Math.max(6, Math.min(32, (_c = toNumber(cfg.hc_pipe_inner_diameter_mm)) != null ? _c : 12));
     const literPerMeter = Math.PI * innerDiaMm * innerDiaMm / 4e3;
+    const now = Date.now();
+    const maxAgeMs = this.getMaxSensorAgeMs();
     const totalLength = this.circuits.reduce((sum, c) => {
       var _a2;
       return sum + Math.max(0, (_a2 = c.cfg.lengthM) != null ? _a2 : 0);
@@ -585,14 +696,16 @@ class HeatingCircuitManager {
     const calculatedTotalFlowLph = Math.round(calculatedTotalFlowLpm * 60);
     let manifoldLiveFlowSum = 0;
     for (const m of this.manifolds) {
-      if (m.rawFlow !== null && m.rawFlow > 0) {
-        manifoldLiveFlowSum += m.rawFlow;
+      const freshFlow = getFreshValue(m.rawFlow, m.rawFlowTs, now, maxAgeMs);
+      if (freshFlow !== null && freshFlow > 0) {
+        manifoldLiveFlowSum += freshFlow;
       }
     }
     manifoldLiveFlowSum = roundTo(manifoldLiveFlowSum, 2);
+    const freshTotalFlowLpm = getFreshValue(this.liveTotalFlowLpm, this.liveTotalFlowTs, now, maxAgeMs);
     const configuredFlow = (_d = toNumber(cfg.hc_total_flow_lpm)) != null ? _d : 0;
-    const effectiveTotalFlow = this.liveTotalFlowLpm !== null && this.liveTotalFlowLpm > 0 ? this.liveTotalFlowLpm : manifoldLiveFlowSum > 0 ? manifoldLiveFlowSum : configuredFlow > 0 ? configuredFlow : calculatedTotalFlowLpm > 0 ? calculatedTotalFlowLpm : null;
-    const totalFlowSource = this.liveTotalFlowLpm !== null && this.liveTotalFlowLpm > 0 ? "sensor" : manifoldLiveFlowSum > 0 ? "manifolds" : configuredFlow > 0 ? "manual" : calculatedTotalFlowLpm > 0 ? "calculated" : "none";
+    const effectiveTotalFlow = freshTotalFlowLpm !== null && freshTotalFlowLpm > 0 ? freshTotalFlowLpm : manifoldLiveFlowSum > 0 ? manifoldLiveFlowSum : configuredFlow > 0 ? configuredFlow : calculatedTotalFlowLpm > 0 ? calculatedTotalFlowLpm : null;
+    const totalFlowSource = freshTotalFlowLpm !== null && freshTotalFlowLpm > 0 ? "sensor" : manifoldLiveFlowSum > 0 ? "manifolds" : configuredFlow > 0 ? "manual" : calculatedTotalFlowLpm > 0 ? "calculated" : "none";
     let maxTransitMin = 0;
     for (const c of this.circuits) {
       const lengthM = Math.max(0, (_e = c.cfg.lengthM) != null ? _e : 0);
@@ -613,7 +726,6 @@ class HeatingCircuitManager {
     }
     const maxTransitRounded = maxTransitMin > 0 ? roundTo(maxTransitMin, 1) : 0;
     this.effectiveStabilizeMin = maxTransitMin > 0 ? Math.min(60, Math.max(baseStabilizeMin, Math.ceil(maxTransitMin) + 2)) : baseStabilizeMin;
-    const now = Date.now();
     if (isHeatingNow && this.heatingStartTs !== null) {
       this.isStableHeating = now - this.heatingStartTs >= this.effectiveStabilizeMin * 6e4;
     } else {
@@ -632,31 +744,35 @@ class HeatingCircuitManager {
         this.stableTotalFlowLpm = effectiveTotalFlow;
       }
       for (const m of this.manifolds) {
-        if (m.rawSupply !== null) {
-          const mSup = roundTo(m.rawSupply + ((_f = m.cfg.offset) != null ? _f : 0), 2);
+        const freshManifoldSupply = getFreshValue(m.rawSupply, m.rawSupplyTs, now, maxAgeMs);
+        if (freshManifoldSupply !== null) {
+          const mSup = roundTo(freshManifoldSupply + ((_f = m.cfg.offset) != null ? _f : 0), 2);
           m.stableSupply = mSup;
           m.stableSupplyDropVsWp = this.lastSupplyTemp !== null ? roundTo(mSup - this.lastSupplyTemp, 2) : null;
-        } else if (this.lastSupplyTemp !== null) {
+        } else if (!m.cfg.supplyDp && this.lastSupplyTemp !== null) {
           m.stableSupply = this.lastSupplyTemp;
           m.stableSupplyDropVsWp = null;
         }
       }
     }
     for (const c of this.circuits) {
-      const effSupply = this.getEffectiveSupplyForCircuit(c);
-      const corrRet = c.rawReturn !== null ? roundTo(c.rawReturn + ((_g = c.cfg.offset) != null ? _g : 0), 2) : null;
+      const effSupply = this.getEffectiveSupplyForCircuit(c, now, maxAgeMs);
+      const freshReturn = getFreshValue(c.rawReturn, c.rawReturnTs, now, maxAgeMs);
+      const freshRoom = getFreshValue(c.rawRoom, c.rawRoomTs, now, maxAgeMs);
+      const corrRet = freshReturn !== null ? roundTo(freshReturn + ((_g = c.cfg.offset) != null ? _g : 0), 2) : null;
       const liveSpread = effSupply !== null && corrRet !== null ? roundTo(effSupply - corrRet, 2) : null;
       if (captureSnapshot && corrRet !== null) {
         c.stableReturn = corrRet;
         c.stableSpread = liveSpread;
-        c.stableRoom = c.rawRoom !== null ? roundTo(c.rawRoom, 2) : null;
+        c.stableRoom = freshRoom !== null ? roundTo(freshRoom, 2) : null;
       }
     }
     const refReturns = [];
     const stableReturnsOnly = [];
     const liveReturnsOnly = [];
     for (const c of this.circuits) {
-      const liveCorr = c.rawReturn !== null ? roundTo(c.rawReturn + ((_h = c.cfg.offset) != null ? _h : 0), 2) : null;
+      const freshReturn = getFreshValue(c.rawReturn, c.rawReturnTs, now, maxAgeMs);
+      const liveCorr = freshReturn !== null ? roundTo(freshReturn + ((_h = c.cfg.offset) != null ? _h : 0), 2) : null;
       if (liveCorr !== null) {
         liveReturnsOnly.push(liveCorr);
       }
@@ -677,10 +793,12 @@ class HeatingCircuitManager {
     const summary = [];
     const writes = [];
     for (const c of this.circuits) {
-      const effSupply = this.getEffectiveSupplyForCircuit(c);
-      const liveReturn = c.rawReturn !== null ? roundTo(c.rawReturn + ((_i = c.cfg.offset) != null ? _i : 0), 2) : null;
+      const effSupply = this.getEffectiveSupplyForCircuit(c, now, maxAgeMs);
+      const freshReturn = getFreshValue(c.rawReturn, c.rawReturnTs, now, maxAgeMs);
+      const freshRoom = getFreshValue(c.rawRoom, c.rawRoomTs, now, maxAgeMs);
+      const liveReturn = freshReturn !== null ? roundTo(freshReturn + ((_i = c.cfg.offset) != null ? _i : 0), 2) : null;
       const liveSpread = effSupply !== null && liveReturn !== null ? roundTo(effSupply - liveReturn, 2) : null;
-      const liveRoom = c.rawRoom !== null ? roundTo(c.rawRoom, 2) : null;
+      const liveRoom = freshRoom !== null ? roundTo(freshRoom, 2) : null;
       const roomTarget = c.cfg.roomTarget && c.cfg.roomTarget > 0 ? c.cfg.roomTarget : null;
       const evalReturn = c.stableReturn !== null ? c.stableReturn : liveReturn;
       const evalSpread = c.stableSpread !== null ? c.stableSpread : liveSpread;
@@ -747,26 +865,16 @@ class HeatingCircuitManager {
       };
       summary.push(entry);
       const base = `${BASE_FOLDER}.${c.id}`;
-      if (liveReturn !== null) {
-        writes.push(this.publishStateIfChanged(`${base}.return_temp`, liveReturn));
-      }
-      if (liveSpread !== null) {
-        writes.push(this.publishStateIfChanged(`${base}.spread`, liveSpread));
-      }
+      writes.push(this.publishStateIfChanged(`${base}.return_temp`, liveReturn));
+      writes.push(this.publishStateIfChanged(`${base}.spread`, liveSpread));
+      writes.push(this.publishStateIfChanged(`${base}.room_temp`, liveRoom));
+      writes.push(this.publishStateIfChanged(`${base}.room_deviation`, roomDev));
+      writes.push(this.publishStateIfChanged(`${base}.deviation_to_avg`, devToAvg));
       if (c.stableReturn !== null) {
         writes.push(this.publishStateIfChanged(`${base}.stable_return_temp`, c.stableReturn));
       }
       if (c.stableSpread !== null) {
         writes.push(this.publishStateIfChanged(`${base}.stable_spread`, c.stableSpread));
-      }
-      if (liveRoom !== null) {
-        writes.push(this.publishStateIfChanged(`${base}.room_temp`, liveRoom));
-      }
-      if (roomDev !== null) {
-        writes.push(this.publishStateIfChanged(`${base}.room_deviation`, roomDev));
-      }
-      if (devToAvg !== null) {
-        writes.push(this.publishStateIfChanged(`${base}.deviation_to_avg`, devToAvg));
       }
       if (sharePct !== null) {
         writes.push(this.publishStateIfChanged(`${base}.hydraulic_share_pct`, sharePct));
@@ -806,8 +914,9 @@ class HeatingCircuitManager {
       const mStableAvgRet = stableRetVals.length > 0 ? roundTo(stableRetVals.reduce((a, b) => a + b, 0) / stableRetVals.length, 2) : null;
       const liveRetVals = groupCircuits.map((e) => e.liveReturnTemp).filter((v) => v !== null);
       const mLiveAvgRet = liveRetVals.length > 0 ? roundTo(liveRetVals.reduce((a, b) => a + b, 0) / liveRetVals.length, 2) : null;
-      const hasDedicated = Boolean(mRuntime && mRuntime.rawSupply !== null);
-      const mSupply = mRuntime && mRuntime.rawSupply !== null ? roundTo(mRuntime.rawSupply + ((_a2 = mRuntime.cfg.offset) != null ? _a2 : 0), 2) : this.lastSupplyTemp;
+      const freshManifoldSupply = mRuntime ? getFreshValue(mRuntime.rawSupply, mRuntime.rawSupplyTs, now, maxAgeMs) : null;
+      const hasDedicated = freshManifoldSupply !== null;
+      const mSupply = mRuntime && freshManifoldSupply !== null ? roundTo(freshManifoldSupply + ((_a2 = mRuntime.cfg.offset) != null ? _a2 : 0), 2) : this.lastSupplyTemp;
       const supplyDrop = hasDedicated && mSupply !== null && this.lastSupplyTemp !== null ? roundTo(mSupply - this.lastSupplyTemp, 2) : null;
       const inferredStableSupply = (() => {
         const pairs = groupCircuits.filter((e) => e.stableReturnTemp !== null && e.stableSpread !== null).map((e) => e.stableReturnTemp + e.stableSpread);
@@ -815,7 +924,8 @@ class HeatingCircuitManager {
       })();
       const mStableSupply = (_c2 = (_b2 = mRuntime == null ? void 0 : mRuntime.stableSupply) != null ? _b2 : this.stableSupplyTemp) != null ? _c2 : inferredStableSupply;
       const mStableDrop = (_d2 = mRuntime == null ? void 0 : mRuntime.stableSupplyDropVsWp) != null ? _d2 : hasDedicated && mStableSupply !== null && this.stableSupplyTemp !== null ? roundTo(mStableSupply - this.stableSupplyTemp, 2) : null;
-      const mLiveFlow = mRuntime && mRuntime.rawFlow !== null && mRuntime.rawFlow > 0 ? roundTo(mRuntime.rawFlow, 2) : null;
+      const freshManifoldFlow = mRuntime ? getFreshValue(mRuntime.rawFlow, mRuntime.rawFlowTs, now, maxAgeMs) : null;
+      const mLiveFlow = freshManifoldFlow !== null && freshManifoldFlow > 0 ? roundTo(freshManifoldFlow, 2) : null;
       const mEffFlow = mLiveFlow != null ? mLiveFlow : calcFlow > 0 ? calcFlow : null;
       return {
         id,
@@ -840,16 +950,10 @@ class HeatingCircuitManager {
       const mEntry = buildManifoldEntry(m.id, m.key, m.cfg.name, m);
       manifoldSummaries.push(mEntry);
       const mBase = `${BASE_FOLDER}.Manifolds.${m.id}`;
-      if (mEntry.supplyTemp !== null) {
-        writes.push(this.publishStateIfChanged(`${mBase}.supply_temp`, mEntry.supplyTemp));
-      }
-      if (mEntry.supplyDropVsWp !== null) {
-        writes.push(this.publishStateIfChanged(`${mBase}.supply_drop_vs_wp`, mEntry.supplyDropVsWp));
-      }
+      writes.push(this.publishStateIfChanged(`${mBase}.supply_temp`, mEntry.supplyTemp));
+      writes.push(this.publishStateIfChanged(`${mBase}.supply_drop_vs_wp`, mEntry.supplyDropVsWp));
       writes.push(this.publishStateIfChanged(`${mBase}.calculated_flow_lpm`, mEntry.calculatedFlowLpm));
-      if (mEntry.avgReturnTemp !== null) {
-        writes.push(this.publishStateIfChanged(`${mBase}.avg_return_temp`, mEntry.avgReturnTemp));
-      }
+      writes.push(this.publishStateIfChanged(`${mBase}.avg_return_temp`, mEntry.avgReturnTemp));
     }
     for (let i = 0; i < this.circuits.length; i++) {
       const c = this.circuits[i];
@@ -868,9 +972,7 @@ class HeatingCircuitManager {
     if (this.lastStableSnapshotTs > 0) {
       writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.last_stable_snapshot`, this.lastStableSnapshotTs));
     }
-    if (avgReturn !== null) {
-      writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.avg_circuit_return`, avgReturn));
-    }
+    writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.avg_circuit_return`, avgReturn));
     writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.max_return_spread`, maxReturnSpread));
     const hasSnapshot = stableReturnsOnly.length > 0;
     const effectiveStableSupply = (_k = this.stableSupplyTemp) != null ? _k : (() => {
@@ -1089,55 +1191,8 @@ class HeatingCircuitManager {
       common: { name: { en: "Heating Circuits", de: "Heizkreisl\xE4ufe" } },
       native: {}
     });
-    const defs = [
-      { id: "is_stable_heating", name: "Stable heating phase active", type: "boolean", role: "indicator" },
-      { id: "last_stable_snapshot", name: "Last stable snapshot timestamp", type: "number", role: "value.time" },
-      {
-        id: "avg_circuit_return",
-        name: "Average circuit return temperature",
-        type: "number",
-        role: "value.temperature",
-        unit: "\xB0C"
-      },
-      {
-        id: "max_return_spread",
-        name: "Max return difference across circuits",
-        type: "number",
-        role: "value.temperature",
-        unit: "K"
-      },
-      {
-        id: "calculated_total_flow_lpm",
-        name: "Calculated total flow rate (l/min)",
-        type: "number",
-        role: "value",
-        unit: "l/min"
-      },
-      {
-        id: "calculated_total_flow_lph",
-        name: "Calculated total flow rate (l/h)",
-        type: "number",
-        role: "value",
-        unit: "l/h"
-      },
-      {
-        id: "max_transit_time_min",
-        name: "Longest circuit transit time",
-        type: "number",
-        role: "value",
-        unit: "min"
-      },
-      {
-        id: "effective_stabilize_min",
-        name: "Effective snapshot stabilization time",
-        type: "number",
-        role: "value",
-        unit: "min"
-      },
-      { id: "circuits_summary_json", name: "Heating circuits summary JSON", type: "string", role: "json" }
-    ];
     await Promise.all(
-      defs.map(
+      GLOBAL_STATE_DEFS.map(
         (d) => this.adapter.setObjectNotExistsAsync(`${BASE_FOLDER}.${d.id}`, {
           type: "state",
           common: { name: d.name, type: d.type, role: d.role, unit: d.unit, read: true, write: false },

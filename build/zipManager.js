@@ -46,7 +46,7 @@ const CONSTANTS = {
   PERSISTED_CONFIG_ID: "hidden.zip_original_config",
   MAX_STOP_RETRIES: 3,
   STOP_RETRY_BASE_DELAY_MS: 5e3,
-  // 5s, 10s, 15s Backoff für unbestätigte Stopps
+  // 5s, 10s, 15s Backoff für unbestätigte Stopps / Rollbacks
   MAX_DURATION_SECONDS: 14400,
   // 4 Stunden Obergrenze (verhindert Node 32-Bit-Timer-Überlauf)
   MAX_NODE_TIMEOUT_MS: 2147483647
@@ -159,6 +159,23 @@ function parseRestorableRawValue(val) {
   const num = Number(val);
   return Number.isFinite(num) ? num : null;
 }
+function formatRestoredDisplayValue(key, rawVal, fallbackVal) {
+  const def = import_stateMapping.STATE_MAPPING[key];
+  if (!def) {
+    return fallbackVal;
+  }
+  if (def.type === "string") {
+    return (0, import_convert.formatTimerSecondsToTime)(rawVal);
+  }
+  if (def.type === "boolean") {
+    return rawVal !== 0;
+  }
+  if (def.type === "number") {
+    const factor = typeof def.factor === "number" && Number.isFinite(def.factor) && def.factor !== 0 ? def.factor : 1;
+    return factor !== 1 ? rawVal / factor : rawVal;
+  }
+  return fallbackVal;
+}
 function findMissingOriginalBackupKeys(config) {
   const missing = [];
   for (const key of REQUIRED_CONTROLLER_BACKUP_KEYS) {
@@ -196,6 +213,48 @@ async function safeUpdateDisplayState(adapter, stateId, val, useChangedOnly = tr
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`[ZIP] Non-critical display state update failed for '${stateId}': ${msg}`, "warn", adapter);
+  }
+}
+async function handleUnconfirmedStopOrRollback(adapter, failedTargets, isShutdown, retryAttempt) {
+  zipRuntimeStates.set(adapter, "unconfirmed_stop");
+  await safeUpdateDisplayState(adapter, (0, import_stateMapping.getDpPath)("Virtual_ZIP_Remaining_Time"), 0, true);
+  await safeUpdateDisplayState(adapter, (0, import_stateMapping.getDpPath)("Virtual_ZIP_Status"), true, true);
+  if (!isShutdown && !shuttingDownAdapters.has(adapter)) {
+    const nextAttempt = retryAttempt + 1;
+    if (nextAttempt <= CONSTANTS.MAX_STOP_RETRIES) {
+      const retryDelayMs = CONSTANTS.STOP_RETRY_BASE_DELAY_MS * nextAttempt;
+      const retryGeneration = getZipRunGeneration(adapter);
+      (0, import_logger.writeLog)(
+        `[ZIP] Stop/rollback NOT fully confirmed (failed target(s): ${failedTargets.join(", ") || "unknown"}). Keeping Virtual_ZIP_Status=true and scheduling bounded retry ${nextAttempt}/${CONSTANTS.MAX_STOP_RETRIES} in ${Math.round(retryDelayMs / 1e3)}s.`,
+        "warn",
+        adapter
+      );
+      clearZipStopRetryTimer(adapter);
+      const retryHandle = adapter.setTimeout(() => {
+        zipStopRetryTimers.delete(adapter);
+        if (!shuttingDownAdapters.has(adapter)) {
+          void enqueueZipOp(
+            adapter,
+            () => stopZipAndDeaerationInternal(adapter, false, nextAttempt, retryGeneration)
+          );
+        }
+      }, retryDelayMs);
+      if (retryHandle) {
+        zipStopRetryTimers.set(adapter, retryHandle);
+      }
+    } else {
+      (0, import_logger.writeLog)(
+        `[ZIP] Stop/rollback NOT confirmed after ${CONSTANTS.MAX_STOP_RETRIES} retries (failed target(s): ${failedTargets.join(", ") || "unknown"}). Giving up automatic retries; Virtual_ZIP_Status remains true!`,
+        "error",
+        adapter
+      );
+    }
+  } else {
+    (0, import_logger.writeLog)(
+      `[ZIP] Stop/rollback NOT fully confirmed during shutdown (failed target(s): ${failedTargets.join(", ") || "unknown"}). Keeping Virtual_ZIP_Status=true for recovery on next start.`,
+      "error",
+      adapter
+    );
   }
 }
 async function persistOriginalZipConfig(adapter, config) {
@@ -471,7 +530,8 @@ async function restoreOriginalZipConfigInternal(adapter, skipDelay = false) {
     if (!isNaN(luxId)) {
       try {
         await (0, import_rawFunctions.queueWrite)(adapter, luxId, rawVal);
-        await safeUpdateDisplayState(adapter, (0, import_stateMapping.getDpPath)(key), val, false);
+        const displayVal = formatRestoredDisplayValue(key, rawVal, val);
+        await safeUpdateDisplayState(adapter, (0, import_stateMapping.getDpPath)(key), displayVal, false);
         if (!skipDelay) {
           await (0, import_utils.delay)(adapter, CONSTANTS.WRITE_DELAY);
         }
@@ -624,44 +684,7 @@ async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAt
       zipRuntimeStates.set(adapter, "idle");
       await safeUpdateDisplayState(adapter, virtualDp, false, true);
     } else {
-      zipRuntimeStates.set(adapter, "unconfirmed_stop");
-      await safeUpdateDisplayState(adapter, virtualDp, true, true);
-      if (!isShutdown && !shuttingDownAdapters.has(adapter)) {
-        const nextAttempt = retryAttempt + 1;
-        if (nextAttempt <= CONSTANTS.MAX_STOP_RETRIES) {
-          const retryDelayMs = CONSTANTS.STOP_RETRY_BASE_DELAY_MS * nextAttempt;
-          const retryGeneration = getZipRunGeneration(adapter);
-          (0, import_logger.writeLog)(
-            `[ZIP] Stop NOT fully confirmed (failed target(s): ${failedTargets.join(", ") || "unknown"}). Keeping Virtual_ZIP_Status=true and scheduling bounded retry ${nextAttempt}/${CONSTANTS.MAX_STOP_RETRIES} in ${Math.round(retryDelayMs / 1e3)}s.`,
-            "warn",
-            adapter
-          );
-          const retryHandle = adapter.setTimeout(() => {
-            zipStopRetryTimers.delete(adapter);
-            if (!shuttingDownAdapters.has(adapter)) {
-              void enqueueZipOp(
-                adapter,
-                () => stopZipAndDeaerationInternal(adapter, false, nextAttempt, retryGeneration)
-              );
-            }
-          }, retryDelayMs);
-          if (retryHandle) {
-            zipStopRetryTimers.set(adapter, retryHandle);
-          }
-        } else {
-          (0, import_logger.writeLog)(
-            `[ZIP] Stop NOT confirmed after ${CONSTANTS.MAX_STOP_RETRIES} retries (failed target(s): ${failedTargets.join(", ") || "unknown"}). Giving up automatic retries; Virtual_ZIP_Status remains true!`,
-            "error",
-            adapter
-          );
-        }
-      } else {
-        (0, import_logger.writeLog)(
-          `[ZIP] Stop NOT fully confirmed during shutdown (failed target(s): ${failedTargets.join(", ") || "unknown"}). Keeping Virtual_ZIP_Status=true for recovery on next start.`,
-          "error",
-          adapter
-        );
-      }
+      await handleUnconfirmedStopOrRollback(adapter, failedTargets, isShutdown, retryAttempt);
     }
   }
 }
@@ -880,6 +903,7 @@ async function handleActivateZip(adapter, id, durationSeconds) {
           "error",
           adapter
         );
+        const rollbackFailures = [];
         if (wroteCircDeaerate) {
           try {
             await (0, import_rawFunctions.queueWrite)(adapter, CONSTANTS.CMD_ZIP, prevCircDeaerate);
@@ -888,6 +912,7 @@ async function handleActivateZip(adapter, id, durationSeconds) {
               await adapter.setOwnStateIfDifferent(dpCirc, prevCircDeaerate === 1, true);
             }
           } catch (rbErr) {
+            rollbackFailures.push("hotWaterCircPumpDeaerate");
             const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
             (0, import_logger.writeLog)(`[ZIP] Failed to roll back hotWaterCircPumpDeaerate: ${rbMsg}`, "error", adapter);
           }
@@ -900,11 +925,16 @@ async function handleActivateZip(adapter, id, durationSeconds) {
               await adapter.setOwnStateIfDifferent(dpDeaer, prevDeaerate === 1, true);
             }
           } catch (rbErr) {
+            rollbackFailures.push("runDeaerate");
             const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
             (0, import_logger.writeLog)(`[ZIP] Failed to roll back runDeaerate: ${rbMsg}`, "error", adapter);
           }
         }
         await safeUpdateDisplayState(adapter, localId, false, false);
+        if (rollbackFailures.length > 0) {
+          advanceZipRunGeneration(adapter);
+          await handleUnconfirmedStopOrRollback(adapter, rollbackFailures, false, 0);
+        }
         return;
       }
       const timerScheduled2 = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async (gen) => {
@@ -1007,8 +1037,15 @@ async function handleActivateZip(adapter, id, durationSeconds) {
         "error",
         adapter
       );
-      await restoreOriginalZipConfigInternal(adapter, false);
+      const restoredOk = await restoreOriginalZipConfigInternal(adapter, false);
       await safeUpdateDisplayState(adapter, localId, false, false);
+      if (!restoredOk) {
+        advanceZipRunGeneration(adapter);
+        await handleUnconfirmedStopOrRollback(adapter, ["originalZipConfig"], false, 0);
+      } else {
+        zipRuntimeStates.set(adapter, "idle");
+        await safeUpdateDisplayState(adapter, (0, import_stateMapping.getDpPath)("Virtual_ZIP_Status"), false, true);
+      }
       return;
     }
     const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async (gen) => {
@@ -1132,7 +1169,7 @@ async function disableHardwareZipTimer(adapter) {
         ];
         for (const t of timeIds) {
           await safeRawWrite(adapter, t.key, t.id, 0);
-          await adapter.setOwnStateIfDifferent((0, import_stateMapping.getDpPath)(t.key), "00:00", true);
+          await adapter.setOwnStateIfDifferent((0, import_stateMapping.getDpPath)(t.key), (0, import_convert.formatTimerSecondsToTime)(0), true);
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

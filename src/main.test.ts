@@ -2210,7 +2210,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.return_temp')?.val, null);
 				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.spread')?.val, null);
 				// Stabiler Snapshot bleibt trotz Live-Ausfall erhalten
-				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.stable_return_temp')?.val, 27);
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.stable_return_temp')?.val, 27.5);
 			} finally {
 				manager.dispose();
 			}

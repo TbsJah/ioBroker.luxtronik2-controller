@@ -30,7 +30,8 @@ const decreaseStreakByAdapter = /* @__PURE__ */ new WeakMap();
 const livePowerTrackByAdapter = /* @__PURE__ */ new WeakMap();
 const COP_CATEGORIES = ["Total", "Heating", "HotWater", "Cooling"];
 const RESET_CONFIRM_POLLS = 3;
-const EXTERNAL_LIVE_MAX_AGE_MS = 3e5;
+const LIVE_SENSOR_MAX_AGE_MS = 3e5;
+const LIVE_SENSOR_HARD_CAP_AGE_MS = 9e5;
 const DERIVED_MIN_WINDOW_SEC = 5;
 const DERIVED_MAX_WINDOW_SEC = 1800;
 const DERIVED_HOLD_MS = 6e5;
@@ -58,14 +59,13 @@ function getDecreaseStreakMap(adapter) {
   }
   return map;
 }
-function hasGoodQuality(state) {
-  if (!state) {
-    return false;
-  }
-  return state.q === void 0 || state.q === 0;
+function getLiveSensorMaxAgeMs(adapter) {
+  const rawInterval = adapter.config.interval;
+  const intervalSec = typeof rawInterval === "number" && Number.isFinite(rawInterval) && rawInterval > 0 ? rawInterval : 45;
+  return Math.min(LIVE_SENSOR_HARD_CAP_AGE_MS, Math.max(LIVE_SENSOR_MAX_AGE_MS, Math.round(intervalSec * 3 * 1e3)));
 }
 function readFiniteNumber(state) {
-  if (!state || !hasGoodQuality(state) || state.val === null || state.val === void 0 || state.val === "") {
+  if (!state || !(0, import_costManager.hasGoodStateQuality)(state) || state.val === null || state.val === void 0 || state.val === "") {
     return null;
   }
   if (typeof state.val === "number") {
@@ -79,6 +79,16 @@ function readFiniteNumber(state) {
 }
 function readFiniteMeter(state) {
   const num = readFiniteNumber(state);
+  return num !== null && num >= 0 ? num : null;
+}
+function readFreshFiniteNumber(state, nowMs, maxAgeMs) {
+  if (!(0, import_costManager.isStateFresh)(state, maxAgeMs, nowMs)) {
+    return null;
+  }
+  return readFiniteNumber(state);
+}
+function readFreshFiniteMeter(state, nowMs, maxAgeMs) {
+  const num = readFreshFiniteNumber(state, nowMs, maxAgeMs);
   return num !== null && num >= 0 ? num : null;
 }
 function getMappedUnit(mappingKey) {
@@ -127,38 +137,38 @@ function normalizeToWatts(raw, unit) {
   }
   return Math.round(raw);
 }
-async function readReliableExternalPowerW(adapter, oid, unit, nowMs) {
+function readReliableLivePowerW(state, unit, nowMs, maxAgeMs, label, adapter) {
+  if (!state) {
+    return { watts: null, ageSec: null };
+  }
+  const ageMs = (0, import_costManager.getStateAgeMs)(state, nowMs);
+  const ageSec = ageMs !== null ? Math.round(ageMs / 1e3) : null;
+  if (!(0, import_costManager.hasGoodStateQuality)(state)) {
+    (0, import_logger.writeLog)(
+      `[COP] Ignoring live power sensor '${label}' due to bad quality flag q=${String(state.q)}.`,
+      "debug",
+      adapter
+    );
+    return { watts: null, ageSec };
+  }
+  if (!(0, import_costManager.isStateFresh)(state, maxAgeMs, nowMs)) {
+    (0, import_logger.writeLog)(
+      `[COP] Ignoring stale live power sensor '${label}' (age ${String(ageSec)}s > ${Math.round(maxAgeMs / 1e3)}s).`,
+      "debug",
+      adapter
+    );
+    return { watts: null, ageSec };
+  }
+  const watts = normalizeToWatts(readFiniteMeter(state), unit);
+  return { watts, ageSec };
+}
+async function readReliableExternalPowerW(adapter, oid, unit, nowMs, maxAgeMs) {
   const cleanOid = oid.trim();
   if (!cleanOid) {
     return { watts: null, ageSec: null };
   }
   const extState = await getForeignStateSafe(adapter, cleanOid, "pv_wp_power_dp");
-  if (!extState) {
-    return { watts: null, ageSec: null };
-  }
-  if (!hasGoodQuality(extState)) {
-    (0, import_logger.writeLog)(
-      `[COP] Ignoring external power sensor '${cleanOid}' due to bad quality flag q=${String(extState.q)}.`,
-      "debug",
-      adapter
-    );
-    return { watts: null, ageSec: null };
-  }
-  let ageSec = null;
-  if (typeof extState.ts === "number" && Number.isFinite(extState.ts) && extState.ts > 0) {
-    const ageMs = Math.max(0, nowMs - extState.ts);
-    ageSec = Math.round(ageMs / 1e3);
-    if (ageMs > EXTERNAL_LIVE_MAX_AGE_MS) {
-      (0, import_logger.writeLog)(
-        `[COP] Ignoring stale external power sensor '${cleanOid}' (age ${ageSec}s > ${EXTERNAL_LIVE_MAX_AGE_MS / 1e3}s).`,
-        "debug",
-        adapter
-      );
-      return { watts: null, ageSec };
-    }
-  }
-  const watts = normalizeToWatts(readFiniteMeter(extState), unit);
-  return { watts, ageSec };
+  return readReliableLivePowerW(extState, unit, nowMs, maxAgeMs, cleanOid, adapter);
 }
 async function readLiveTelemetrySnapshot(adapter, bzVal) {
   const [vd1State, zw1State, heatOutState, powerOutState, flowRateState, spreadState, supplyState, returnState] = await Promise.all([
@@ -436,20 +446,24 @@ async function executeAtomicBookingsAndCommit(adapter, bookings, plans) {
   }
 }
 async function updateLiveEfficiencyStates(adapter, snapshot, derivedElec, derivedThermal, nowMs) {
-  var _a, _b, _c, _d, _e;
+  var _a, _b, _c;
   const config = adapter.config;
   await ensureLiveEfficiencyObjects(adapter);
   const { isRunning, isDefrost, isCooling } = snapshot;
+  const liveMaxAgeMs = getLiveSensorMaxAgeMs(adapter);
   let extWpPower = { watts: null, ageSec: null };
   if (typeof config.pv_wp_power_dp === "string" && config.pv_wp_power_dp.trim() !== "") {
     const extUnit = config.pv_wp_power_unit === "kW" ? "kW" : "W";
-    extWpPower = await readReliableExternalPowerW(adapter, config.pv_wp_power_dp, extUnit, nowMs);
+    extWpPower = await readReliableExternalPowerW(adapter, config.pv_wp_power_dp, extUnit, nowMs, liveMaxAgeMs);
   }
-  const internalElecW = normalizeToWatts(
-    readFiniteMeter(snapshot.powerOutState),
-    getMappedUnit("current_power_consumption")
+  const internalElec = readReliableLivePowerW(
+    snapshot.powerOutState,
+    getMappedUnit("current_power_consumption"),
+    nowMs,
+    liveMaxAgeMs,
+    "current_power_consumption",
+    adapter
   );
-  const internalElecAgeSec = typeof ((_a = snapshot.powerOutState) == null ? void 0 : _a.ts) === "number" && snapshot.powerOutState.ts > 0 ? Math.max(0, Math.round((nowMs - snapshot.powerOutState.ts) / 1e3)) : null;
   let elecW = null;
   let elecQuality = { source: "none", method: "unknown", windowSec: null, ageSec: null };
   if (extWpPower.watts !== null && (!isRunning || extWpPower.watts > 0)) {
@@ -460,13 +474,13 @@ async function updateLiveEfficiencyStates(adapter, snapshot, derivedElec, derive
       windowSec: null,
       ageSec: extWpPower.ageSec
     };
-  } else if (internalElecW !== null && (!isRunning || internalElecW > 0)) {
-    elecW = internalElecW;
+  } else if (internalElec.watts !== null && (!isRunning || internalElec.watts > 0)) {
+    elecW = internalElec.watts;
     elecQuality = {
       source: "current_power_consumption",
       method: "measured",
       windowSec: null,
-      ageSec: internalElecAgeSec
+      ageSec: internalElec.ageSec
     };
   } else if (isRunning && derivedElec.watts !== null && derivedElec.watts > 0) {
     elecW = derivedElec.watts;
@@ -477,12 +491,12 @@ async function updateLiveEfficiencyStates(adapter, snapshot, derivedElec, derive
       ageSec: 0
     };
   } else if (!isRunning) {
-    elecW = (_c = (_b = extWpPower.watts) != null ? _b : internalElecW) != null ? _c : 0;
+    elecW = (_b = (_a = extWpPower.watts) != null ? _a : internalElec.watts) != null ? _b : 0;
     elecQuality = {
-      source: extWpPower.watts !== null ? "external_power_dp" : internalElecW !== null ? "current_power_consumption" : "idle",
-      method: extWpPower.watts !== null || internalElecW !== null ? "measured" : "unknown",
+      source: extWpPower.watts !== null ? "external_power_dp" : internalElec.watts !== null ? "current_power_consumption" : "idle",
+      method: extWpPower.watts !== null || internalElec.watts !== null ? "measured" : "unknown",
       windowSec: null,
-      ageSec: extWpPower.watts !== null ? extWpPower.ageSec : internalElecAgeSec
+      ageSec: extWpPower.watts !== null ? extWpPower.ageSec : internalElec.ageSec
     };
   }
   let thermalW = null;
@@ -496,18 +510,21 @@ async function updateLiveEfficiencyStates(adapter, snapshot, derivedElec, derive
       ageSec: 0
     };
   } else {
-    const directHeatW = normalizeToWatts(
-      readFiniteMeter(snapshot.heatOutState),
-      getMappedUnit("current_heat_output")
+    const directHeat = readReliableLivePowerW(
+      snapshot.heatOutState,
+      getMappedUnit("current_heat_output"),
+      nowMs,
+      liveMaxAgeMs,
+      "current_heat_output",
+      adapter
     );
-    const directHeatAgeSec = typeof ((_d = snapshot.heatOutState) == null ? void 0 : _d.ts) === "number" && snapshot.heatOutState.ts > 0 ? Math.max(0, Math.round((nowMs - snapshot.heatOutState.ts) / 1e3)) : null;
-    if (directHeatW !== null && directHeatW > 0) {
-      thermalW = directHeatW;
+    if (directHeat.watts !== null && directHeat.watts > 0) {
+      thermalW = directHeat.watts;
       thermalQuality = {
         source: "current_heat_output",
         method: "measured",
         windowSec: null,
-        ageSec: directHeatAgeSec
+        ageSec: directHeat.ageSec
       };
     } else if (derivedThermal.watts !== null && derivedThermal.watts > 0) {
       thermalW = derivedThermal.watts;
@@ -518,10 +535,10 @@ async function updateLiveEfficiencyStates(adapter, snapshot, derivedElec, derive
         ageSec: 0
       };
     } else {
-      const flowLph = readFiniteMeter(snapshot.flowRateState);
-      const supplyT = readFiniteNumber(snapshot.supplyState);
-      const returnT = readFiniteNumber(snapshot.returnState);
-      const spreadK = (_e = readFiniteNumber(snapshot.spreadState)) != null ? _e : supplyT !== null && returnT !== null ? supplyT - returnT : null;
+      const flowLph = readFreshFiniteMeter(snapshot.flowRateState, nowMs, liveMaxAgeMs);
+      const supplyT = readFreshFiniteNumber(snapshot.supplyState, nowMs, liveMaxAgeMs);
+      const returnT = readFreshFiniteNumber(snapshot.returnState, nowMs, liveMaxAgeMs);
+      const spreadK = (_c = readFreshFiniteNumber(snapshot.spreadState, nowMs, liveMaxAgeMs)) != null ? _c : supplyT !== null && returnT !== null ? supplyT - returnT : null;
       if (flowLph !== null && flowLph >= 200 && flowLph <= 3e3 && spreadK !== null) {
         const effectiveDeltaK = isCooling ? -spreadK : spreadK;
         if (effectiveDeltaK >= 0.5 && effectiveDeltaK <= 12) {

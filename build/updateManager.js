@@ -38,6 +38,7 @@ var import_stateMapping = require("./stateMapping");
 const DOWNLOAD_PORTAL_URL = "https://www.heatpump24.com/software/fetchSoftware.php?softwareID=";
 const CHANGELOG_URL = "https://www.heatpump24.com/software/fetchSoftware.php?changeLog=";
 const LAST_NOTIFIED_VERSION_ID = "hidden.update_manager.last_notified_version";
+const LAST_NOTIFIED_CHANNELS_ID = "hidden.update_manager.last_notified_channels";
 const MAX_RESPONSE_BODY_BYTES = 512 * 1024;
 const MIN_TIMEOUT_MS = 5e3;
 const MAX_TIMEOUT_MS = 3e5;
@@ -59,7 +60,7 @@ async function ensureNotifiedVersionState(adapter) {
   await adapter.setObjectNotExistsAsync(LAST_NOTIFIED_VERSION_ID, {
     type: "state",
     common: {
-      name: "Last notified firmware version",
+      name: "Last fully notified firmware version",
       type: "string",
       role: "text",
       read: true,
@@ -67,7 +68,42 @@ async function ensureNotifiedVersionState(adapter) {
     },
     native: {}
   });
+  await adapter.setObjectNotExistsAsync(LAST_NOTIFIED_CHANNELS_ID, {
+    type: "state",
+    common: {
+      name: "Confirmed notification channels per firmware version",
+      type: "string",
+      role: "json",
+      read: true,
+      write: false
+    },
+    native: {}
+  });
   ensuredUpdateStorage.add(adapter);
+}
+function parseNotifiedChannelsRecord(rawVal) {
+  if (typeof rawVal !== "string" || rawVal.trim() === "") {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(rawVal);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const rec = parsed;
+    if (typeof rec.version !== "string" || !Array.isArray(rec.channels)) {
+      return null;
+    }
+    const validChannels = rec.channels.filter(
+      (ch) => ch === "notification_center" || ch === "telegram"
+    );
+    return {
+      version: rec.version.trim(),
+      channels: [...new Set(validChannels)]
+    };
+  } catch {
+    return null;
+  }
 }
 function getFirmwareDownloadId(installedVersion) {
   if (!installedVersion) {
@@ -277,13 +313,15 @@ async function checkFirmwareUpdate(adapter, manualTrigger = false) {
     const updateStateDp = (0, import_stateMapping.getDpPath)("firmware_update_available");
     const changelogDp = (0, import_stateMapping.getDpPath)("firmware_changelog");
     await ensureNotifiedVersionState(adapter);
-    const [oldAvailableState, oldUpdateState, lastNotifiedState] = await Promise.all([
+    const [oldAvailableState, oldUpdateState, lastNotifiedState, lastChannelsState] = await Promise.all([
       adapter.getStateAsync(availableDp),
       adapter.getStateAsync(updateStateDp),
-      adapter.getStateAsync(LAST_NOTIFIED_VERSION_ID)
+      adapter.getStateAsync(LAST_NOTIFIED_VERSION_ID),
+      adapter.getStateAsync(LAST_NOTIFIED_CHANNELS_ID)
     ]);
     const oldAvailableVersion = oldAvailableState && typeof oldAvailableState.val === "string" ? oldAvailableState.val.trim() : "";
     const lastNotifiedVersion = lastNotifiedState && typeof lastNotifiedState.val === "string" ? lastNotifiedState.val.trim() : "";
+    const channelRecord = parseNotifiedChannelsRecord(lastChannelsState == null ? void 0 : lastChannelsState.val);
     await adapter.setStateChangedAsync(availableDp, { val: availableVersion, ack: true });
     const isNewer = isVersionNewer(availableVersion, currentFirmware);
     await adapter.setStateChangedAsync(updateStateDp, { val: isNewer, ack: true });
@@ -310,16 +348,56 @@ async function checkFirmwareUpdate(adapter, manualTrigger = false) {
         "info",
         adapter
       );
-      const alreadyNotified = lastNotifiedVersion === availableVersion || lastNotifiedVersion === "" && (oldUpdateState == null ? void 0 : oldUpdateState.val) === true && oldAvailableVersion === availableVersion;
-      if (!alreadyNotified) {
+      const configuredChannels = (0, import_notificationManager.getConfiguredNotificationChannels)(
+        adapter,
+        config.update_check_notification === true,
+        config.update_check_telegram === true
+      );
+      if (configuredChannels.length === 0) {
         (0, import_logger.writeLog)(
-          `Sende Benachrichtigungen \xFCber neues Firmware-Update (${availableVersion})...`,
-          "info",
+          `Keine Benachrichtigungskan\xE4le f\xFCr Firmware-Updates aktiviert (${availableVersion}).`,
+          "debug",
           adapter
         );
-        await (0, import_notificationManager.sendUpdateNotification)(
-          adapter,
-          `Achtung: F\xFCr die W\xE4rmepumpe steht ein neues Firmware-Update bereit!
+        if (!channelRecord || channelRecord.version !== availableVersion) {
+          await adapter.setState(LAST_NOTIFIED_CHANNELS_ID, {
+            val: JSON.stringify({
+              version: availableVersion,
+              channels: []
+            }),
+            ack: true
+          });
+        }
+        return;
+      }
+      const confirmedChannels = /* @__PURE__ */ new Set();
+      const hasCurrentChannelRecord = channelRecord !== null && channelRecord.version === availableVersion;
+      if (hasCurrentChannelRecord) {
+        for (const ch of channelRecord.channels) {
+          confirmedChannels.add(ch);
+        }
+      } else if (lastNotifiedVersion === availableVersion || lastNotifiedVersion === "" && channelRecord === null && (oldUpdateState == null ? void 0 : oldUpdateState.val) === true && oldAvailableVersion === availableVersion) {
+        for (const ch of configuredChannels) {
+          confirmedChannels.add(ch);
+        }
+      }
+      const pendingChannels = configuredChannels.filter((ch) => !confirmedChannels.has(ch));
+      if (pendingChannels.length === 0) {
+        (0, import_logger.writeLog)(
+          `Benachrichtigung \xFCbersprungen (Version ${availableVersion} auf allen aktiven Kan\xE4len bereits best\xE4tigt).`,
+          "debug",
+          adapter
+        );
+        return;
+      }
+      (0, import_logger.writeLog)(
+        `Sende Benachrichtigungen \xFCber neues Firmware-Update (${availableVersion}) \xFCber: ${pendingChannels.join(", ")}...`,
+        "info",
+        adapter
+      );
+      const dispatchResult = await (0, import_notificationManager.sendUpdateNotification)(
+        adapter,
+        `Achtung: F\xFCr die W\xE4rmepumpe steht ein neues Firmware-Update bereit!
 
 Aktuell: ${currentFirmware}
 Neu: ${availableVersion}
@@ -327,13 +405,28 @@ Neu: ${availableVersion}
 Changelog:
 ${cleanChangelog}
 
-Bitte das Update manuell \xFCber den USB-Stick installieren.`
-        );
+Bitte das Update manuell \xFCber den USB-Stick installieren.`,
+        pendingChannels
+      );
+      for (const ch of dispatchResult.confirmed) {
+        confirmedChannels.add(ch);
+      }
+      const updatedRecord = {
+        version: availableVersion,
+        channels: [...confirmedChannels]
+      };
+      await adapter.setState(LAST_NOTIFIED_CHANNELS_ID, {
+        val: JSON.stringify(updatedRecord),
+        ack: true
+      });
+      const allConfirmed = configuredChannels.every((ch) => confirmedChannels.has(ch)) && dispatchResult.failed.length === 0 && dispatchResult.unconfirmed.length === 0;
+      if (allConfirmed) {
         await adapter.setState(LAST_NOTIFIED_VERSION_ID, { val: availableVersion, ack: true });
       } else {
+        const pendingSummary = [...dispatchResult.unconfirmed, ...dispatchResult.failed].map((item) => `${item.label} (${item.status}: ${item.error})`).join("; ");
         (0, import_logger.writeLog)(
-          `Benachrichtigung \xFCbersprungen (Version ${availableVersion} bereits gemeldet).`,
-          "debug",
+          `Firmware-Update-Benachrichtigung (${availableVersion}) noch nicht auf allen Kan\xE4len best\xE4tigt (${pendingSummary || "unbekannt"}). Ausstehende Kan\xE4le werden bei der n\xE4chsten Pr\xFCfung erneut versucht.`,
+          "warn",
           adapter
         );
       }
