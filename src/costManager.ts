@@ -416,30 +416,22 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 
 		const lastDateStr = typeof lastDateState?.val === 'string' ? lastDateState.val.trim() : '';
 		const absByCategory = {} as Record<CostCategory, { power: number | null; thermal: number | null }>;
-		let hasMissingMeter = false;
 
 		for (let i = 0; i < CATEGORIES.length; i++) {
 			const cat = CATEGORIES[i];
-			const powerVal = absValues[i * 2];
-			const thermalVal = absValues[i * 2 + 1];
-			if (powerVal === null || thermalVal === null) {
-				hasMissingMeter = true;
-			}
 			absByCategory[cat] = {
-				power: powerVal,
-				thermal: thermalVal,
+				power: absValues[i * 2],
+				thermal: absValues[i * 2 + 1],
 			};
 		}
 
-		// Schnellpfad im Leerlauf: wenn Datum, alle Energie-Endloszähler und Preis/PV-Anteil unverändert sind,
-		// sparen wir sämtliche weiteren Bucket-Reads und DB-Writes.
+		// Schnellpfad im Leerlauf: Datum, Zählerstände (inkl. 'null' ungenutzter Kategorien) und Preis/PV-Anteil unverändert
 		const pricingKey = `${pricing.source}|${pricing.gridPriceEurPerKwh}|${pricing.feedInTariffEurPerKwh}|${pricing.pvTariffActive}|${pricing.currentPvShare}|${pricing.pvShareStatus}|${pricing.effectivePriceEurPerKwh}|${pricing.usedFallbackPrice}`;
 		const metersKey = CATEGORIES.map(
 			c => `${absByCategory[c].power ?? 'null'}:${absByCategory[c].thermal ?? 'null'}`,
 		).join('|');
 		const prevCache = idleCacheByAdapter.get(adapter);
 		if (
-			!hasMissingMeter &&
 			prevCache &&
 			lastDateStr === todayStr &&
 			prevCache.lastDateStr === todayStr &&
@@ -722,13 +714,11 @@ export async function processCostData(adapter: LuxtronikAdapter): Promise<void> 
 
 		await executeAtomicCostWrites(adapter, plannedWrites);
 
-		if (!hasMissingMeter) {
-			idleCacheByAdapter.set(adapter, {
-				lastDateStr: todayStr,
-				pricingKey,
-				metersKey,
-			});
-		}
+		idleCacheByAdapter.set(adapter, {
+			lastDateStr: todayStr,
+			pricingKey,
+			metersKey,
+		});
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`[Cost] Error processing time-weighted energy costs: ${msg}`, 'error', adapter);

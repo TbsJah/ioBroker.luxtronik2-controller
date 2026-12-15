@@ -60,8 +60,19 @@ function cleanNum(val, fallback) {
   }
   return fallback;
 }
+function isCoercibleBooleanValue(val) {
+  if (val === 0 || val === 1) {
+    return true;
+  }
+  if (typeof val === "string") {
+    const norm = val.trim().toLowerCase();
+    return norm === "true" || norm === "false" || norm === "0" || norm === "1";
+  }
+  return false;
+}
 function escapeXml(text) {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  const amp = "&";
+  return text.replace(/&/g, `${amp}amp;`).replace(/</g, `${amp}lt;`).replace(/>/g, `${amp}gt;`).replace(/"/g, `${amp}quot;`).replace(/'/g, `${amp}#39;`);
 }
 function normalizeUnit(unit) {
   return typeof unit === "string" ? unit.trim().toLowerCase() : "";
@@ -140,6 +151,13 @@ async function checkForeignSensor(adapter, spec, isDe) {
       });
       return findings;
     }
+    if (st.q !== void 0 && st.q !== 0) {
+      findings.push({
+        severity: "warn",
+        category: spec.category,
+        message: isDe ? `${spec.label} (${oid}): Qualit\xE4tskennzeichen meldet Fehler/St\xF6rung (q=${String(st.q)}).` : `${spec.label} (${oid}): Quality flag indicates uncertain/bad value (q=${String(st.q)}).`
+      });
+    }
     let numeric = NaN;
     if (spec.expectedType === "number") {
       numeric = cleanNum(st.val, NaN);
@@ -149,6 +167,22 @@ async function checkForeignSensor(adapter, spec, isDe) {
           category: spec.category,
           message: isDe ? `${spec.label} (${oid}): Aktueller Wert '${String(st.val)}' ist keine g\xFCltige Zahl.` : `${spec.label} (${oid}): Current value '${String(st.val)}' is not a valid number.`
         });
+      }
+    } else if (spec.expectedType === "boolean") {
+      if (typeof st.val !== "boolean") {
+        if (isCoercibleBooleanValue(st.val)) {
+          findings.push({
+            severity: "warn",
+            category: spec.category,
+            message: isDe ? `${spec.label} (${oid}): Aktueller Wert '${String(st.val)}' ist kein nativer Boolean (erwartet true/false).` : `${spec.label} (${oid}): Current value '${String(st.val)}' is not a native boolean (expected true/false).`
+          });
+        } else {
+          findings.push({
+            severity: "error",
+            category: spec.category,
+            message: isDe ? `${spec.label} (${oid}): Aktueller Wert '${String(st.val)}' ist kein g\xFCltiger Boolean-Wert.` : `${spec.label} (${oid}): Current value '${String(st.val)}' is not a valid boolean value.`
+          });
+        }
       }
     }
     if (spec.maxAgeSec && typeof st.ts === "number" && st.ts > 0) {

@@ -9,21 +9,54 @@ const initializedAdapters = new WeakSet<LuxtronikAdapter>();
 const ensuredObjectsByAdapter = new WeakMap<LuxtronikAdapter, Set<string>>();
 /** Entprellungs-Zähler für konsistente Zähler-Resets (3 Polls in Folge kleiner als Referenz) */
 const decreaseStreakByAdapter = new WeakMap<LuxtronikAdapter, Map<string, number>>();
-/** Zeitstempel-Speicher pro Adapter für Live-Leistung aus Zähler-Deltas */
-const livePowerTrackByAdapter = new WeakMap<
-	LuxtronikAdapter,
-	{
-		lastPollTs: number;
-		elecDerivedW: number;
-		elecDerivedTs: number;
-		thermalDerivedW: number;
-		thermalDerivedTs: number;
-	}
->();
+
+interface DerivedPowerChannel {
+	lastImpulseTs: number;
+	derivedW: number | null;
+	derivedTs: number;
+	windowSec: number;
+}
+
+interface LivePowerTracker {
+	lastBzVal: string;
+	wasRunning: boolean;
+	elec: DerivedPowerChannel;
+	thermal: DerivedPowerChannel;
+}
+
+/** Zeitfenster-Tracker pro Adapter für abgeleitete Live-Leistung aus Zähler-Deltas */
+const livePowerTrackByAdapter = new WeakMap<LuxtronikAdapter, LivePowerTracker>();
 
 const COP_CATEGORIES = ['Total', 'Heating', 'HotWater', 'Cooling'] as const;
 type CopCategory = (typeof COP_CATEGORIES)[number];
 const RESET_CONFIRM_POLLS = 3;
+const EXTERNAL_LIVE_MAX_AGE_MS = 300_000;
+const DERIVED_MIN_WINDOW_SEC = 5;
+const DERIVED_MAX_WINDOW_SEC = 1_800;
+const DERIVED_HOLD_MS = 600_000;
+
+type PowerQualityMethod = 'measured' | 'estimated_meter' | 'estimated_hydraulic' | 'unknown';
+
+interface PowerQualityInfo {
+	source: string;
+	method: PowerQualityMethod;
+	windowSec: number | null;
+	ageSec: number | null;
+}
+
+interface LiveTelemetrySnapshot {
+	vd1: boolean;
+	zw1: boolean;
+	isRunning: boolean;
+	isDefrost: boolean;
+	isCooling: boolean;
+	heatOutState: ioBroker.State | null | undefined;
+	powerOutState: ioBroker.State | null | undefined;
+	flowRateState: ioBroker.State | null | undefined;
+	spreadState: ioBroker.State | null | undefined;
+	supplyState: ioBroker.State | null | undefined;
+	returnState: ioBroker.State | null | undefined;
+}
 
 interface History7dEntry {
 	power: number;
@@ -49,6 +82,21 @@ interface BucketBooking {
 interface AppliedStateWrite {
 	id: string;
 	prevVal: ioBroker.StateValue;
+}
+
+/**
+ * Erstellt einen leeren Kanal-Tracker für abgeleitete Zählerleistung.
+ *
+ * @param anchorTs Optionaler Startanker-Zeitstempel in ms (0 = kein Anker).
+ * @returns Initialisierter Kanal-Tracker.
+ */
+function createEmptyDerivedChannel(anchorTs = 0): DerivedPowerChannel {
+	return {
+		lastImpulseTs: anchorTs,
+		derivedW: null,
+		derivedTs: 0,
+		windowSec: 0,
+	};
 }
 
 /**
@@ -82,13 +130,26 @@ function getDecreaseStreakMap(adapter: LuxtronikAdapter): Map<string, number> {
 }
 
 /**
+ * Prüft, ob ein ioBroker-State ein gültiges Qualitätskennzeichen besitzt (q === 0 oder nicht gesetzt).
+ *
+ * @param state Der gelesene ioBroker-State.
+ * @returns true, wenn kein Fehler-Qualitätsflag gesetzt ist.
+ */
+function hasGoodQuality(state: ioBroker.State | null | undefined): boolean {
+	if (!state) {
+		return false;
+	}
+	return state.q === undefined || state.q === 0;
+}
+
+/**
  * Extrahiert eine gültige, endliche Zahl (auch negativ, z. B. für Spreizung im Kühlbetrieb).
  *
  * @param state Der gelesene ioBroker-State.
  * @returns Endliche Zahl oder null.
  */
 function readFiniteNumber(state: ioBroker.State | null | undefined): number | null {
-	if (!state || state.val === null || state.val === undefined || state.val === '') {
+	if (!state || !hasGoodQuality(state) || state.val === null || state.val === undefined || state.val === '') {
 		return null;
 	}
 	if (typeof state.val === 'number') {
@@ -110,6 +171,20 @@ function readFiniteNumber(state: ioBroker.State | null | undefined): number | nu
 function readFiniteMeter(state: ioBroker.State | null | undefined): number | null {
 	const num = readFiniteNumber(state);
 	return num !== null && num >= 0 ? num : null;
+}
+
+/**
+ * Liefert die definierte Einheit eines Schlüssels aus STATE_MAPPING (Standard 'W').
+ *
+ * @param mappingKey Der Schlüssel im STATE_MAPPING.
+ * @returns Einheit aus dem Mapping oder 'W'.
+ */
+function getMappedUnit(mappingKey: string): string {
+	if (!Object.prototype.hasOwnProperty.call(STATE_MAPPING, mappingKey)) {
+		return 'W';
+	}
+	const entry = (STATE_MAPPING as Record<string, { unit?: string }>)[mappingKey];
+	return typeof entry?.unit === 'string' && entry.unit.trim() !== '' ? entry.unit.trim() : 'W';
 }
 
 /**
@@ -138,26 +213,179 @@ async function getMappedStateSafe(
 }
 
 /**
- * Normiert eine Leistungsangabe (W oder kW) auf ganze Watt.
+ * Liest einen externen State fehlertolerant aus (wirft bei Verbindungs-/DB-Fehlern keinen Abbruch).
+ *
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param oid Vollständige ioBroker-Objekt-ID.
+ * @param label Beschreibung für Logmeldungen.
+ * @returns Der gelesene State oder null.
+ */
+async function getForeignStateSafe(
+	adapter: LuxtronikAdapter,
+	oid: string,
+	label: string,
+): Promise<ioBroker.State | null | undefined> {
+	const cleanOid = oid.trim();
+	if (!cleanOid) {
+		return null;
+	}
+	try {
+		return await adapter.getForeignStateAsync(cleanOid);
+	} catch (err: unknown) {
+		const msg = err instanceof Error ? err.message : String(err);
+		writeLog(`[COP] Optional external sensor '${label}' (${cleanOid}) failed: ${msg}`, 'warn', adapter);
+		return null;
+	}
+}
+
+/**
+ * Normiert eine Leistungsangabe anhand einer expliziten Einheit ('W' oder 'kW') auf ganze Watt.
+ * Verwendet bewusst keine Betragsheuristik.
  *
  * @param raw Der Rohwert.
- * @param unitHint Optionale Einheitsvorgabe ('W' oder 'kW').
+ * @param unit Explizite Einheit ('W' oder 'kW').
  * @returns Leistung in Watt oder null.
  */
-function normalizeToWatts(raw: number | null, unitHint?: string): number | null {
+function normalizeToWatts(raw: number | null, unit: string): number | null {
 	if (raw === null || !Number.isFinite(raw) || raw < 0) {
 		return null;
 	}
 	if (raw === 0) {
 		return 0;
 	}
-	if (unitHint === 'kW') {
+	if (unit.trim().toLowerCase() === 'kw') {
 		return Math.round(raw * 1000);
 	}
-	if (unitHint === 'W') {
-		return Math.round(raw);
+	return Math.round(raw);
+}
+
+/**
+ * Liest einen optionalen externen Live-Leistungssensor und prüft Verfügbarkeit, Qualitätsflag (q) und Alter (ts).
+ *
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param oid Vollständige Objekt-ID des externen Sensors.
+ * @param unit Konfigurierte Einheit ('W' oder 'kW').
+ * @param nowMs Aktueller Zeitstempel in ms.
+ * @returns Leistung in Watt (oder null bei Fehler/schlechter Qualität/Veraltung) sowie Messwertalter in Sekunden.
+ */
+async function readReliableExternalPowerW(
+	adapter: LuxtronikAdapter,
+	oid: string,
+	unit: string,
+	nowMs: number,
+): Promise<{ watts: number | null; ageSec: number | null }> {
+	const cleanOid = oid.trim();
+	if (!cleanOid) {
+		return { watts: null, ageSec: null };
 	}
-	return Math.round(raw < 30 ? raw * 1000 : raw);
+
+	const extState = await getForeignStateSafe(adapter, cleanOid, 'pv_wp_power_dp');
+	if (!extState) {
+		return { watts: null, ageSec: null };
+	}
+
+	if (!hasGoodQuality(extState)) {
+		writeLog(
+			`[COP] Ignoring external power sensor '${cleanOid}' due to bad quality flag q=${String(extState.q)}.`,
+			'debug',
+			adapter,
+		);
+		return { watts: null, ageSec: null };
+	}
+
+	let ageSec: number | null = null;
+	if (typeof extState.ts === 'number' && Number.isFinite(extState.ts) && extState.ts > 0) {
+		const ageMs = Math.max(0, nowMs - extState.ts);
+		ageSec = Math.round(ageMs / 1000);
+		if (ageMs > EXTERNAL_LIVE_MAX_AGE_MS) {
+			writeLog(
+				`[COP] Ignoring stale external power sensor '${cleanOid}' (age ${ageSec}s > ${EXTERNAL_LIVE_MAX_AGE_MS / 1000}s).`,
+				'debug',
+				adapter,
+			);
+			return { watts: null, ageSec };
+		}
+	}
+
+	const watts = normalizeToWatts(readFiniteMeter(extState), unit);
+	return { watts, ageSec };
+}
+
+/**
+ * Liest alle für Live-Leistung und Takt-Erkennung nötigen Adapter-States einmalig als konsistenten Snapshot.
+ *
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param bzVal Der aktuelle Betriebszustand als String.
+ * @returns Einheitlicher Telemetrie-Snapshot.
+ */
+async function readLiveTelemetrySnapshot(adapter: LuxtronikAdapter, bzVal: string): Promise<LiveTelemetrySnapshot> {
+	const [vd1State, zw1State, heatOutState, powerOutState, flowRateState, spreadState, supplyState, returnState] =
+		await Promise.all([
+			getMappedStateSafe(adapter, 'VD1out'),
+			getMappedStateSafe(adapter, 'ZW1out'),
+			getMappedStateSafe(adapter, 'current_heat_output'),
+			getMappedStateSafe(adapter, 'current_power_consumption'),
+			getMappedStateSafe(adapter, 'heat_amount_flow_rate'),
+			getMappedStateSafe(adapter, 'spreizung_vorlauf_ruecklauf'),
+			getMappedStateSafe(adapter, 'temperature_supply'),
+			getMappedStateSafe(adapter, 'temperature_return'),
+		]);
+
+	const vd1 = vd1State?.val === true || vd1State?.val === 1 || String(vd1State?.val).toLowerCase() === 'true';
+	const zw1 = zw1State?.val === true || zw1State?.val === 1 || String(zw1State?.val).toLowerCase() === 'true';
+
+	return {
+		vd1,
+		zw1,
+		isRunning: vd1 || zw1,
+		isDefrost: bzVal === '4',
+		isCooling: bzVal === '7',
+		heatOutState,
+		powerOutState,
+		flowRateState,
+		spreadState,
+		supplyState,
+		returnState,
+	};
+}
+
+/**
+ * Aktualisiert einen Kanal für abgeleitete Zählerleistung über das echte Zeitfenster zwischen Impulsen.
+ *
+ * @param channel Der Kanal-Tracker.
+ * @param deltaKwh Gebuchtes Energie-Delta dieses Polls in kWh.
+ * @param nowMs Aktueller Zeitstempel in ms.
+ * @param minW Plausible Untergrenze in Watt.
+ * @param maxW Plausible Obergrenze in Watt.
+ * @returns Aktuell gültige geschätzte Leistung (oder null) und Fensterdauer in Sekunden.
+ */
+function updateDerivedPowerChannel(
+	channel: DerivedPowerChannel,
+	deltaKwh: number,
+	nowMs: number,
+	minW: number,
+	maxW: number,
+): { watts: number | null; windowSec: number | null } {
+	if (deltaKwh > 0) {
+		if (channel.lastImpulseTs > 0) {
+			const elapsedSec = (nowMs - channel.lastImpulseTs) / 1000;
+			if (elapsedSec >= DERIVED_MIN_WINDOW_SEC && elapsedSec <= DERIVED_MAX_WINDOW_SEC) {
+				const avgW = (deltaKwh * 3_600_000) / elapsedSec;
+				if (Number.isFinite(avgW) && avgW >= minW && avgW <= maxW) {
+					channel.derivedW = Math.round(avgW);
+					channel.derivedTs = nowMs;
+					channel.windowSec = Math.round(elapsedSec);
+				}
+			}
+		}
+		channel.lastImpulseTs = nowMs;
+	}
+
+	const isFresh = channel.derivedW !== null && channel.derivedTs > 0 && nowMs - channel.derivedTs <= DERIVED_HOLD_MS;
+	return {
+		watts: isFresh ? channel.derivedW : null,
+		windowSec: isFresh ? channel.windowSec : null,
+	};
 }
 
 /**
@@ -261,7 +489,7 @@ async function ensureLiveEfficiencyObjects(adapter: LuxtronikAdapter): Promise<v
 		native: {},
 	});
 
-	const defs: { id: string; name: ioBroker.StringOrTranslated; unit: string; role: string }[] = [
+	const numericDefs: { id: string; name: ioBroker.StringOrTranslated; unit: string; role: string }[] = [
 		{
 			id: 'Information.16_Efficiency.Live.live_thermal_power',
 			name: { en: 'Current Thermal Power', de: 'Thermische Leistung aktuell' },
@@ -288,7 +516,7 @@ async function ensureLiveEfficiencyObjects(adapter: LuxtronikAdapter): Promise<v
 		},
 	];
 
-	for (const d of defs) {
+	for (const d of numericDefs) {
 		await ensureCopObject(adapter, d.id, {
 			type: 'state',
 			common: {
@@ -303,6 +531,20 @@ async function ensureLiveEfficiencyObjects(adapter: LuxtronikAdapter): Promise<v
 		});
 		adapter.createdStates.add(d.id);
 	}
+
+	const qualityId = 'Information.16_Efficiency.Live.live_quality_json';
+	await ensureCopObject(adapter, qualityId, {
+		type: 'state',
+		common: {
+			name: { en: 'Live Power Source Quality', de: 'Quellenqualität Live-Leistung' },
+			type: 'string',
+			role: 'json',
+			read: true,
+			write: false,
+		},
+		native: {},
+	});
+	adapter.createdStates.add(qualityId);
 }
 
 /**
@@ -459,68 +701,135 @@ async function executeAtomicBookingsAndCommit(
 }
 
 /**
- * Berechnet die Live-Werte (Wärme aktuell, Strom aktuell, COP aktuell) sowie die synchronisierte Gesamt-JAZ
- * und schreibt sie in `Information.16_Efficiency.Live.*`.
+ * Berechnet die Live-Werte (Wärme aktuell, Strom aktuell, COP aktuell), die Quellenqualität
+ * sowie die synchronisierte Gesamt-JAZ und schreibt sie in `Information.16_Efficiency.Live.*`.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
- * @param bzVal Der aktuelle Betriebszustand der Wärmepumpe als String.
- * @param deltaPowerW Abgeleitete elektrische Leistung aus Zähler-Deltas in Watt.
- * @param deltaThermalW Abgeleitete thermische Leistung aus Zähler-Deltas in Watt.
+ * @param snapshot Einheitlicher Telemetrie-Snapshot des aktuellen Polls.
+ * @param derivedElec Abgeleitete elektrische Leistung aus Zähler-Deltas inkl. Zeitfenster.
+ * @param derivedElec.watts Abgeleitete elektrische Leistung in Watt (oder null).
+ * @param derivedElec.windowSec Messfensterdauer in Sekunden (oder null).
+ * @param derivedThermal Abgeleitete thermische Leistung aus Zähler-Deltas inkl. Zeitfenster.
+ * @param derivedThermal.watts Abgeleitete thermische Leistung in Watt (oder null).
+ * @param derivedThermal.windowSec Messfensterdauer in Sekunden (oder null).
+ * @param nowMs Aktueller Zeitstempel in ms.
  */
 async function updateLiveEfficiencyStates(
 	adapter: LuxtronikAdapter,
-	bzVal: string,
-	deltaPowerW: number,
-	deltaThermalW: number,
+	snapshot: LiveTelemetrySnapshot,
+	derivedElec: { watts: number | null; windowSec: number | null },
+	derivedThermal: { watts: number | null; windowSec: number | null },
+	nowMs: number,
 ): Promise<void> {
 	const config = adapter.config as Record<string, any>;
 	await ensureLiveEfficiencyObjects(adapter);
 
-	const [vd1State, zw1State, heatOutState, powerOutState, flowRateState, spreadState, supplyState, returnState] =
-		await Promise.all([
-			getMappedStateSafe(adapter, 'VD1out'),
-			getMappedStateSafe(adapter, 'ZW1out'),
-			getMappedStateSafe(adapter, 'current_heat_output'),
-			getMappedStateSafe(adapter, 'current_power_consumption'),
-			getMappedStateSafe(adapter, 'heat_amount_flow_rate'),
-			getMappedStateSafe(adapter, 'spreizung_vorlauf_ruecklauf'),
-			getMappedStateSafe(adapter, 'temperature_supply'),
-			getMappedStateSafe(adapter, 'temperature_return'),
-		]);
-
-	const vd1 = vd1State?.val === true || vd1State?.val === 1 || String(vd1State?.val).toLowerCase() === 'true';
-	const zw1 = zw1State?.val === true || zw1State?.val === 1 || String(zw1State?.val).toLowerCase() === 'true';
-	const isDefrost = bzVal === '4';
-	const isCooling = bzVal === '7';
-	const isRunning = vd1 || zw1;
+	const { isRunning, isDefrost, isCooling } = snapshot;
 
 	// 1. Elektrische Leistung aktuell (W)
-	let extWpPowerW: number | null = null;
-	if (config.pv_wp_power_dp) {
-		const extState = await adapter.getForeignStateAsync(String(config.pv_wp_power_dp).trim());
-		extWpPowerW = normalizeToWatts(readFiniteMeter(extState), config.pv_wp_power_unit === 'kW' ? 'kW' : 'W');
+	let extWpPower: { watts: number | null; ageSec: number | null } = { watts: null, ageSec: null };
+	if (typeof config.pv_wp_power_dp === 'string' && config.pv_wp_power_dp.trim() !== '') {
+		const extUnit = config.pv_wp_power_unit === 'kW' ? 'kW' : 'W';
+		extWpPower = await readReliableExternalPowerW(adapter, config.pv_wp_power_dp, extUnit, nowMs);
 	}
 
-	const elecW =
-		extWpPowerW ??
-		normalizeToWatts(readFiniteMeter(powerOutState)) ??
-		(isRunning && deltaPowerW > 0 ? Math.round(deltaPowerW) : 0);
+	const internalElecW = normalizeToWatts(
+		readFiniteMeter(snapshot.powerOutState),
+		getMappedUnit('current_power_consumption'),
+	);
+	const internalElecAgeSec =
+		typeof snapshot.powerOutState?.ts === 'number' && snapshot.powerOutState.ts > 0
+			? Math.max(0, Math.round((nowMs - snapshot.powerOutState.ts) / 1000))
+			: null;
+
+	let elecW: number | null = null;
+	let elecQuality: PowerQualityInfo = { source: 'none', method: 'unknown', windowSec: null, ageSec: null };
+
+	if (extWpPower.watts !== null && (!isRunning || extWpPower.watts > 0)) {
+		elecW = extWpPower.watts;
+		elecQuality = {
+			source: 'external_power_dp',
+			method: 'measured',
+			windowSec: null,
+			ageSec: extWpPower.ageSec,
+		};
+	} else if (internalElecW !== null && (!isRunning || internalElecW > 0)) {
+		elecW = internalElecW;
+		elecQuality = {
+			source: 'current_power_consumption',
+			method: 'measured',
+			windowSec: null,
+			ageSec: internalElecAgeSec,
+		};
+	} else if (isRunning && derivedElec.watts !== null && derivedElec.watts > 0) {
+		elecW = derivedElec.watts;
+		elecQuality = {
+			source: 'energy_meter_delta',
+			method: 'estimated_meter',
+			windowSec: derivedElec.windowSec,
+			ageSec: 0,
+		};
+	} else if (!isRunning) {
+		elecW = extWpPower.watts ?? internalElecW ?? 0;
+		elecQuality = {
+			source:
+				extWpPower.watts !== null
+					? 'external_power_dp'
+					: internalElecW !== null
+						? 'current_power_consumption'
+						: 'idle',
+			method: extWpPower.watts !== null || internalElecW !== null ? 'measured' : 'unknown',
+			windowSec: null,
+			ageSec: extWpPower.watts !== null ? extWpPower.ageSec : internalElecAgeSec,
+		};
+	}
 
 	// 2. Thermische Leistung aktuell (W)
-	let thermalW = 0;
-	if (isRunning && !isDefrost) {
-		const directHeatW = normalizeToWatts(readFiniteMeter(heatOutState));
+	let thermalW: number | null = null;
+	let thermalQuality: PowerQualityInfo = { source: 'none', method: 'unknown', windowSec: null, ageSec: null };
+
+	if (!isRunning || isDefrost) {
+		thermalW = 0;
+		thermalQuality = {
+			source: isDefrost ? 'defrost' : 'idle',
+			method: 'measured',
+			windowSec: null,
+			ageSec: 0,
+		};
+	} else {
+		const directHeatW = normalizeToWatts(
+			readFiniteMeter(snapshot.heatOutState),
+			getMappedUnit('current_heat_output'),
+		);
+		const directHeatAgeSec =
+			typeof snapshot.heatOutState?.ts === 'number' && snapshot.heatOutState.ts > 0
+				? Math.max(0, Math.round((nowMs - snapshot.heatOutState.ts) / 1000))
+				: null;
+
 		if (directHeatW !== null && directHeatW > 0) {
 			thermalW = directHeatW;
-		} else if (deltaThermalW > 0) {
-			thermalW = Math.round(deltaThermalW);
+			thermalQuality = {
+				source: 'current_heat_output',
+				method: 'measured',
+				windowSec: null,
+				ageSec: directHeatAgeSec,
+			};
+		} else if (derivedThermal.watts !== null && derivedThermal.watts > 0) {
+			thermalW = derivedThermal.watts;
+			thermalQuality = {
+				source: 'thermal_meter_delta',
+				method: 'estimated_meter',
+				windowSec: derivedThermal.windowSec,
+				ageSec: 0,
+			};
 		} else {
 			// Hydraulischer Fallback: P_th [W] = Volumenstrom [l/h] * 1,163 * ΔT [K]
-			const flowLph = readFiniteMeter(flowRateState);
-			const supplyT = readFiniteNumber(supplyState);
-			const returnT = readFiniteNumber(returnState);
+			const flowLph = readFiniteMeter(snapshot.flowRateState);
+			const supplyT = readFiniteNumber(snapshot.supplyState);
+			const returnT = readFiniteNumber(snapshot.returnState);
 			const spreadK =
-				readFiniteNumber(spreadState) ?? (supplyT !== null && returnT !== null ? supplyT - returnT : null);
+				readFiniteNumber(snapshot.spreadState) ??
+				(supplyT !== null && returnT !== null ? supplyT - returnT : null);
 
 			if (flowLph !== null && flowLph >= 200 && flowLph <= 3000 && spreadK !== null) {
 				const effectiveDeltaK = isCooling ? -spreadK : spreadK;
@@ -528,15 +837,21 @@ async function updateLiveEfficiencyStates(
 					const calcW = Math.round(flowLph * 1.163 * effectiveDeltaK);
 					if (calcW >= 200 && calcW <= 25000) {
 						thermalW = calcW;
+						thermalQuality = {
+							source: 'hydraulic_flow_spread',
+							method: 'estimated_hydraulic',
+							windowSec: null,
+							ageSec: 0,
+						};
 					}
 				}
 			}
 		}
 	}
 
-	// 3. COP / EER aktuell
-	let liveCop = 0;
-	if (isRunning && !isDefrost && thermalW > 0 && elecW > 50) {
+	// 3. COP / EER aktuell (null im laufenden Takt, solange keine belastbare Leistung vorliegt)
+	let liveCop: number | null = !isRunning || isDefrost ? 0 : null;
+	if (isRunning && !isDefrost && thermalW !== null && thermalW > 0 && elecW !== null && elecW > 50) {
 		const ratio = Math.round((thermalW / elecW) * 100) / 100;
 		if (ratio > 0 && ratio <= 15) {
 			liveCop = ratio;
@@ -560,6 +875,13 @@ async function updateLiveEfficiencyStates(
 		}
 	}
 
+	const qualityPayload = JSON.stringify({
+		updatedAt: nowMs,
+		isRunning,
+		electrical: elecQuality,
+		thermal: thermalQuality,
+	});
+
 	await Promise.all([
 		adapter.setStateChangedAsync('Information.16_Efficiency.Live.live_thermal_power', {
 			val: thermalW,
@@ -577,7 +899,47 @@ async function updateLiveEfficiencyStates(
 			val: lifetimeJaz,
 			ack: true,
 		}),
+		adapter.setStateChangedAsync('Information.16_Efficiency.Live.live_quality_json', {
+			val: qualityPayload,
+			ack: true,
+		}),
 	]);
+}
+
+/**
+ * Führt Live-Auswertung und Kostenberechnung unabhängig voneinander aus,
+ * damit ein Fehler in der Live-Sensorik niemals die Kostenverarbeitung blockiert.
+ *
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ * @param snapshot Einheitlicher Telemetrie-Snapshot.
+ * @param derivedElec Abgeleitete elektrische Leistung inkl. Zeitfenster.
+ * @param derivedElec.watts Abgeleitete elektrische Leistung in Watt (oder null).
+ * @param derivedElec.windowSec Messfensterdauer in Sekunden (oder null).
+ * @param derivedThermal Abgeleitete thermische Leistung inkl. Zeitfenster.
+ * @param derivedThermal.watts Abgeleitete thermische Leistung in Watt (oder null).
+ * @param derivedThermal.windowSec Messfensterdauer in Sekunden (oder null).
+ * @param nowMs Aktueller Zeitstempel in ms.
+ */
+async function runLiveAndCostPipelines(
+	adapter: LuxtronikAdapter,
+	snapshot: LiveTelemetrySnapshot,
+	derivedElec: { watts: number | null; windowSec: number | null },
+	derivedThermal: { watts: number | null; windowSec: number | null },
+	nowMs: number,
+): Promise<void> {
+	try {
+		await updateLiveEfficiencyStates(adapter, snapshot, derivedElec, derivedThermal, nowMs);
+	} catch (err: unknown) {
+		const msg = err instanceof Error ? err.message : String(err);
+		writeLog(`[COP] Fehler bei der Live-Leistungsberechnung: ${msg}`, 'error', adapter);
+	}
+
+	try {
+		await processCostData(adapter);
+	} catch (err: unknown) {
+		const msg = err instanceof Error ? err.message : String(err);
+		writeLog(`[COP] Fehler beim Aufruf der Kostenberechnung: ${msg}`, 'error', adapter);
+	}
 }
 
 /**
@@ -597,6 +959,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 		writeLog(`COP Manager gestartet. Modus: ${bzVal}`, 'debug', adapter);
 		await ensureLiveEfficiencyObjects(adapter);
 
+		const now = Date.now();
 		const isExternalPower = config.cop_source_power === 'external' && Boolean(config.cop_oid_power_total);
 		const isExternalThermal = config.cop_source_thermal === 'external' && Boolean(config.cop_oid_thermal_total);
 
@@ -612,7 +975,7 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 		let currentPowerCooling: number | null = null;
 
 		if (isExternalPower) {
-			const state = await adapter.getForeignStateAsync(config.cop_oid_power_total);
+			const state = await getForeignStateSafe(adapter, String(config.cop_oid_power_total), 'cop_oid_power_total');
 			currentPowerTotal = readFiniteMeter(state);
 		} else {
 			const [sTotal, sHeat, sWater, sCool] = await Promise.all([
@@ -634,7 +997,11 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 		let currentThermalCooling: number | null = null;
 
 		if (isExternalThermal) {
-			const state = await adapter.getForeignStateAsync(config.cop_oid_thermal_total);
+			const state = await getForeignStateSafe(
+				adapter,
+				String(config.cop_oid_thermal_total),
+				'cop_oid_thermal_total',
+			);
 			currentThermalTotal = readFiniteMeter(state);
 		} else {
 			const [sTotal, sHeat, sWater, sCool] = await Promise.all([
@@ -677,6 +1044,9 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 		];
 
 		const allTrackers = [...powerTrackers, ...thermalTrackers];
+
+		// Einheitlichen Telemetrie-Snapshot einmalig für Takt-Erkennung & Live-Berechnung lesen
+		const telemetrySnapshot = await readLiveTelemetrySnapshot(adapter, bzVal);
 
 		if (!initializedAdapters.has(adapter)) {
 			await ensureCopObject(adapter, 'hidden', {
@@ -773,19 +1143,24 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 			await adapter.setStateChangedAsync(powerSourceId, { val: powerSourceSignature, ack: true });
 			await adapter.setStateChangedAsync(thermalSourceId, { val: thermalSourceSignature, ack: true });
 
+			const initialAnchor = telemetrySnapshot.isRunning ? now : 0;
 			livePowerTrackByAdapter.set(adapter, {
-				lastPollTs: Date.now(),
-				elecDerivedW: 0,
-				elecDerivedTs: 0,
-				thermalDerivedW: 0,
-				thermalDerivedTs: 0,
+				lastBzVal: bzVal,
+				wasRunning: telemetrySnapshot.isRunning,
+				elec: createEmptyDerivedChannel(initialAnchor),
+				thermal: createEmptyDerivedChannel(initialAnchor),
 			});
 
 			initializedAdapters.add(adapter);
 			await handleTimeRollover(adapter);
 			await ensureInitialSnapshots(adapter);
-			await updateLiveEfficiencyStates(adapter, bzVal, 0, 0);
-			await processCostData(adapter);
+			await runLiveAndCostPipelines(
+				adapter,
+				telemetrySnapshot,
+				{ watts: null, windowSec: null },
+				{ watts: null, windowSec: null },
+				now,
+			);
 			return;
 		}
 
@@ -926,46 +1301,36 @@ export async function processCopData(adapter: LuxtronikAdapter, bzVal: string): 
 		// 7. ZEITRAUM-COP / EER BERECHNEN UND SCHREIBEN
 		await Promise.all(COP_CATEGORIES.map(cat => calculateAndWriteCop(adapter, cat)));
 
-		// 8. LIVE-LEISTUNG & LIVE-COP / GESAMT-JAZ BERECHNEN UND SCHREIBEN
-		const now = Date.now();
+		// 8. ABGELEITETE LIVE-LEISTUNG ÜBER ECHTES IMPULS-ZEITFENSTER & TAKTWECHSEL-RESET
 		const tracker = livePowerTrackByAdapter.get(adapter) ?? {
-			lastPollTs: now,
-			elecDerivedW: 0,
-			elecDerivedTs: 0,
-			thermalDerivedW: 0,
-			thermalDerivedTs: 0,
+			lastBzVal: bzVal,
+			wasRunning: telemetrySnapshot.isRunning,
+			elec: createEmptyDerivedChannel(telemetrySnapshot.isRunning ? now : 0),
+			thermal: createEmptyDerivedChannel(telemetrySnapshot.isRunning ? now : 0),
 		};
-		const dtSec = (now - tracker.lastPollTs) / 1000;
-		tracker.lastPollTs = now;
 
-		const totalPowerDeltaKwh = Math.max(bookPowerTotal, bookPowerCooling);
-		const totalThermalDeltaKwh = Math.max(bookThermalTotal, bookThermalCooling);
+		let derivedElec: { watts: number | null; windowSec: number | null } = { watts: null, windowSec: null };
+		let derivedThermal: { watts: number | null; windowSec: number | null } = { watts: null, windowSec: null };
 
-		if (dtSec >= 5 && dtSec <= 900) {
-			if (totalPowerDeltaKwh > 0) {
-				const w = (totalPowerDeltaKwh * 3600000) / dtSec;
-				if (w >= 40 && w <= 30000) {
-					tracker.elecDerivedW = w;
-					tracker.elecDerivedTs = now;
-				}
-			}
-			if (totalThermalDeltaKwh > 0) {
-				const w = (totalThermalDeltaKwh * 3600000) / dtSec;
-				if (w >= 100 && w <= 40000) {
-					tracker.thermalDerivedW = w;
-					tracker.thermalDerivedTs = now;
-				}
-			}
+		const modeOrCycleChanged = !telemetrySnapshot.isRunning || !tracker.wasRunning || tracker.lastBzVal !== bzVal;
+
+		if (modeOrCycleChanged) {
+			const nextAnchor = telemetrySnapshot.isRunning ? now : 0;
+			tracker.elec = createEmptyDerivedChannel(nextAnchor);
+			tracker.thermal = createEmptyDerivedChannel(nextAnchor);
+			tracker.wasRunning = telemetrySnapshot.isRunning;
+			tracker.lastBzVal = bzVal;
+		} else {
+			const totalPowerDeltaKwh = Math.max(bookPowerTotal, bookPowerCooling);
+			const totalThermalDeltaKwh = Math.max(bookThermalTotal, bookThermalCooling);
+
+			derivedElec = updateDerivedPowerChannel(tracker.elec, totalPowerDeltaKwh, now, 40, 30_000);
+			derivedThermal = updateDerivedPowerChannel(tracker.thermal, totalThermalDeltaKwh, now, 100, 40_000);
 		}
 		livePowerTrackByAdapter.set(adapter, tracker);
 
-		const activeElecW = now - tracker.elecDerivedTs <= 600000 ? tracker.elecDerivedW : 0;
-		const activeThermalW = now - tracker.thermalDerivedTs <= 600000 ? tracker.thermalDerivedW : 0;
-
-		await updateLiveEfficiencyStates(adapter, bzVal, activeElecW, activeThermalW);
-
-		// 9. ZEITGEWICHTETE STROM- & WÄRMEKOSTEN BERECHNEN
-		await processCostData(adapter);
+		// 9. LIVE-EFFIZIENZ & KOSTENBERECHNUNG UNABHÄNGIG AUSFÜHREN
+		await runLiveAndCostPipelines(adapter, telemetrySnapshot, derivedElec, derivedThermal, now);
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`Fehler bei der COP-Berechnung: ${msg}`, 'error', adapter);

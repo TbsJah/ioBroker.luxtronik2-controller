@@ -2,6 +2,8 @@ import type { LuxtronikAdapter } from './types';
 
 /** Konfiguration eines Heizkreisverteilers (z. B. EG oder OG). */
 export interface HeatingManifoldConfig {
+	/** Optionale explizite, stabile Kanal-ID des Verteilers */
+	id?: string;
 	/** Kurzname des Verteilers (z. B. EG, OG) */
 	name: string;
 	/** Fremde ioBroker-State-ID des Verteiler-Vorlaufsensors */
@@ -14,6 +16,8 @@ export interface HeatingManifoldConfig {
 
 /** Konfiguration eines einzelnen Heizkreislaufs aus der Adapter-Config. */
 export interface HeatingCircuitConfig {
+	/** Optionale explizite, stabile Kanal-ID des Heizkreises */
+	id?: string;
 	/** Gibt an, ob dieser Heizkreis in der Auswertung berücksichtigt wird */
 	enabled: boolean;
 	/** Optionaler Name des zugehörigen Verteilers (z. B. EG, OG) */
@@ -52,6 +56,8 @@ export interface ManifoldSnapshotEntry {
 	id: string;
 	/** Anzeigename des Verteilers (z. B. EG, OG) */
 	name: string;
+	/** Konfigurations-Signatur des Verteilers zur Snapshot-Validierung */
+	configSignature?: string;
 	/** Aktuelle Live-Vorlauftemperatur am Verteiler in °C (Sensor oder WP-Fallback) */
 	supplyTemp: number | null;
 	/** Eingefrorene Vorlauftemperatur am Verteiler aus dem letzten stabilen Heiztakt in °C */
@@ -84,6 +90,8 @@ export interface CircuitSnapshotEntry {
 	id: string;
 	/** Anzeigename des Heizkreises */
 	name: string;
+	/** Konfigurations-Signatur des Heizkreises zur Snapshot-Validierung */
+	configSignature?: string;
 	/** Name des zugeordneten Verteilers (leer falls keiner zugeordnet) */
 	manifold: string;
 	/** Konfigurierte Kreislänge in Metern */
@@ -141,6 +149,7 @@ export interface CircuitSnapshotEntry {
 interface ManifoldRuntime {
 	id: string;
 	key: string;
+	configSignature: string;
 	cfg: HeatingManifoldConfig;
 	rawSupply: number | null;
 	rawFlow: number | null;
@@ -152,6 +161,7 @@ interface CircuitRuntime {
 	id: string;
 	manifoldKey: string;
 	manifoldName: string;
+	configSignature: string;
 	cfg: HeatingCircuitConfig;
 	rawReturn: number | null;
 	rawRoom: number | null;
@@ -165,6 +175,9 @@ const BASE_FOLDER = 'Information.18_HeatingCircuits';
 const SENSOR_DEBOUNCE_MS = 300;
 /** Obergrenze der Verzögerung bei durchgehenden Sensor-Bursts (ms) */
 const SENSOR_MAX_DEBOUNCE_WAIT_MS = 1000;
+/** Maximales Alter wiederhergestellter Heizkreis-Snapshots (14 Tage) */
+const DEFAULT_SNAPSHOT_MAX_AGE_DAYS = 14;
+const RESERVED_CIRCUIT_SLUGS_LOWER = new Set<string>(['manifolds']);
 
 /**
  * Erzeugt einen ioBroker-kompatiblen Kanalnamen aus einer Bezeichnung.
@@ -172,6 +185,7 @@ const SENSOR_MAX_DEBOUNCE_WAIT_MS = 1000;
  * @param name - Klartextname
  * @param fallbackPrefix - Präfix für den Fallback
  * @param index - Fallback-Index
+ * @returns Bereinigter Kanal-Slug
  */
 function toSlug(name: string, fallbackPrefix: string, index: number): string {
 	const cleaned = (name || `${fallbackPrefix}_${index + 1}`)
@@ -186,9 +200,49 @@ function toSlug(name: string, fallbackPrefix: string, index: number): string {
 }
 
 /**
+ * Ermittelt eine garantiert eindeutige Kanal-ID (bevorzugt explizite ID, sonst Slug aus Name)
+ * und zählt bei Kollisionen so lange hoch, bis kein Konflikt mehr besteht.
+ *
+ * @param explicitId - Optionale explizite ID aus der Konfiguration
+ * @param name - Klartextname
+ * @param fallbackPrefix - Präfix für den Fallback
+ * @param index - Fallback-Index
+ * @param usedLower - Menge bereits vergebener IDs (in Kleinbuchstaben)
+ * @param reservedLower - Optionale Menge reservierter Namen (in Kleinbuchstaben)
+ * @returns Eindeutiger Kanal-Slug
+ */
+function resolveUniqueSlug(
+	explicitId: string | undefined,
+	name: string,
+	fallbackPrefix: string,
+	index: number,
+	usedLower: Set<string>,
+	reservedLower?: Set<string>,
+): string {
+	const preferredRaw = typeof explicitId === 'string' && explicitId.trim() !== '' ? explicitId.trim() : name;
+	const base = toSlug(preferredRaw, fallbackPrefix, index);
+
+	const isTaken = (candidate: string): boolean => {
+		const lower = candidate.toLowerCase();
+		return usedLower.has(lower) || Boolean(reservedLower?.has(lower));
+	};
+
+	let candidate = base;
+	let suffix = 2;
+	while (isTaken(candidate)) {
+		candidate = `${base}_${suffix}`;
+		suffix++;
+	}
+
+	usedLower.add(candidate.toLowerCase());
+	return candidate;
+}
+
+/**
  * Normalisiert Verteilernamen für den fehlertoleranten Abgleich.
  *
  * @param name - Verteilername
+ * @returns Normalisierter Schlüssel in Kleinbuchstaben
  */
 function normKey(name: string | undefined): string {
 	return (name || '').trim().toLowerCase();
@@ -199,6 +253,7 @@ function normKey(name: string | undefined): string {
  *
  * @param val - Eingabewert
  * @param digits - Nachkommastellen
+ * @returns Gerundete Zahl
  */
 function roundTo(val: number, digits = 2): number {
 	const f = Math.pow(10, digits);
@@ -209,6 +264,7 @@ function roundTo(val: number, digits = 2): number {
  * Wandelt einen beliebigen State-Wert typsicher in eine endliche Zahl um.
  *
  * @param val - State-Wert
+ * @returns Endliche Zahl oder null
  */
 function toNumber(val: unknown): number | null {
 	if (typeof val === 'number') {
@@ -240,6 +296,35 @@ function resolveFlowDivisor(unit: unknown): number {
 		return 60;
 	}
 	return 1;
+}
+
+/**
+ * Erzeugt eine deterministische Konfigurations-Signatur für einen Verteiler,
+ * damit geänderte Vorlauf-Sensoren oder Offsets veraltete Snapshots sicher invalidieren.
+ *
+ * @param cfg - Normalisierte Verteiler-Konfiguration
+ * @returns Konfigurations-Signatur
+ */
+function buildManifoldConfigSignature(cfg: HeatingManifoldConfig): string {
+	return `${cfg.supplyDp ?? ''}|${cfg.offset ?? 0}|${cfg.flowDp ?? ''}`;
+}
+
+/**
+ * Erzeugt eine deterministische Konfigurations-Signatur für einen Heizkreis,
+ * damit geänderte Sensoren, Offsets, Kreislängen oder Rohrparameter veraltete Snapshots invalidieren.
+ *
+ * @param cfg - Normalisierte Heizkreis-Konfiguration
+ * @param manifold - Zugeordneter Verteiler (falls vorhanden)
+ * @param innerDiaMm - Konfigurierter Rohr-Innendurchmesser in mm
+ * @returns Konfigurations-Signatur
+ */
+function buildCircuitConfigSignature(
+	cfg: HeatingCircuitConfig,
+	manifold: ManifoldRuntime | undefined,
+	innerDiaMm: number,
+): string {
+	const mSig = manifold ? `${manifold.key}:${manifold.cfg.supplyDp ?? ''}:${manifold.cfg.offset ?? 0}` : '';
+	return [cfg.returnDp, cfg.offset ?? 0, cfg.lengthM ?? 0, cfg.roomTempDp ?? '', mSig, innerDiaMm].join('|');
 }
 
 /**
@@ -350,15 +435,18 @@ export class HeatingCircuitManager {
 		this.flowDivisorById.clear();
 		this.lastPublishedValues.clear();
 		this.lastIsHeatingNow = false;
+		this.lastStableSnapshotTs = 0;
 		this.stableSupplyTemp = null;
 		this.stableWpReturnTemp = null;
 		this.stableTotalFlowLpm = null;
+
+		const innerDiaMm = Math.max(6, Math.min(32, toNumber(cfg.hc_pipe_inner_diameter_mm) ?? 12));
 
 		// 1. Heizkreisverteiler (EG, OG, ...) initialisieren
 		const rawManifolds = Array.isArray(cfg.heating_manifolds)
 			? (cfg.heating_manifolds as HeatingManifoldConfig[])
 			: [];
-		const usedManifoldSlugs = new Set<string>();
+		const usedManifoldSlugsLower = new Set<string>();
 
 		for (let i = 0; i < rawManifolds.length; i++) {
 			const m = rawManifolds[i];
@@ -371,21 +459,20 @@ export class HeatingCircuitManager {
 				continue;
 			}
 
-			let slug = toSlug(cleanName, 'manifold', i);
-			if (usedManifoldSlugs.has(slug)) {
-				slug = `${slug}_${i + 1}`;
-			}
-			usedManifoldSlugs.add(slug);
+			const slug = resolveUniqueSlug(m.id, cleanName, 'manifold', i, usedManifoldSlugsLower);
+			const normalizedManifoldCfg: HeatingManifoldConfig = {
+				id: slug,
+				name: cleanName,
+				supplyDp: m.supplyDp?.trim() || '',
+				offset: toNumber(m.offset) ?? 0,
+				flowDp: m.flowDp?.trim() || '',
+			};
 
 			const mRuntime: ManifoldRuntime = {
 				id: slug,
 				key,
-				cfg: {
-					name: cleanName,
-					supplyDp: m.supplyDp?.trim() || '',
-					offset: toNumber(m.offset) ?? 0,
-					flowDp: m.flowDp?.trim() || '',
-				},
+				configSignature: buildManifoldConfigSignature(normalizedManifoldCfg),
+				cfg: normalizedManifoldCfg,
 				rawSupply: null,
 				rawFlow: null,
 				stableSupply: null,
@@ -408,34 +495,34 @@ export class HeatingCircuitManager {
 			}
 		}
 
-		// 2. Einzelne Heizkreise initialisieren
-		const usedSlugs = new Set<string>();
+		// 2. Einzelne Heizkreise initialisieren (garantiert kollisionsfrei)
+		const usedSlugsLower = new Set<string>();
 		for (let i = 0; i < activeList.length; i++) {
 			const c = activeList[i];
-			let slug = toSlug(c.name, 'circuit', i);
-			if (usedSlugs.has(slug) || slug.toLowerCase() === 'manifolds') {
-				slug = `${slug}_${i + 1}`;
-			}
-			usedSlugs.add(slug);
+			const slug = resolveUniqueSlug(c.id, c.name, 'circuit', i, usedSlugsLower, RESERVED_CIRCUIT_SLUGS_LOWER);
 
 			const rawManifoldName = typeof c.manifold === 'string' ? c.manifold.trim() : '';
 			const mKey = normKey(rawManifoldName);
 			const matchedManifold = mKey ? this.manifoldByKey.get(mKey) : undefined;
 
+			const normalizedCircuitCfg: HeatingCircuitConfig = {
+				...c,
+				id: slug,
+				manifold: rawManifoldName,
+				returnDp: c.returnDp.trim(),
+				roomTempDp: c.roomTempDp?.trim() || '',
+				offset: toNumber(c.offset) ?? 0,
+				lengthM: toNumber(c.lengthM) ?? 0,
+				currentFlowLpm: toNumber(c.currentFlowLpm) ?? 0,
+				roomTarget: toNumber(c.roomTarget) ?? 0,
+			};
+
 			const runtime: CircuitRuntime = {
 				id: slug,
 				manifoldKey: mKey,
 				manifoldName: matchedManifold ? matchedManifold.cfg.name : rawManifoldName,
-				cfg: {
-					...c,
-					manifold: rawManifoldName,
-					returnDp: c.returnDp.trim(),
-					roomTempDp: c.roomTempDp?.trim() || '',
-					offset: toNumber(c.offset) ?? 0,
-					lengthM: toNumber(c.lengthM) ?? 0,
-					currentFlowLpm: toNumber(c.currentFlowLpm) ?? 0,
-					roomTarget: toNumber(c.roomTarget) ?? 0,
-				},
+				configSignature: buildCircuitConfigSignature(normalizedCircuitCfg, matchedManifold, innerDiaMm),
+				cfg: normalizedCircuitCfg,
 				rawReturn: null,
 				rawRoom: null,
 				stableReturn: null,
@@ -509,6 +596,7 @@ export class HeatingCircuitManager {
 	 *
 	 * @param id - Vollständige ioBroker-State-ID
 	 * @param state - Neuer State
+	 * @returns true, wenn der State zu einem überwachten Heizkreis-Sensor gehörte
 	 */
 	public async handleForeignStateChange(id: string, state: ioBroker.State | null | undefined): Promise<boolean> {
 		if (this.disposed || this.circuits.length === 0 || !state) {
@@ -564,6 +652,7 @@ export class HeatingCircuitManager {
 	 * während Poll-Zyklen und Initialisierung sofort flushen und wartende Sensor-Aufrufe mitauflösen.
 	 *
 	 * @param immediate - Bei true wird ohne Debounce-Wartezeit sofort neu berechnet
+	 * @returns Promise, das nach Abschluss der zugehörigen Neuberechnung auflöst
 	 */
 	private scheduleRecalculate(immediate = false): Promise<void> {
 		if (this.disposed) {
@@ -645,6 +734,8 @@ export class HeatingCircuitManager {
 
 	/**
 	 * Führt `recalculateAndPublish` exklusiv aus und stößt bei Bedarf exakt einen Sammel-Folgelauf an.
+	 *
+	 * @returns Promise, das nach Abschluss des aktuellen bzw. Sammel-Folgelaufs auflöst
 	 */
 	private runSerializedRecalculate(): Promise<void> {
 		if (this.disposed) {
@@ -717,6 +808,7 @@ export class HeatingCircuitManager {
 	 *
 	 * @param id - Fremde State-ID
 	 * @param state - ioBroker-State
+	 * @returns true, wenn mindestens ein Sensor zugeordnet war
 	 */
 	private applyForeignValue(id: string, state: ioBroker.State): boolean {
 		let matched = false;
@@ -769,6 +861,7 @@ export class HeatingCircuitManager {
 	 * Liefert die effektive Live-Vorlauftemperatur für einen Heizkreis (Verteiler-Fühler oder WP-Vorlauf).
 	 *
 	 * @param c - Laufzeit-Objekt des Heizkreises
+	 * @returns Effektive Vorlauftemperatur in °C oder null
 	 */
 	private getEffectiveSupplyForCircuit(c: CircuitRuntime): number | null {
 		if (c.manifoldKey) {
@@ -1001,6 +1094,7 @@ export class HeatingCircuitManager {
 			const entry: CircuitSnapshotEntry = {
 				id: c.id,
 				name: c.cfg.name || c.id,
+				configSignature: c.configSignature,
 				manifold: c.manifoldName,
 				lengthM,
 				waterVolumeL,
@@ -1074,6 +1168,7 @@ export class HeatingCircuitManager {
 
 		const manifoldSummaries: ManifoldSnapshotEntry[] = [];
 		const seenManifoldKeys = new Set<string>();
+		const usedSummaryManifoldIdsLower = new Set<string>(this.manifolds.map(m => m.id.toLowerCase()));
 
 		const buildManifoldEntry = (
 			id: string,
@@ -1133,6 +1228,7 @@ export class HeatingCircuitManager {
 			return {
 				id,
 				name,
+				configSignature: mRuntime?.configSignature,
 				supplyTemp: mSupply,
 				stableSupplyTemp: mStableSupply,
 				hasDedicatedSupplySensor: hasDedicated,
@@ -1166,12 +1262,12 @@ export class HeatingCircuitManager {
 			}
 		}
 
-		for (const c of this.circuits) {
+		for (let i = 0; i < this.circuits.length; i++) {
+			const c = this.circuits[i];
 			if (c.manifoldKey && !seenManifoldKeys.has(c.manifoldKey)) {
 				seenManifoldKeys.add(c.manifoldKey);
-				manifoldSummaries.push(
-					buildManifoldEntry(toSlug(c.manifoldName, 'group', 0), c.manifoldKey, c.manifoldName),
-				);
+				const groupId = resolveUniqueSlug(undefined, c.manifoldName, 'group', i, usedSummaryManifoldIdsLower);
+				manifoldSummaries.push(buildManifoldEntry(groupId, c.manifoldKey, c.manifoldName));
 			}
 		}
 
@@ -1246,6 +1342,7 @@ export class HeatingCircuitManager {
 	 * @param roomDev - Abweichung der Raumtemperatur zur Zieltemperatur (K)
 	 * @param targetSpread - Konfigurierte Ziel-Spreizung (K)
 	 * @param hasValidHydraulicBasis - True, wenn ein stabiler Snapshot oder aktiver stabiler Heiztakt vorliegt
+	 * @returns Statuscode und Klartext-Empfehlung
 	 */
 	private evaluateCircuit(
 		devToAvg: number | null,
@@ -1316,10 +1413,15 @@ export class HeatingCircuitManager {
 	}
 
 	/**
-	 * Stellt den zuletzt gespeicherten stabilen Snapshot inkl. Kopf- und Verteilerdaten nach einem Neustart wieder her.
+	 * Stellt den zuletzt gespeicherten stabilen Snapshot inkl. Kopf- und Verteilerdaten nach einem Neustart
+	 * wieder her, sofern Alter und Konfigurations-Signatur (Sensoren, Offsets, Kreislängen) noch passen.
 	 */
 	private async restorePreviousSnapshots(): Promise<void> {
 		try {
+			const cfg = this.adapter.config as Record<string, any>;
+			const maxAgeDays = Math.max(1, toNumber(cfg.hc_snapshot_max_age_days) ?? DEFAULT_SNAPSHOT_MAX_AGE_DAYS);
+			const maxAgeMs = maxAgeDays * 86_400_000;
+
 			const [tsState, summaryState] = await Promise.all([
 				this.adapter.getStateAsync(`${BASE_FOLDER}.last_stable_snapshot`),
 				this.adapter.getStateAsync(`${BASE_FOLDER}.circuits_summary_json`),
@@ -1330,42 +1432,15 @@ export class HeatingCircuitManager {
 				this.lastStableSnapshotTs = ts;
 			}
 
+			let parsedSummary: Record<string, any> | null = null;
 			if (typeof summaryState?.val === 'string' && summaryState.val.trim() !== '') {
 				try {
 					const parsed = JSON.parse(summaryState.val) as Record<string, any>;
-					const prevTs = toNumber(parsed.lastStableSnapshotTs);
-					if (prevTs && prevTs > 0 && this.lastStableSnapshotTs <= 0) {
-						this.lastStableSnapshotTs = prevTs;
-					}
-					this.stableSupplyTemp = toNumber(parsed.stableSupplyTemp);
-					this.stableWpReturnTemp = toNumber(parsed.stableWpReturnTemp);
-					this.stableTotalFlowLpm = toNumber(parsed.stableTotalFlowLpm);
-
-					if (Array.isArray(parsed.manifolds)) {
-						for (const pm of parsed.manifolds) {
-							const mKey = normKey(pm?.name);
-							const mRuntime = mKey ? this.manifoldByKey.get(mKey) : undefined;
-							if (mRuntime) {
-								mRuntime.stableSupply = toNumber(pm.stableSupplyTemp);
-								mRuntime.stableSupplyDropVsWp = toNumber(pm.stableSupplyDropVsWp);
-							}
-						}
-					}
-
-					if (Array.isArray(parsed.circuits)) {
-						const byId = new Map<string, Record<string, any>>();
-						for (const pc of parsed.circuits) {
-							if (pc && typeof pc.id === 'string') {
-								byId.set(pc.id, pc);
-							}
-						}
-						for (const c of this.circuits) {
-							const pc = byId.get(c.id);
-							if (pc) {
-								c.stableReturn = toNumber(pc.stableReturnTemp);
-								c.stableSpread = toNumber(pc.stableSpread);
-								c.stableRoom = toNumber(pc.stableRoomTemp);
-							}
+					if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+						parsedSummary = parsed;
+						const prevTs = toNumber(parsed.lastStableSnapshotTs);
+						if (prevTs && prevTs > 0 && this.lastStableSnapshotTs <= 0) {
+							this.lastStableSnapshotTs = prevTs;
 						}
 					}
 				} catch {
@@ -1373,9 +1448,77 @@ export class HeatingCircuitManager {
 				}
 			}
 
+			// Altersprüfung: zu alte Snapshots nach langer Sommer-/Stillstandspause verwerfen
+			if (this.lastStableSnapshotTs > 0 && Date.now() - this.lastStableSnapshotTs > maxAgeMs) {
+				this.adapter.log.info(
+					`[HeatingCircuits] Discarding stale snapshot older than ${maxAgeDays} day(s); waiting for next stable heating cycle.`,
+				);
+				this.lastStableSnapshotTs = 0;
+				return;
+			}
+
+			const invalidatedCircuitIds = new Set<string>();
+
+			if (parsedSummary) {
+				this.stableSupplyTemp = toNumber(parsedSummary.stableSupplyTemp);
+				this.stableWpReturnTemp = toNumber(parsedSummary.stableWpReturnTemp);
+				this.stableTotalFlowLpm = toNumber(parsedSummary.stableTotalFlowLpm);
+
+				if (Array.isArray(parsedSummary.manifolds)) {
+					for (const pm of parsedSummary.manifolds) {
+						const mKey = normKey(pm?.name);
+						const mRuntime = mKey ? this.manifoldByKey.get(mKey) : undefined;
+						if (!mRuntime) {
+							continue;
+						}
+						if (
+							typeof pm.configSignature === 'string' &&
+							pm.configSignature !== '' &&
+							pm.configSignature !== mRuntime.configSignature
+						) {
+							this.adapter.log.info(
+								`[HeatingCircuits] Manifold '${mRuntime.cfg.name}' configuration changed; invalidating previous manifold snapshot.`,
+							);
+							continue;
+						}
+						mRuntime.stableSupply = toNumber(pm.stableSupplyTemp);
+						mRuntime.stableSupplyDropVsWp = toNumber(pm.stableSupplyDropVsWp);
+					}
+				}
+
+				if (Array.isArray(parsedSummary.circuits)) {
+					const byId = new Map<string, Record<string, any>>();
+					for (const pc of parsedSummary.circuits) {
+						if (pc && typeof pc.id === 'string') {
+							byId.set(pc.id, pc);
+						}
+					}
+					for (const c of this.circuits) {
+						const pc = byId.get(c.id);
+						if (!pc) {
+							continue;
+						}
+						if (
+							typeof pc.configSignature === 'string' &&
+							pc.configSignature !== '' &&
+							pc.configSignature !== c.configSignature
+						) {
+							invalidatedCircuitIds.add(c.id);
+							this.adapter.log.info(
+								`[HeatingCircuits] Circuit '${c.cfg.name || c.id}' configuration changed (sensor/offset/length); invalidating previous snapshot.`,
+							);
+							continue;
+						}
+						c.stableReturn = toNumber(pc.stableReturnTemp);
+						c.stableSpread = toNumber(pc.stableSpread);
+						c.stableRoom = toNumber(pc.stableRoomTemp);
+					}
+				}
+			}
+
 			await Promise.all(
 				this.circuits.map(async c => {
-					if (c.stableReturn !== null && c.stableSpread !== null) {
+					if (invalidatedCircuitIds.has(c.id) || (c.stableReturn !== null && c.stableSpread !== null)) {
 						return;
 					}
 					const base = `${BASE_FOLDER}.${c.id}`;

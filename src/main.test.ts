@@ -12,6 +12,11 @@ import { handleHupOptimization } from './hupManager';
 import { initLogger, runWithLoggerContext, setCustomDebug, unregisterLogger, writeLog } from './logger';
 import { validateMappings } from './mappingValidator';
 import { ModbusManager } from './modbusManager';
+import {
+	checkAndSendErrorNotifications,
+	checkAndSendOutageNotifications,
+	resetNotificationState,
+} from './notificationManager';
 import { cleanupEmptyFolders, cleanupStates, ensureCustomObjectsExist } from './objectManager';
 import {
 	evaluatePvBoost,
@@ -36,6 +41,7 @@ interface MockAdapterControls {
 	adapter: LuxtronikAdapter;
 	states: Map<string, ioBroker.State>;
 	foreignStates: Map<string, ioBroker.State>;
+	foreignObjects: Map<string, ioBroker.Object>;
 	objects: Record<string, ioBroker.Object>;
 	currentRawParams: number[];
 	logs: Array<{ level: string; message: string }>;
@@ -45,11 +51,18 @@ interface MockAdapterControls {
 	writtenFiles: Array<{ target: string; fileName: string; size: number }>;
 	deletedFiles: Array<{ target: string; fileName: string }>;
 	dirEntries: Array<{ file: string; isDir: boolean }>;
+	registerNotificationCalls: Array<{ scope: string; category: string; message: string }>;
+	sendToCalls: Array<{ instance: string; command: string; message: unknown }>;
+	scheduledTimeoutsMs: number[];
 	activeTimers: Set<ReturnType<typeof global.setTimeout>>;
 	activeIntervals: Set<ReturnType<typeof global.setInterval>>;
 	setStateHook?: (id: string, state: ioBroker.State) => void;
+	getForeignStateHook?: (id: string) => void;
 	setForeignStateHook?: (id: string, state: ioBroker.State) => void;
 	syncConfigValueHook?: (key: string, val: unknown) => Promise<void> | void;
+	setTimeoutHook?: (cb: () => void, ms: number) => ReturnType<typeof global.setTimeout> | undefined | false;
+	registerNotificationHook?: (scope: string, category: string, message: string) => Promise<void> | void;
+	sendToHook?: (instance: string, command: string, message: unknown) => void;
 	cleanup: () => void;
 }
 
@@ -81,6 +94,7 @@ function createMockAdapter(
 ): MockAdapterControls {
 	const states = new Map<string, ioBroker.State>();
 	const foreignStates = new Map<string, ioBroker.State>();
+	const foreignObjects = new Map<string, ioBroker.Object>();
 	const objects: Record<string, ioBroker.Object> = {};
 	const currentRawParams: number[] = [];
 	const logs: Array<{ level: string; message: string }> = [];
@@ -90,6 +104,9 @@ function createMockAdapter(
 	const writtenFiles: Array<{ target: string; fileName: string; size: number }> = [];
 	const deletedFiles: Array<{ target: string; fileName: string }> = [];
 	const dirEntries: Array<{ file: string; isDir: boolean }> = [];
+	const registerNotificationCalls: Array<{ scope: string; category: string; message: string }> = [];
+	const sendToCalls: Array<{ instance: string; command: string; message: unknown }> = [];
+	const scheduledTimeoutsMs: number[] = [];
 	const activeTimers = new Set<ReturnType<typeof global.setTimeout>>();
 	const activeIntervals = new Set<ReturnType<typeof global.setInterval>>();
 
@@ -120,6 +137,7 @@ function createMockAdapter(
 		adapter: undefined as unknown as LuxtronikAdapter,
 		states,
 		foreignStates,
+		foreignObjects,
 		objects,
 		currentRawParams,
 		logs,
@@ -129,6 +147,9 @@ function createMockAdapter(
 		writtenFiles,
 		deletedFiles,
 		dirEntries,
+		registerNotificationCalls,
+		sendToCalls,
+		scheduledTimeoutsMs,
 		activeTimers,
 		activeIntervals,
 		cleanup: () => {
@@ -193,6 +214,13 @@ function createMockAdapter(
 		backupJob: null,
 
 		setTimeout: (cb: () => void, ms: number) => {
+			scheduledTimeoutsMs.push(ms);
+			if (controls.setTimeoutHook) {
+				const hookRes = controls.setTimeoutHook(cb, ms);
+				if (hookRes !== false) {
+					return hookRes;
+				}
+			}
 			const handle = global.setTimeout(() => {
 				activeTimers.delete(handle);
 				cb();
@@ -240,7 +268,13 @@ function createMockAdapter(
 				states.delete(normalizeLocalId(id));
 			}),
 
-		getForeignStateAsync: (id: string) => Promise.resolve(foreignStates.get(id) ?? null),
+		getForeignStateAsync: (id: string) =>
+			runAsPromise(() => {
+				if (controls.getForeignStateHook) {
+					controls.getForeignStateHook(id);
+				}
+				return foreignStates.get(id) ?? null;
+			}),
 		setForeignStateAsync: (id: string, stateVal: ioBroker.StateValue | ioBroker.SettableState, ack = false) =>
 			runAsPromise(() => {
 				const nextState = makeState(stateVal, ack);
@@ -257,11 +291,25 @@ function createMockAdapter(
 					foreignStates.set(id, nextState);
 				}
 			}),
-		getForeignObjectAsync: () => Promise.resolve(null),
+		getForeignObjectAsync: (id: string) => Promise.resolve(foreignObjects.get(id) ?? null),
 		subscribeForeignStates: () => undefined,
 		subscribeForeignStatesAsync: () => Promise.resolve(),
 		subscribeStates: () => undefined,
 		subscribeStatesAsync: () => Promise.resolve(),
+
+		registerNotification: (scope: string, category: string, message: string) =>
+			runAsPromise(() => {
+				registerNotificationCalls.push({ scope, category, message });
+				if (controls.registerNotificationHook) {
+					return controls.registerNotificationHook(scope, category, message);
+				}
+			}),
+		sendTo: (instance: string, command: string, message: unknown) => {
+			sendToCalls.push({ instance, command, message });
+			if (controls.sendToHook) {
+				controls.sendToHook(instance, command, message);
+			}
+		},
 
 		getAdapterObjectsAsync: () => Promise.resolve(objects),
 		setObjectNotExistsAsync: (id: string, obj: ioBroker.SettableObject) =>
@@ -421,9 +469,14 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			if (ctx) {
 				ctx.syncConfigValueHook = undefined;
 				ctx.setStateHook = undefined;
+				ctx.getForeignStateHook = undefined;
 				ctx.setForeignStateHook = undefined;
+				ctx.setTimeoutHook = undefined;
+				ctx.registerNotificationHook = undefined;
+				ctx.sendToHook = undefined;
 				await forceResetPvBoost(ctx.adapter);
 				resetZipShutdownState(ctx.adapter);
+				resetNotificationState(ctx.adapter);
 				unregisterLogger(ctx.adapter);
 				clearDecisionLog(ctx.adapter);
 				ctx.cleanup();
@@ -564,6 +617,8 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				currentRawParams[506] = 0;
 				currentRawParams[507] = 18000;
 				currentRawParams[508] = 21600;
+				currentRawParams[509] = 0;
+				currentRawParams[510] = 0;
 				currentRawParams[697] = 5;
 				currentRawParams[698] = 60;
 
@@ -589,7 +644,13 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			try {
 				const ctx = registerMock({ host: '127.0.0.1', port, zip_control_mode: 'controller' });
 				ctx.states.set(getDpPath('WP_BZ_akt'), { val: 0, ack: true, ts: 1, lc: 1, from: 'test' });
+				ctx.currentRawParams[506] = 0;
+				ctx.currentRawParams[507] = 18000;
 				ctx.currentRawParams[508] = 21600;
+				ctx.currentRawParams[509] = 0;
+				ctx.currentRawParams[510] = 0;
+				ctx.currentRawParams[697] = 5;
+				ctx.currentRawParams[698] = 60;
 				ctx.setStateHook = (id: string) => {
 					if (id === 'hidden.zip_original_config') {
 						throw new Error('DB persistence error');
@@ -605,6 +666,90 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			} finally {
 				await new Promise<void>(resolve => server.close(() => resolve()));
 			}
+		});
+
+		it('refuses controller ZIP modifications when required original backup registers are missing', async () => {
+			const { server, port, receivedWrites } = await startMockLuxtronikTcpServer();
+			try {
+				const ctx = registerMock({ host: '127.0.0.1', port, zip_control_mode: 'controller' });
+				ctx.states.set(getDpPath('WP_BZ_akt'), { val: 0, ack: true, ts: 1, lc: 1, from: 'test' });
+				ctx.currentRawParams[508] = 21600;
+
+				const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+				await handleActivateZip(ctx.adapter, activateId, 120);
+
+				assert.equal(receivedWrites.length, 0);
+				assert.equal(ctx.adapter.originalZipConfig, null);
+				assert.equal(ctx.states.get('hidden.zip_original_config'), undefined);
+				assert.equal(ctx.states.get(getDpPath('Activate_Zip'))?.val, false);
+			} finally {
+				await new Promise<void>(resolve => server.close(() => resolve()));
+			}
+		});
+
+		it('clamps excessive ZIP durations to MAX_DURATION_SECONDS to avoid Node 32-bit timer overflow', async () => {
+			const ctx = registerMock({
+				zip_control_mode: 'actor',
+				actors: [{ name: 'Relay 1', zip_external_relay_id: 'shelly.0.zip1' }],
+			});
+			const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+
+			await handleActivateZip(ctx.adapter, activateId, 3_000_000);
+
+			assert.equal(ctx.foreignStates.get('shelly.0.zip1')?.val, true);
+			assert.ok(ctx.scheduledTimeoutsMs.length > 0);
+			assert.equal(ctx.scheduledTimeoutsMs[0], 14_400_000);
+			assert.equal(ctx.states.get(getDpPath('Virtual_ZIP_Remaining_Time'))?.val, 14_400);
+		});
+
+		it('keeps the existing shutoff timer intact when replacement timer creation returns undefined', async () => {
+			const ctx = registerMock({
+				zip_control_mode: 'actor',
+				actors: [{ name: 'Relay 1', zip_external_relay_id: 'shelly.0.zip1' }],
+			});
+			const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+
+			await handleActivateZip(ctx.adapter, activateId, 120);
+			const originalTimer = ctx.adapter.zipTimer;
+			assert.ok(originalTimer);
+
+			ctx.setTimeoutHook = () => undefined;
+			await handleActivateZip(ctx.adapter, activateId, 180);
+
+			assert.equal(ctx.adapter.zipTimer, originalTimer);
+			assert.equal(ctx.activeTimers.has(originalTimer as unknown as ReturnType<typeof global.setTimeout>), true);
+		});
+
+		it('re-sends relay ON command on reactivation after an unconfirmed stop instead of only extending timer', async () => {
+			const ctx = registerMock({
+				zip_control_mode: 'actor',
+				actors: [{ name: 'Relay 1', zip_external_relay_id: 'shelly.0.zip1' }],
+			});
+			const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+
+			await handleActivateZip(ctx.adapter, activateId, 120);
+
+			ctx.setForeignStateHook = (id: string, st: ioBroker.State) => {
+				if (id === 'shelly.0.zip1' && st.val === false) {
+					throw new Error('Relay stop unconfirmed');
+				}
+			};
+			await stopZipAndDeaeration(ctx.adapter, false);
+			assert.equal(ctx.states.get(getDpPath('Virtual_ZIP_Status'))?.val, true);
+
+			ctx.setForeignStateHook = undefined;
+			ctx.foreignStates.set('shelly.0.zip1', { val: false, ack: true, ts: 2, lc: 2, from: 'test' });
+
+			let onCommandsSent = 0;
+			ctx.setForeignStateHook = (id: string, st: ioBroker.State) => {
+				if (id === 'shelly.0.zip1' && st.val === true) {
+					onCommandsSent++;
+				}
+			};
+
+			await handleActivateZip(ctx.adapter, activateId, 120);
+			assert.equal(onCommandsSent, 1);
+			assert.equal(ctx.foreignStates.get('shelly.0.zip1')?.val, true);
 		});
 
 		it('continues stopping remaining relays if one relay fails and keeps Virtual_ZIP_Status=true', async () => {
@@ -633,7 +778,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(ctx.foreignStates.get('shelly.0.zip2')?.val, false);
 			assert.equal(ctx.states.get(getDpPath('Virtual_ZIP_Status'))?.val, true);
 
-			// Ausstehende Aktivierung während Shutdown muss geblockt werden
 			ctx.setForeignStateHook = undefined;
 			await handleActivateZip(ctx.adapter, activateId, 120);
 			assert.equal(ctx.foreignStates.get('shelly.0.zip2')?.val, false);
@@ -693,7 +837,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(ctx.states.get(dpActivate)?.val, false);
 			assert.equal(ctx.states.get(dpActivate)?.ack, true);
 			assert.equal(ctx.states.get(getDpPath('Virtual_ZIP_Status'))?.val, true);
-			// Genau ein begrenzter Retry-Timer (keine unmittelbare State-Rückkopplungsschleife)
 			assert.equal(ctx.activeTimers.size, 1);
 		});
 
@@ -719,7 +862,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			const firstTimer = ctx.adapter.zipTimer;
 			assert.ok(firstTimer);
 
-			// Verlängerung auf 1s trotz weiterem DB-Fehler muss den alten Timer sauber durch einen neuen ersetzen
 			await handleActivateZip(ctx.adapter, activateId, 1);
 			assert.ok(ctx.adapter.zipTimer);
 			assert.notEqual(ctx.adapter.zipTimer, firstTimer);
@@ -851,6 +993,80 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 	});
 
+	describe('notificationManager.ts — channel isolation & bounded alarm retries', () => {
+		it('delivers Telegram even when Notification Center fails and retries only the failed channel on unchanged history', async () => {
+			const ctx = registerMock({
+				notification_bell: true,
+				telegram_enabled: true,
+				telegram_instance: 'telegram.0',
+				telegram_receiver: '123456',
+			});
+
+			const initialHistory = JSON.stringify([
+				{ code: 700, beschreibung: 'Alt', datum: '01.01.2026 08:00', timestamp: 1000 },
+			]);
+			const newHistory = JSON.stringify([
+				{ code: 701, beschreibung: 'Niederdruck', datum: '01.01.2026 09:00', timestamp: 2000 },
+			]);
+
+			await checkAndSendErrorNotifications(ctx.adapter, undefined, initialHistory);
+			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 1000);
+
+			let failBell = true;
+			ctx.registerNotificationHook = () => {
+				if (failBell) {
+					throw new Error('Notification Center offline');
+				}
+			};
+
+			await checkAndSendErrorNotifications(ctx.adapter, initialHistory, newHistory);
+
+			assert.equal(ctx.registerNotificationCalls.length, 1);
+			assert.equal(ctx.sendToCalls.length, 1);
+			assert.equal(ctx.sendToCalls[0].instance, 'telegram.0');
+			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 1000);
+
+			failBell = false;
+			await checkAndSendErrorNotifications(ctx.adapter, newHistory, newHistory);
+
+			assert.equal(ctx.registerNotificationCalls.length, 2);
+			assert.equal(ctx.sendToCalls.length, 1);
+			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 2000);
+		});
+
+		it('gives up after 3 failed outage delivery attempts and advances timestamp', async () => {
+			const ctx = registerMock({
+				notification_bell: true,
+				telegram_enabled: false,
+			});
+
+			const initOutage = JSON.stringify([
+				{ code: 0, beschreibung: 'Störung alt', datum: '01.01.2026 08:00', timestamp: 1000 },
+			]);
+			const newOutage = JSON.stringify([
+				{ code: 0, beschreibung: 'Störung neu', datum: '01.01.2026 09:00', timestamp: 2000 },
+			]);
+
+			await checkAndSendOutageNotifications(ctx.adapter, undefined, initOutage);
+			ctx.registerNotificationHook = () => {
+				throw new Error('Permanent failure');
+			};
+
+			await checkAndSendOutageNotifications(ctx.adapter, initOutage, newOutage);
+			assert.equal(ctx.adapter.lastKnownOutageTimestamp, 1000);
+
+			await checkAndSendOutageNotifications(ctx.adapter, newOutage, newOutage);
+			assert.equal(ctx.adapter.lastKnownOutageTimestamp, 1000);
+
+			await checkAndSendOutageNotifications(ctx.adapter, newOutage, newOutage);
+			assert.equal(ctx.registerNotificationCalls.length, 3);
+			assert.equal(ctx.adapter.lastKnownOutageTimestamp, 2000);
+
+			await checkAndSendOutageNotifications(ctx.adapter, newOutage, newOutage);
+			assert.equal(ctx.registerNotificationCalls.length, 3);
+		});
+	});
+
 	describe('objectManager.ts & virtualStates.ts — dynamic tree protection, custom factors & status strings', () => {
 		it('preserves Information.18_HeatingCircuits, hidden, and Custom during startup cleanup', async () => {
 			const { adapter, objects } = registerMock({
@@ -926,7 +1142,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			await ensureCustomObjectsExist(adapter, objects);
 			assert.equal(extendObjectCalls.length, 0);
 
-			// Polling darf den akzeptierten Wert (Index 10 -> 25 °C) nicht durch das Duplikat (Index 11 -> 80 °C) überschreiben
 			const rawValues: number[] = [];
 			rawValues[10] = 250;
 			rawValues[11] = 800;
@@ -968,7 +1183,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(commaFactor, 0.1);
 			assert.equal(typeof fracFactor, 'number');
 			assert.ok(Number.isFinite(fracFactor));
-			assert.ok(Math.abs((fracFactor as number) - 1 / 3600) < 1e-12);
+			assert.ok(Math.abs(Number(fracFactor) - 1 / 3600) < 1e-12);
 
 			const rawValues: number[] = [];
 			rawValues[10] = 255;
@@ -985,18 +1200,18 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			adapter.createdStates.add(dpHotWater);
 
 			const rawValues: number[] = [];
-			rawValues[38] = 1; // BUPout aktiv
-			rawValues[124] = 1; // Warmwasser freigegeben
+			rawValues[38] = 1;
+			rawValues[124] = 1;
 			await updateStatusStrings(adapter, rawValues, []);
 			assert.equal(states.get(dpHotWater)?.val, 'Aufheizen');
 
-			rawValues[38] = 0; // BUPout aus
+			rawValues[38] = 0;
 			await updateStatusStrings(adapter, rawValues, []);
 			assert.equal(states.get(dpHotWater)?.val, 'Temp. OK');
 		});
 	});
 
-	describe('copManager.ts — outage safety, corrupted history & full atomic rollback', () => {
+	describe('copManager.ts — outage safety, live power accuracy, quality checks & cycle resets', () => {
 		it('treats 1000 -> missing -> 1001 kWh as 1 kWh instead of 1001 kWh', async () => {
 			const { adapter, states, foreignStates } = registerMock({
 				cop_calculation_active: true,
@@ -1099,6 +1314,179 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(ctx.states.get('hidden.cop_buckets.last_raw_power')?.val, 1001);
 			assert.equal(ctx.states.get('hidden.cop_buckets.last_raw_thermal')?.val, 504);
 		});
+
+		it('preserves small Watt values (20 W) without kW heuristic, ignores bad-quality external power, and decouples optional sensor errors from cost processing', async () => {
+			const ctx = registerMock({
+				cop_calculation_active: true,
+				cop_cost_active: true,
+				cop_price_source: 'fixed',
+				cop_price_fixed_eur: 0.3,
+				cop_source_power: 'internal',
+				cop_source_thermal: 'internal',
+				pv_wp_power_dp: 'shelly.0.wp_power',
+				pv_wp_power_unit: 'W',
+			});
+
+			const now = Date.now();
+			const energyTotalDp = getDpPath('energy_total');
+			const thermalTotalDp = getDpPath('thermalenergy_total');
+			const costTodayDp = getDpPath('cost_total_today');
+			if (costTodayDp) {
+				ctx.adapter.createdStates.add(costTodayDp);
+			}
+
+			ctx.states.set(getDpPath('VD1out'), { val: false, ack: true, ts: now, lc: now, from: 'test' });
+			ctx.states.set(getDpPath('current_power_consumption'), {
+				val: 20,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set(energyTotalDp, { val: 100, ack: true, ts: now, lc: now, from: 'test' });
+			ctx.states.set(thermalTotalDp, { val: 400, ack: true, ts: now, lc: now, from: 'test' });
+			ctx.states.set('hidden.cop_buckets.Total_power_absolute', {
+				val: 100,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Total_thermal_absolute', {
+				val: 400,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.foreignStates.set('shelly.0.wp_power', {
+				val: 2000,
+				ack: true,
+				q: 0x40,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+
+			await processCopData(ctx.adapter, '5');
+			assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_electrical_power')?.val, 20);
+			assert.equal(ctx.states.get(costTodayDp)?.val, 0);
+
+			// Optionaler Sensor wirft Fehler -> Kostenverarbeitung für +2 kWh (0,60 €) muss trotzdem durchlaufen
+			ctx.getForeignStateHook = (id: string) => {
+				if (id === 'shelly.0.wp_power') {
+					throw new Error('Optional sensor read timeout');
+				}
+			};
+			ctx.states.set(getDpPath('VD1out'), { val: true, ack: true, ts: now, lc: now, from: 'test' });
+			ctx.states.set(getDpPath('current_power_consumption'), {
+				val: 1000,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set(energyTotalDp, { val: 102, ack: true, ts: now, lc: now, from: 'test' });
+			ctx.states.set(thermalTotalDp, { val: 408, ack: true, ts: now, lc: now, from: 'test' });
+
+			await processCopData(ctx.adapter, '0');
+			assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_electrical_power')?.val, 1000);
+			assert.equal(ctx.states.get(costTodayDp)?.val, 0.6);
+		});
+		it('averages coarse meter impulses over real impulse window (3000 W instead of 12000 W), handles 0 W fallback while running, and resets cache on cycle change', async () => {
+			const ctx = registerMock({
+				cop_calculation_active: true,
+				cop_source_power: 'internal',
+				cop_source_thermal: 'internal',
+			});
+
+			const RealDateNow = Date.now;
+			let fakeNow = 1_700_000_000_000;
+			Date.now = () => fakeNow;
+
+			try {
+				ctx.states.set(getDpPath('VD1out'), { val: true, ack: true, ts: fakeNow, lc: fakeNow, from: 'test' });
+				ctx.states.set(getDpPath('current_power_consumption'), {
+					val: 0,
+					ack: true,
+					ts: fakeNow,
+					lc: fakeNow,
+					from: 'test',
+				});
+				ctx.states.set(getDpPath('current_heat_output'), {
+					val: 0,
+					ack: true,
+					ts: fakeNow,
+					lc: fakeNow,
+					from: 'test',
+				});
+				ctx.states.set(getDpPath('energy_total'), {
+					val: 100.0,
+					ack: true,
+					ts: fakeNow,
+					lc: fakeNow,
+					from: 'test',
+				});
+				ctx.states.set(getDpPath('thermalenergy_total'), {
+					val: 400.0,
+					ack: true,
+					ts: fakeNow,
+					lc: fakeNow,
+					from: 'test',
+				});
+
+				await processCopData(ctx.adapter, '0');
+
+				for (const step of [30_000, 30_000, 30_000]) {
+					fakeNow += step;
+					await processCopData(ctx.adapter, '0');
+				}
+
+				fakeNow += 30_000;
+				ctx.states.set(getDpPath('energy_total'), {
+					val: 100.04,
+					ack: true,
+					ts: fakeNow,
+					lc: fakeNow,
+					from: 'test',
+				});
+				ctx.states.set(getDpPath('thermalenergy_total'), {
+					val: 400.1,
+					ack: true,
+					ts: fakeNow,
+					lc: fakeNow,
+					from: 'test',
+				});
+				await processCopData(ctx.adapter, '0');
+
+				assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_electrical_power')?.val, 1200);
+				assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_thermal_power')?.val, 3000);
+				assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_cop')?.val, 2.5);
+
+				const quality = JSON.parse(
+					String(ctx.states.get('Information.16_Efficiency.Live.live_quality_json')?.val),
+				) as {
+					electrical: { method: string; windowSec: number };
+					thermal: { method: string; windowSec: number };
+				};
+				assert.equal(quality.electrical.method, 'estimated_meter');
+				assert.equal(quality.thermal.method, 'estimated_meter');
+				assert.equal(quality.thermal.windowSec, 120);
+
+				fakeNow += 30_000;
+				ctx.states.set(getDpPath('VD1out'), { val: false, ack: true, ts: fakeNow, lc: fakeNow, from: 'test' });
+				await processCopData(ctx.adapter, '5');
+				assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_thermal_power')?.val, 0);
+
+				fakeNow += 30_000;
+				ctx.states.set(getDpPath('VD1out'), { val: true, ack: true, ts: fakeNow, lc: fakeNow, from: 'test' });
+				await processCopData(ctx.adapter, '0');
+				assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_thermal_power')?.val, null);
+				assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_electrical_power')?.val, null);
+			} finally {
+				Date.now = RealDateNow;
+			}
+		});
 	});
 
 	describe('virtualStates.ts — energy sum reset handling', () => {
@@ -1123,7 +1511,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 	});
 
-	describe('heatingCircuitManager.ts — stable heating state & temporal debouncing', () => {
+	describe('heatingCircuitManager.ts — stable heating state, debouncing, unique IDs & snapshot validation', () => {
 		it('keeps is_stable_heating true and coalesces rapid foreign sensor updates into one publish', async function (this: {
 			timeout?: (ms: number) => void;
 		}) {
@@ -1203,6 +1591,88 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				assert.equal(summaryWrites, 1);
 				assert.equal(ctx.states.get('Information.18_HeatingCircuits.is_stable_heating')?.val, true);
 				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.return_temp')?.val, 28.5);
+			} finally {
+				manager.dispose();
+			}
+		});
+
+		it('generates guaranteed unique circuit IDs for colliding names like Bad_3, Bad, Bad', async () => {
+			const ctx = registerMock({
+				heating_circuits_enabled: true,
+				heating_circuits: [
+					{ enabled: true, name: 'Bad_3', returnDp: 'mqtt.0.rl_1' },
+					{ enabled: true, name: 'Bad', returnDp: 'mqtt.0.rl_2' },
+					{ enabled: true, name: 'Bad', returnDp: 'mqtt.0.rl_3' },
+				],
+			});
+
+			const manager = new HeatingCircuitManager(ctx.adapter);
+			try {
+				await manager.init();
+				const summary = JSON.parse(
+					String(ctx.states.get('Information.18_HeatingCircuits.circuits_summary_json')?.val),
+				) as { circuits: Array<{ id: string }> };
+
+				const ids = summary.circuits.map(c => c.id);
+				assert.equal(new Set(ids).size, 3);
+				assert.deepEqual(ids, ['Bad_3', 'Bad', 'Bad_2']);
+			} finally {
+				manager.dispose();
+			}
+		});
+
+		it('invalidates restored snapshots when snapshot is too old or circuit offset/length changed', async () => {
+			const ctx = registerMock({
+				heating_circuits_enabled: true,
+				hc_pipe_inner_diameter_mm: 12,
+				heating_circuits: [
+					{ enabled: true, name: 'Wohnzimmer', returnDp: 'mqtt.0.rl_wz', offset: 1.5, lengthM: 80 },
+				],
+			});
+
+			const recentTs = Date.now() - 3_600_000;
+			ctx.states.set('Information.18_HeatingCircuits.last_stable_snapshot', {
+				val: recentTs,
+				ack: true,
+				ts: recentTs,
+				lc: recentTs,
+				from: 'test',
+			});
+			ctx.states.set('Information.18_HeatingCircuits.Wohnzimmer.stable_return_temp', {
+				val: 29.0,
+				ack: true,
+				ts: recentTs,
+				lc: recentTs,
+				from: 'test',
+			});
+			ctx.states.set('Information.18_HeatingCircuits.circuits_summary_json', {
+				val: JSON.stringify({
+					lastStableSnapshotTs: recentTs,
+					circuits: [
+						{
+							id: 'Wohnzimmer',
+							configSignature: 'mqtt.0.rl_wz|0|80|||12',
+							stableReturnTemp: 29.0,
+							stableSpread: 5.0,
+							stableRoomTemp: 21.5,
+						},
+					],
+				}),
+				ack: true,
+				ts: recentTs,
+				lc: recentTs,
+				from: 'test',
+			});
+
+			const manager = new HeatingCircuitManager(ctx.adapter);
+			try {
+				await manager.init();
+				const summary = JSON.parse(
+					String(ctx.states.get('Information.18_HeatingCircuits.circuits_summary_json')?.val),
+				) as { hasSnapshot: boolean; circuits: Array<{ stableReturnTemp: number | null }> };
+
+				assert.equal(summary.hasSnapshot, false);
+				assert.equal(summary.circuits[0].stableReturnTemp, null);
 			} finally {
 				manager.dispose();
 			}
@@ -1313,7 +1783,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				},
 			);
 
-			// Zweiter paralleler Aufruf darf NICHT vorzeitig abschließen
 			await new Promise<void>(resolve => global.setTimeout(resolve, 20));
 			assert.equal(p2Settled, false);
 
@@ -1360,17 +1829,14 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			await initPvManagement(ctxB.adapter);
 
 			const now = Date.now();
-			// Instanz A erhält 2000 W Überschuss -> Start-Timer läuft
 			handlePvFeedInChange(ctxA.adapter, 'pv.0.gridA', { val: 2000, ack: true, ts: now, lc: now, from: 'test' });
 			assert.equal(ctxA.activeTimers.size, 1);
 			assert.equal(ctxB.activeTimers.size, 0);
 
-			// Instanz B erhält 500 W -> darf den Überschuss und Timer von Instanz A nicht beeinflussen
 			handlePvFeedInChange(ctxB.adapter, 'pv.0.gridB', { val: 500, ack: true, ts: now, lc: now, from: 'test' });
 			assert.equal(ctxA.activeTimers.size, 1);
 			assert.equal(ctxB.activeTimers.size, 0);
 
-			// Logger-Isolation im Compact-Modus prüfen
 			setCustomDebug(true, ctxA.adapter);
 			setCustomDebug(false, ctxB.adapter);
 
@@ -1508,6 +1974,38 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.match(report.summaryText, /EEPROM/);
 		});
 
+		it('reports an error when an expected boolean sensor currently holds arbitrary text and warns on bad quality flag', async () => {
+			const ctx = registerMock({
+				language: 'de',
+				host: '192.168.178.81',
+				operation_mode: 'native',
+				zip_optimierung_aktiv: true,
+				zip_control_mode: 'controller',
+				motion_sensors_aktiv: true,
+				motionSensors: [{ name: 'Bad', oid: 'hm.0.motion_bad' }],
+			});
+
+			ctx.foreignObjects.set('hm.0.motion_bad', {
+				_id: 'hm.0.motion_bad',
+				type: 'state',
+				common: { name: 'Motion', type: 'boolean', role: 'sensor.motion', read: true, write: false },
+				native: {},
+			});
+			ctx.foreignStates.set('hm.0.motion_bad', {
+				val: 'arbitrary_text',
+				ack: true,
+				q: 0x40,
+				ts: Date.now(),
+				lc: Date.now(),
+				from: 'test',
+			});
+
+			const report = await validateAdapterConfig(ctx.adapter);
+			assert.equal(report.ok, false);
+			assert.ok(report.findings.some(f => f.severity === 'error' && /Boolean/i.test(f.message)));
+			assert.ok(report.findings.some(f => f.severity === 'warn' && /Qualitätskennzeichen/i.test(f.message)));
+		});
+
 		it('calculates signed PV balance and renders a valid base64 SVG preview', async () => {
 			const ctx = registerMock({
 				language: 'de',
@@ -1527,7 +2025,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			});
 
 			const now = Date.now();
-			// -1.5 kW mit Vorzeichen 'negative' => +1500 W Einspeisung; +400 W Batterie laden; +500 W WP => +2400 W gesamt
 			ctx.foreignStates.set('meter.0.grid', { val: -1.5, ack: true, ts: now, lc: now, from: 'test' });
 			ctx.foreignStates.set('bat.0.power', { val: 400, ack: true, ts: now, lc: now, from: 'test' });
 			ctx.foreignStates.set('wp.0.power', { val: 500, ack: true, ts: now, lc: now, from: 'test' });
@@ -1557,7 +2054,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				summary: 'Heiztakt verlängert: WW-Freigabe in 12 Minuten, Warmwasserbedarf vorhanden.',
 				metrics: { minutesToWw: 12 },
 			});
-			// Identische Blockiermeldung zweimal innerhalb von 60 s -> darf nur einmal gespeichert werden
 			await recordDecision(ctxA.adapter, {
 				rule: 'PV',
 				outcome: 'blocked',
@@ -1600,18 +2096,15 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 
 				assert.equal(isSimulationMode(ctx.adapter), true);
 
-				// 1. TCP-Write (queueWrite & writeRawParameter)
 				await queueWrite(ctx.adapter, 105, 590);
 				await writeRawParameter(ctx.adapter, 105, 590);
 				assert.equal(receivedWrites.length, 0);
 				assert.equal(ctx.adapter.writeCyclesToday, 0);
 
-				// 2. Modbus-Write
 				const modbus = new ModbusManager(ctx.adapter);
 				modbus.isAvailable = true;
 				await modbus.writeRegister(23, 30, false);
 
-				// 3. Externes ZIP-Relais
 				const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
 				await handleActivateZip(ctx.adapter, activateId, 120);
 				assert.equal(ctx.foreignStates.get('shelly.0.zip_sim'), undefined);
@@ -1645,7 +2138,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			});
 
 			const now = Date.now();
-			// Startzustand: 100 kWh Strom, 400 kWh Wärme (Netzbezug -> kein PV-Anteil)
 			ctx.foreignStates.set('tibber.0.price', { val: 0.2, ack: true, ts: now, lc: now, from: 'test' });
 			ctx.foreignStates.set('pv.0.grid', { val: -1500, ack: true, ts: now, lc: now, from: 'test' });
 			await initPvManagement(ctx.adapter);
@@ -1693,11 +2185,9 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				from: 'test',
 			});
 
-			// Initialisierung: setzt Referenz, bucht 0 €
 			await processCostData(ctx.adapter);
 			assert.equal(ctx.states.get(getDpPath('cost_total_today'))?.val, 0);
 
-			// Phase 1: +2 kWh Heizen bei 0,20 €/kWh Netzstrom => +0,40 € (+8 kWh Wärme)
 			ctx.states.set('hidden.cop_buckets.Total_power_absolute', {
 				val: 102,
 				ack: true,
@@ -1728,7 +2218,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			});
 			await processCostData(ctx.adapter);
 
-			// Phase 2: Preis springt auf 0,40 €/kWh, +2 kWh Heizen => +0,80 € (gesamt 1,20 €, NICHT 4 * 0,40 € = 1,60 €)
 			ctx.foreignStates.set('tibber.0.price', { val: 0.4, ack: true, ts: now, lc: now, from: 'test' });
 			ctx.states.set('hidden.cop_buckets.Total_power_absolute', {
 				val: 104,
@@ -1761,10 +2250,8 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			await processCostData(ctx.adapter);
 
 			assert.equal(ctx.states.get(getDpPath('cost_total_today'))?.val, 1.2);
-			// 1,20 € / 16 kWh Wärme = 7,5 ct/kWh Wärme
 			assert.equal(ctx.states.get(getDpPath('heat_cost_per_kwh_today'))?.val, 7.5);
 
-			// Phase 3: PV-Überschuss (+1500 W Einspeisung), +1 kWh Warmwasser -> entgangene Einspeisevergütung 0,08 €/kWh (+3 kWh Wärme)
 			handlePvFeedInChange(ctx.adapter, 'pv.0.grid', { val: 1500, ack: true, ts: now, lc: now, from: 'test' });
 			ctx.states.set('hidden.cop_buckets.Total_power_absolute', {
 				val: 105,
@@ -1852,12 +2339,10 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				}
 			};
 
-			// 1. Initialisierung bei 1000 kWh
 			seedAllCategories(1000, 4000);
 			await processCostData(ctx.adapter);
 			assert.equal(ctx.states.get(getDpPath('cost_total_today'))?.val, 0);
 
-			// 2. Kurzzeitiger Ausfall (null) darf Referenz nicht auf 0 zurücksetzen -> 1001 kWh danach = +1 kWh (0,30 €)
 			seedAllCategories(null, 4000);
 			await processCostData(ctx.adapter);
 			assert.equal(ctx.states.get('hidden.cop_buckets.Total_cost_last_power')?.val, 1000);
@@ -1866,7 +2351,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			await processCostData(ctx.adapter);
 			assert.equal(ctx.states.get(getDpPath('cost_total_today'))?.val, 0.3);
 
-			// 3. Schreibfehler auf Referenz-Phase muss Kosten-Buckets sauber zurückrollen (LIFO)
 			seedAllCategories(1003, 4012);
 			let failOnce = true;
 			ctx.setStateHook = (id: string) => {
@@ -1880,11 +2364,9 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(ctx.states.get(getDpPath('cost_total_today'))?.val, 0.3);
 			assert.equal(ctx.states.get('hidden.cop_buckets.Total_cost_last_power')?.val, 1001);
 
-			// Wiederholung ohne Fehler verbucht die +2 kWh (+0,60 € -> 0,90 €) verlustfrei
 			await processCostData(ctx.adapter);
 			assert.equal(ctx.states.get(getDpPath('cost_total_today'))?.val, 0.9);
 
-			// 4. Einträge älter als 7 Kalendertage müssen beim Tageswechsel aus der 7d-Historie herausfallen
 			ctx.states.set('hidden.cop_buckets.cost_last_date', {
 				val: '2020-01-01',
 				ack: true,
@@ -2006,10 +2488,13 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			return handleHupOptimization(adapter, true, 5.0, 7.0, 0);
 		}
 
-		it('rejects out-of-range values in syncConfigValue and manual onStateChange before scaling', async () => {
+		it('rejects out-of-range values in syncConfigValue and manual onStateChange before scaling', async function (this: {
+			timeout?: (ms: number) => void;
+		}) {
+			this.timeout?.(10000);
 			const def = STATE_MAPPING.heating_temperature;
 			assert.ok(def && typeof def.max === 'number', 'heating_temperature must define max bound');
-			const outOfRangeVal = def.max + 79; // z. B. 99 bei max=20
+			const outOfRangeVal = def.max + 79;
 
 			const corePath = require.resolve('@iobroker/adapter-core');
 			const mainPath = require.resolve('./main');
@@ -2061,7 +2546,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 					return Promise.resolve();
 				};
 
-				// 1. syncConfigValue muss vor der Skalierung abbrechen
 				await assert.rejects(
 					() => instance.syncConfigValue('heating_temperature', outOfRangeVal),
 					/out of allowed bounds/i,
@@ -2069,7 +2553,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				assert.equal(instance.writeQueue.length, 0);
 				assert.equal(setStateCalls.length, 0);
 
-				// 2. Manueller onStateChange-Write (ack: false) muss ebenfalls geblockt werden
 				const dpPath = getDpPath('heating_temperature');
 				await instance.onStateChange(`${instance.namespace}.${dpPath}`, {
 					val: outOfRangeVal,

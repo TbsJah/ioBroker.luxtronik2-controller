@@ -24,9 +24,27 @@ module.exports = __toCommonJS(heatingCircuitManager_exports);
 const BASE_FOLDER = "Information.18_HeatingCircuits";
 const SENSOR_DEBOUNCE_MS = 300;
 const SENSOR_MAX_DEBOUNCE_WAIT_MS = 1e3;
+const DEFAULT_SNAPSHOT_MAX_AGE_DAYS = 14;
+const RESERVED_CIRCUIT_SLUGS_LOWER = /* @__PURE__ */ new Set(["manifolds"]);
 function toSlug(name, fallbackPrefix, index) {
   const cleaned = (name || `${fallbackPrefix}_${index + 1}`).trim().replace(/ä/gi, "ae").replace(/ö/gi, "oe").replace(/ü/gi, "ue").replace(/ß/g, "ss").replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
   return cleaned || `${fallbackPrefix}_${index + 1}`;
+}
+function resolveUniqueSlug(explicitId, name, fallbackPrefix, index, usedLower, reservedLower) {
+  const preferredRaw = typeof explicitId === "string" && explicitId.trim() !== "" ? explicitId.trim() : name;
+  const base = toSlug(preferredRaw, fallbackPrefix, index);
+  const isTaken = (candidate2) => {
+    const lower = candidate2.toLowerCase();
+    return usedLower.has(lower) || Boolean(reservedLower == null ? void 0 : reservedLower.has(lower));
+  };
+  let candidate = base;
+  let suffix = 2;
+  while (isTaken(candidate)) {
+    candidate = `${base}_${suffix}`;
+    suffix++;
+  }
+  usedLower.add(candidate.toLowerCase());
+  return candidate;
 }
 function normKey(name) {
   return (name || "").trim().toLowerCase();
@@ -58,6 +76,15 @@ function resolveFlowDivisor(unit) {
     return 60;
   }
   return 1;
+}
+function buildManifoldConfigSignature(cfg) {
+  var _a, _b, _c;
+  return `${(_a = cfg.supplyDp) != null ? _a : ""}|${(_b = cfg.offset) != null ? _b : 0}|${(_c = cfg.flowDp) != null ? _c : ""}`;
+}
+function buildCircuitConfigSignature(cfg, manifold, innerDiaMm) {
+  var _a, _b, _c, _d, _e;
+  const mSig = manifold ? `${manifold.key}:${(_a = manifold.cfg.supplyDp) != null ? _a : ""}:${(_b = manifold.cfg.offset) != null ? _b : 0}` : "";
+  return [cfg.returnDp, (_c = cfg.offset) != null ? _c : 0, (_d = cfg.lengthM) != null ? _d : 0, (_e = cfg.roomTempDp) != null ? _e : "", mSig, innerDiaMm].join("|");
 }
 class HeatingCircuitManager {
   adapter;
@@ -129,7 +156,7 @@ class HeatingCircuitManager {
    * Initialisiert Datenpunkte und Fremd-State-Abonnements bei aktivierter Option.
    */
   async init() {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
     this.disposed = false;
     const cfg = this.adapter.config;
     if (cfg.heating_circuits_enabled !== true) {
@@ -154,11 +181,13 @@ class HeatingCircuitManager {
     this.flowDivisorById.clear();
     this.lastPublishedValues.clear();
     this.lastIsHeatingNow = false;
+    this.lastStableSnapshotTs = 0;
     this.stableSupplyTemp = null;
     this.stableWpReturnTemp = null;
     this.stableTotalFlowLpm = null;
+    const innerDiaMm = Math.max(6, Math.min(32, (_a = toNumber(cfg.hc_pipe_inner_diameter_mm)) != null ? _a : 12));
     const rawManifolds = Array.isArray(cfg.heating_manifolds) ? cfg.heating_manifolds : [];
-    const usedManifoldSlugs = /* @__PURE__ */ new Set();
+    const usedManifoldSlugsLower = /* @__PURE__ */ new Set();
     for (let i = 0; i < rawManifolds.length; i++) {
       const m = rawManifolds[i];
       if (!m || typeof m.name !== "string" || m.name.trim() === "") {
@@ -169,20 +198,19 @@ class HeatingCircuitManager {
       if (this.manifoldByKey.has(key)) {
         continue;
       }
-      let slug = toSlug(cleanName, "manifold", i);
-      if (usedManifoldSlugs.has(slug)) {
-        slug = `${slug}_${i + 1}`;
-      }
-      usedManifoldSlugs.add(slug);
+      const slug = resolveUniqueSlug(m.id, cleanName, "manifold", i, usedManifoldSlugsLower);
+      const normalizedManifoldCfg = {
+        id: slug,
+        name: cleanName,
+        supplyDp: ((_b = m.supplyDp) == null ? void 0 : _b.trim()) || "",
+        offset: (_c = toNumber(m.offset)) != null ? _c : 0,
+        flowDp: ((_d = m.flowDp) == null ? void 0 : _d.trim()) || ""
+      };
       const mRuntime = {
         id: slug,
         key,
-        cfg: {
-          name: cleanName,
-          supplyDp: ((_a = m.supplyDp) == null ? void 0 : _a.trim()) || "",
-          offset: (_b = toNumber(m.offset)) != null ? _b : 0,
-          flowDp: ((_c = m.flowDp) == null ? void 0 : _c.trim()) || ""
-        },
+        configSignature: buildManifoldConfigSignature(normalizedManifoldCfg),
+        cfg: normalizedManifoldCfg,
         rawSupply: null,
         rawFlow: null,
         stableSupply: null,
@@ -202,31 +230,30 @@ class HeatingCircuitManager {
         this.watchedManifoldFlowIds.set(mRuntime.cfg.flowDp, fList);
       }
     }
-    const usedSlugs = /* @__PURE__ */ new Set();
+    const usedSlugsLower = /* @__PURE__ */ new Set();
     for (let i = 0; i < activeList.length; i++) {
       const c = activeList[i];
-      let slug = toSlug(c.name, "circuit", i);
-      if (usedSlugs.has(slug) || slug.toLowerCase() === "manifolds") {
-        slug = `${slug}_${i + 1}`;
-      }
-      usedSlugs.add(slug);
+      const slug = resolveUniqueSlug(c.id, c.name, "circuit", i, usedSlugsLower, RESERVED_CIRCUIT_SLUGS_LOWER);
       const rawManifoldName = typeof c.manifold === "string" ? c.manifold.trim() : "";
       const mKey = normKey(rawManifoldName);
       const matchedManifold = mKey ? this.manifoldByKey.get(mKey) : void 0;
+      const normalizedCircuitCfg = {
+        ...c,
+        id: slug,
+        manifold: rawManifoldName,
+        returnDp: c.returnDp.trim(),
+        roomTempDp: ((_e = c.roomTempDp) == null ? void 0 : _e.trim()) || "",
+        offset: (_f = toNumber(c.offset)) != null ? _f : 0,
+        lengthM: (_g = toNumber(c.lengthM)) != null ? _g : 0,
+        currentFlowLpm: (_h = toNumber(c.currentFlowLpm)) != null ? _h : 0,
+        roomTarget: (_i = toNumber(c.roomTarget)) != null ? _i : 0
+      };
       const runtime = {
         id: slug,
         manifoldKey: mKey,
         manifoldName: matchedManifold ? matchedManifold.cfg.name : rawManifoldName,
-        cfg: {
-          ...c,
-          manifold: rawManifoldName,
-          returnDp: c.returnDp.trim(),
-          roomTempDp: ((_d = c.roomTempDp) == null ? void 0 : _d.trim()) || "",
-          offset: (_e = toNumber(c.offset)) != null ? _e : 0,
-          lengthM: (_f = toNumber(c.lengthM)) != null ? _f : 0,
-          currentFlowLpm: (_g = toNumber(c.currentFlowLpm)) != null ? _g : 0,
-          roomTarget: (_h = toNumber(c.roomTarget)) != null ? _h : 0
-        },
+        configSignature: buildCircuitConfigSignature(normalizedCircuitCfg, matchedManifold, innerDiaMm),
+        cfg: normalizedCircuitCfg,
         rawReturn: null,
         rawRoom: null,
         stableReturn: null,
@@ -259,7 +286,7 @@ class HeatingCircuitManager {
       try {
         if (flowSensorIds.has(foreignId) && typeof this.adapter.getForeignObjectAsync === "function") {
           const fObj = await this.adapter.getForeignObjectAsync(foreignId);
-          const divisor = resolveFlowDivisor((_i = fObj == null ? void 0 : fObj.common) == null ? void 0 : _i.unit);
+          const divisor = resolveFlowDivisor((_j = fObj == null ? void 0 : fObj.common) == null ? void 0 : _j.unit);
           this.flowDivisorById.set(foreignId, divisor);
           if (divisor === 60) {
             this.adapter.log.info(
@@ -289,6 +316,7 @@ class HeatingCircuitManager {
    *
    * @param id - Vollständige ioBroker-State-ID
    * @param state - Neuer State
+   * @returns true, wenn der State zu einem überwachten Heizkreis-Sensor gehörte
    */
   async handleForeignStateChange(id, state) {
     if (this.disposed || this.circuits.length === 0 || !state) {
@@ -333,6 +361,7 @@ class HeatingCircuitManager {
    * während Poll-Zyklen und Initialisierung sofort flushen und wartende Sensor-Aufrufe mitauflösen.
    *
    * @param immediate - Bei true wird ohne Debounce-Wartezeit sofort neu berechnet
+   * @returns Promise, das nach Abschluss der zugehörigen Neuberechnung auflöst
    */
   scheduleRecalculate(immediate = false) {
     if (this.disposed) {
@@ -402,6 +431,8 @@ class HeatingCircuitManager {
   }
   /**
    * Führt `recalculateAndPublish` exklusiv aus und stößt bei Bedarf exakt einen Sammel-Folgelauf an.
+   *
+   * @returns Promise, das nach Abschluss des aktuellen bzw. Sammel-Folgelaufs auflöst
    */
   runSerializedRecalculate() {
     if (this.disposed) {
@@ -469,6 +500,7 @@ class HeatingCircuitManager {
    *
    * @param id - Fremde State-ID
    * @param state - ioBroker-State
+   * @returns true, wenn mindestens ein Sensor zugeordnet war
    */
   applyForeignValue(id, state) {
     var _a;
@@ -514,6 +546,7 @@ class HeatingCircuitManager {
    * Liefert die effektive Live-Vorlauftemperatur für einen Heizkreis (Verteiler-Fühler oder WP-Vorlauf).
    *
    * @param c - Laufzeit-Objekt des Heizkreises
+   * @returns Effektive Vorlauftemperatur in °C oder null
    */
   getEffectiveSupplyForCircuit(c) {
     var _a;
@@ -684,6 +717,7 @@ class HeatingCircuitManager {
       const entry = {
         id: c.id,
         name: c.cfg.name || c.id,
+        configSignature: c.configSignature,
         manifold: c.manifoldName,
         lengthM,
         waterVolumeL,
@@ -755,6 +789,7 @@ class HeatingCircuitManager {
     }
     const manifoldSummaries = [];
     const seenManifoldKeys = /* @__PURE__ */ new Set();
+    const usedSummaryManifoldIdsLower = new Set(this.manifolds.map((m) => m.id.toLowerCase()));
     const buildManifoldEntry = (id, key, name, mRuntime) => {
       var _a2, _b2, _c2, _d2;
       const groupCircuits = summary.filter((e) => normKey(e.manifold) === key);
@@ -785,6 +820,7 @@ class HeatingCircuitManager {
       return {
         id,
         name,
+        configSignature: mRuntime == null ? void 0 : mRuntime.configSignature,
         supplyTemp: mSupply,
         stableSupplyTemp: mStableSupply,
         hasDedicatedSupplySensor: hasDedicated,
@@ -815,12 +851,12 @@ class HeatingCircuitManager {
         writes.push(this.publishStateIfChanged(`${mBase}.avg_return_temp`, mEntry.avgReturnTemp));
       }
     }
-    for (const c of this.circuits) {
+    for (let i = 0; i < this.circuits.length; i++) {
+      const c = this.circuits[i];
       if (c.manifoldKey && !seenManifoldKeys.has(c.manifoldKey)) {
         seenManifoldKeys.add(c.manifoldKey);
-        manifoldSummaries.push(
-          buildManifoldEntry(toSlug(c.manifoldName, "group", 0), c.manifoldKey, c.manifoldName)
-        );
+        const groupId = resolveUniqueSlug(void 0, c.manifoldName, "group", i, usedSummaryManifoldIdsLower);
+        manifoldSummaries.push(buildManifoldEntry(groupId, c.manifoldKey, c.manifoldName));
       }
     }
     const elapsedMin = this.heatingStartTs !== null ? roundTo(Math.max(0, (now - this.heatingStartTs) / 6e4), 1) : 0;
@@ -883,6 +919,7 @@ class HeatingCircuitManager {
    * @param roomDev - Abweichung der Raumtemperatur zur Zieltemperatur (K)
    * @param targetSpread - Konfigurierte Ziel-Spreizung (K)
    * @param hasValidHydraulicBasis - True, wenn ein stabiler Snapshot oder aktiver stabiler Heiztakt vorliegt
+   * @returns Statuscode und Klartext-Empfehlung
    */
   evaluateCircuit(devToAvg, spread, roomDev, targetSpread, hasValidHydraulicBasis) {
     if (devToAvg === null && roomDev === null) {
@@ -937,10 +974,15 @@ class HeatingCircuitManager {
     return { status: "ok", recommendation: "Hydraulisch ausgeglichen" };
   }
   /**
-   * Stellt den zuletzt gespeicherten stabilen Snapshot inkl. Kopf- und Verteilerdaten nach einem Neustart wieder her.
+   * Stellt den zuletzt gespeicherten stabilen Snapshot inkl. Kopf- und Verteilerdaten nach einem Neustart
+   * wieder her, sofern Alter und Konfigurations-Signatur (Sensoren, Offsets, Kreislängen) noch passen.
    */
   async restorePreviousSnapshots() {
+    var _a;
     try {
+      const cfg = this.adapter.config;
+      const maxAgeDays = Math.max(1, (_a = toNumber(cfg.hc_snapshot_max_age_days)) != null ? _a : DEFAULT_SNAPSHOT_MAX_AGE_DAYS);
+      const maxAgeMs = maxAgeDays * 864e5;
       const [tsState, summaryState] = await Promise.all([
         this.adapter.getStateAsync(`${BASE_FOLDER}.last_stable_snapshot`),
         this.adapter.getStateAsync(`${BASE_FOLDER}.circuits_summary_json`)
@@ -949,48 +991,77 @@ class HeatingCircuitManager {
       if (ts && ts > 0) {
         this.lastStableSnapshotTs = ts;
       }
+      let parsedSummary = null;
       if (typeof (summaryState == null ? void 0 : summaryState.val) === "string" && summaryState.val.trim() !== "") {
         try {
           const parsed = JSON.parse(summaryState.val);
-          const prevTs = toNumber(parsed.lastStableSnapshotTs);
-          if (prevTs && prevTs > 0 && this.lastStableSnapshotTs <= 0) {
-            this.lastStableSnapshotTs = prevTs;
-          }
-          this.stableSupplyTemp = toNumber(parsed.stableSupplyTemp);
-          this.stableWpReturnTemp = toNumber(parsed.stableWpReturnTemp);
-          this.stableTotalFlowLpm = toNumber(parsed.stableTotalFlowLpm);
-          if (Array.isArray(parsed.manifolds)) {
-            for (const pm of parsed.manifolds) {
-              const mKey = normKey(pm == null ? void 0 : pm.name);
-              const mRuntime = mKey ? this.manifoldByKey.get(mKey) : void 0;
-              if (mRuntime) {
-                mRuntime.stableSupply = toNumber(pm.stableSupplyTemp);
-                mRuntime.stableSupplyDropVsWp = toNumber(pm.stableSupplyDropVsWp);
-              }
-            }
-          }
-          if (Array.isArray(parsed.circuits)) {
-            const byId = /* @__PURE__ */ new Map();
-            for (const pc of parsed.circuits) {
-              if (pc && typeof pc.id === "string") {
-                byId.set(pc.id, pc);
-              }
-            }
-            for (const c of this.circuits) {
-              const pc = byId.get(c.id);
-              if (pc) {
-                c.stableReturn = toNumber(pc.stableReturnTemp);
-                c.stableSpread = toNumber(pc.stableSpread);
-                c.stableRoom = toNumber(pc.stableRoomTemp);
-              }
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            parsedSummary = parsed;
+            const prevTs = toNumber(parsed.lastStableSnapshotTs);
+            if (prevTs && prevTs > 0 && this.lastStableSnapshotTs <= 0) {
+              this.lastStableSnapshotTs = prevTs;
             }
           }
         } catch {
         }
       }
+      if (this.lastStableSnapshotTs > 0 && Date.now() - this.lastStableSnapshotTs > maxAgeMs) {
+        this.adapter.log.info(
+          `[HeatingCircuits] Discarding stale snapshot older than ${maxAgeDays} day(s); waiting for next stable heating cycle.`
+        );
+        this.lastStableSnapshotTs = 0;
+        return;
+      }
+      const invalidatedCircuitIds = /* @__PURE__ */ new Set();
+      if (parsedSummary) {
+        this.stableSupplyTemp = toNumber(parsedSummary.stableSupplyTemp);
+        this.stableWpReturnTemp = toNumber(parsedSummary.stableWpReturnTemp);
+        this.stableTotalFlowLpm = toNumber(parsedSummary.stableTotalFlowLpm);
+        if (Array.isArray(parsedSummary.manifolds)) {
+          for (const pm of parsedSummary.manifolds) {
+            const mKey = normKey(pm == null ? void 0 : pm.name);
+            const mRuntime = mKey ? this.manifoldByKey.get(mKey) : void 0;
+            if (!mRuntime) {
+              continue;
+            }
+            if (typeof pm.configSignature === "string" && pm.configSignature !== "" && pm.configSignature !== mRuntime.configSignature) {
+              this.adapter.log.info(
+                `[HeatingCircuits] Manifold '${mRuntime.cfg.name}' configuration changed; invalidating previous manifold snapshot.`
+              );
+              continue;
+            }
+            mRuntime.stableSupply = toNumber(pm.stableSupplyTemp);
+            mRuntime.stableSupplyDropVsWp = toNumber(pm.stableSupplyDropVsWp);
+          }
+        }
+        if (Array.isArray(parsedSummary.circuits)) {
+          const byId = /* @__PURE__ */ new Map();
+          for (const pc of parsedSummary.circuits) {
+            if (pc && typeof pc.id === "string") {
+              byId.set(pc.id, pc);
+            }
+          }
+          for (const c of this.circuits) {
+            const pc = byId.get(c.id);
+            if (!pc) {
+              continue;
+            }
+            if (typeof pc.configSignature === "string" && pc.configSignature !== "" && pc.configSignature !== c.configSignature) {
+              invalidatedCircuitIds.add(c.id);
+              this.adapter.log.info(
+                `[HeatingCircuits] Circuit '${c.cfg.name || c.id}' configuration changed (sensor/offset/length); invalidating previous snapshot.`
+              );
+              continue;
+            }
+            c.stableReturn = toNumber(pc.stableReturnTemp);
+            c.stableSpread = toNumber(pc.stableSpread);
+            c.stableRoom = toNumber(pc.stableRoomTemp);
+          }
+        }
+      }
       await Promise.all(
         this.circuits.map(async (c) => {
-          if (c.stableReturn !== null && c.stableSpread !== null) {
+          if (invalidatedCircuitIds.has(c.id) || c.stableReturn !== null && c.stableSpread !== null) {
             return;
           }
           const base = `${BASE_FOLDER}.${c.id}`;

@@ -30,6 +30,18 @@ const decreaseStreakByAdapter = /* @__PURE__ */ new WeakMap();
 const livePowerTrackByAdapter = /* @__PURE__ */ new WeakMap();
 const COP_CATEGORIES = ["Total", "Heating", "HotWater", "Cooling"];
 const RESET_CONFIRM_POLLS = 3;
+const EXTERNAL_LIVE_MAX_AGE_MS = 3e5;
+const DERIVED_MIN_WINDOW_SEC = 5;
+const DERIVED_MAX_WINDOW_SEC = 1800;
+const DERIVED_HOLD_MS = 6e5;
+function createEmptyDerivedChannel(anchorTs = 0) {
+  return {
+    lastImpulseTs: anchorTs,
+    derivedW: null,
+    derivedTs: 0,
+    windowSec: 0
+  };
+}
 function getEnsuredObjects(adapter) {
   let set = ensuredObjectsByAdapter.get(adapter);
   if (!set) {
@@ -46,8 +58,14 @@ function getDecreaseStreakMap(adapter) {
   }
   return map;
 }
+function hasGoodQuality(state) {
+  if (!state) {
+    return false;
+  }
+  return state.q === void 0 || state.q === 0;
+}
 function readFiniteNumber(state) {
-  if (!state || state.val === null || state.val === void 0 || state.val === "") {
+  if (!state || !hasGoodQuality(state) || state.val === null || state.val === void 0 || state.val === "") {
     return null;
   }
   if (typeof state.val === "number") {
@@ -63,6 +81,13 @@ function readFiniteMeter(state) {
   const num = readFiniteNumber(state);
   return num !== null && num >= 0 ? num : null;
 }
+function getMappedUnit(mappingKey) {
+  if (!Object.prototype.hasOwnProperty.call(import_stateMapping.STATE_MAPPING, mappingKey)) {
+    return "W";
+  }
+  const entry = import_stateMapping.STATE_MAPPING[mappingKey];
+  return typeof (entry == null ? void 0 : entry.unit) === "string" && entry.unit.trim() !== "" ? entry.unit.trim() : "W";
+}
 async function getMappedStateSafe(adapter, mappingKey) {
   if (!Object.prototype.hasOwnProperty.call(import_stateMapping.STATE_MAPPING, mappingKey)) {
     return null;
@@ -77,20 +102,111 @@ async function getMappedStateSafe(adapter, mappingKey) {
     return null;
   }
 }
-function normalizeToWatts(raw, unitHint) {
+async function getForeignStateSafe(adapter, oid, label) {
+  const cleanOid = oid.trim();
+  if (!cleanOid) {
+    return null;
+  }
+  try {
+    return await adapter.getForeignStateAsync(cleanOid);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    (0, import_logger.writeLog)(`[COP] Optional external sensor '${label}' (${cleanOid}) failed: ${msg}`, "warn", adapter);
+    return null;
+  }
+}
+function normalizeToWatts(raw, unit) {
   if (raw === null || !Number.isFinite(raw) || raw < 0) {
     return null;
   }
   if (raw === 0) {
     return 0;
   }
-  if (unitHint === "kW") {
+  if (unit.trim().toLowerCase() === "kw") {
     return Math.round(raw * 1e3);
   }
-  if (unitHint === "W") {
-    return Math.round(raw);
+  return Math.round(raw);
+}
+async function readReliableExternalPowerW(adapter, oid, unit, nowMs) {
+  const cleanOid = oid.trim();
+  if (!cleanOid) {
+    return { watts: null, ageSec: null };
   }
-  return Math.round(raw < 30 ? raw * 1e3 : raw);
+  const extState = await getForeignStateSafe(adapter, cleanOid, "pv_wp_power_dp");
+  if (!extState) {
+    return { watts: null, ageSec: null };
+  }
+  if (!hasGoodQuality(extState)) {
+    (0, import_logger.writeLog)(
+      `[COP] Ignoring external power sensor '${cleanOid}' due to bad quality flag q=${String(extState.q)}.`,
+      "debug",
+      adapter
+    );
+    return { watts: null, ageSec: null };
+  }
+  let ageSec = null;
+  if (typeof extState.ts === "number" && Number.isFinite(extState.ts) && extState.ts > 0) {
+    const ageMs = Math.max(0, nowMs - extState.ts);
+    ageSec = Math.round(ageMs / 1e3);
+    if (ageMs > EXTERNAL_LIVE_MAX_AGE_MS) {
+      (0, import_logger.writeLog)(
+        `[COP] Ignoring stale external power sensor '${cleanOid}' (age ${ageSec}s > ${EXTERNAL_LIVE_MAX_AGE_MS / 1e3}s).`,
+        "debug",
+        adapter
+      );
+      return { watts: null, ageSec };
+    }
+  }
+  const watts = normalizeToWatts(readFiniteMeter(extState), unit);
+  return { watts, ageSec };
+}
+async function readLiveTelemetrySnapshot(adapter, bzVal) {
+  const [vd1State, zw1State, heatOutState, powerOutState, flowRateState, spreadState, supplyState, returnState] = await Promise.all([
+    getMappedStateSafe(adapter, "VD1out"),
+    getMappedStateSafe(adapter, "ZW1out"),
+    getMappedStateSafe(adapter, "current_heat_output"),
+    getMappedStateSafe(adapter, "current_power_consumption"),
+    getMappedStateSafe(adapter, "heat_amount_flow_rate"),
+    getMappedStateSafe(adapter, "spreizung_vorlauf_ruecklauf"),
+    getMappedStateSafe(adapter, "temperature_supply"),
+    getMappedStateSafe(adapter, "temperature_return")
+  ]);
+  const vd1 = (vd1State == null ? void 0 : vd1State.val) === true || (vd1State == null ? void 0 : vd1State.val) === 1 || String(vd1State == null ? void 0 : vd1State.val).toLowerCase() === "true";
+  const zw1 = (zw1State == null ? void 0 : zw1State.val) === true || (zw1State == null ? void 0 : zw1State.val) === 1 || String(zw1State == null ? void 0 : zw1State.val).toLowerCase() === "true";
+  return {
+    vd1,
+    zw1,
+    isRunning: vd1 || zw1,
+    isDefrost: bzVal === "4",
+    isCooling: bzVal === "7",
+    heatOutState,
+    powerOutState,
+    flowRateState,
+    spreadState,
+    supplyState,
+    returnState
+  };
+}
+function updateDerivedPowerChannel(channel, deltaKwh, nowMs, minW, maxW) {
+  if (deltaKwh > 0) {
+    if (channel.lastImpulseTs > 0) {
+      const elapsedSec = (nowMs - channel.lastImpulseTs) / 1e3;
+      if (elapsedSec >= DERIVED_MIN_WINDOW_SEC && elapsedSec <= DERIVED_MAX_WINDOW_SEC) {
+        const avgW = deltaKwh * 36e5 / elapsedSec;
+        if (Number.isFinite(avgW) && avgW >= minW && avgW <= maxW) {
+          channel.derivedW = Math.round(avgW);
+          channel.derivedTs = nowMs;
+          channel.windowSec = Math.round(elapsedSec);
+        }
+      }
+    }
+    channel.lastImpulseTs = nowMs;
+  }
+  const isFresh = channel.derivedW !== null && channel.derivedTs > 0 && nowMs - channel.derivedTs <= DERIVED_HOLD_MS;
+  return {
+    watts: isFresh ? channel.derivedW : null,
+    windowSec: isFresh ? channel.windowSec : null
+  };
 }
 function parseHistory7d(rawVal, historyId, adapter) {
   if (rawVal === null || rawVal === void 0 || rawVal === "") {
@@ -150,7 +266,7 @@ async function ensureLiveEfficiencyObjects(adapter) {
     common: { name: "Live Efficiency & Power" },
     native: {}
   });
-  const defs = [
+  const numericDefs = [
     {
       id: "Information.16_Efficiency.Live.live_thermal_power",
       name: { en: "Current Thermal Power", de: "Thermische Leistung aktuell" },
@@ -176,7 +292,7 @@ async function ensureLiveEfficiencyObjects(adapter) {
       role: "value"
     }
   ];
-  for (const d of defs) {
+  for (const d of numericDefs) {
     await ensureCopObject(adapter, d.id, {
       type: "state",
       common: {
@@ -191,6 +307,19 @@ async function ensureLiveEfficiencyObjects(adapter) {
     });
     adapter.createdStates.add(d.id);
   }
+  const qualityId = "Information.16_Efficiency.Live.live_quality_json";
+  await ensureCopObject(adapter, qualityId, {
+    type: "state",
+    common: {
+      name: { en: "Live Power Source Quality", de: "Quellenqualit\xE4t Live-Leistung" },
+      type: "string",
+      role: "json",
+      read: true,
+      write: false
+    },
+    native: {}
+  });
+  adapter.createdStates.add(qualityId);
 }
 async function planMeterDelta(adapter, id, currentVal) {
   var _a;
@@ -306,56 +435,112 @@ async function executeAtomicBookingsAndCommit(adapter, bookings, plans) {
     throw err;
   }
 }
-async function updateLiveEfficiencyStates(adapter, bzVal, deltaPowerW, deltaThermalW) {
-  var _a, _b;
+async function updateLiveEfficiencyStates(adapter, snapshot, derivedElec, derivedThermal, nowMs) {
+  var _a, _b, _c, _d, _e;
   const config = adapter.config;
   await ensureLiveEfficiencyObjects(adapter);
-  const [vd1State, zw1State, heatOutState, powerOutState, flowRateState, spreadState, supplyState, returnState] = await Promise.all([
-    getMappedStateSafe(adapter, "VD1out"),
-    getMappedStateSafe(adapter, "ZW1out"),
-    getMappedStateSafe(adapter, "current_heat_output"),
-    getMappedStateSafe(adapter, "current_power_consumption"),
-    getMappedStateSafe(adapter, "heat_amount_flow_rate"),
-    getMappedStateSafe(adapter, "spreizung_vorlauf_ruecklauf"),
-    getMappedStateSafe(adapter, "temperature_supply"),
-    getMappedStateSafe(adapter, "temperature_return")
-  ]);
-  const vd1 = (vd1State == null ? void 0 : vd1State.val) === true || (vd1State == null ? void 0 : vd1State.val) === 1 || String(vd1State == null ? void 0 : vd1State.val).toLowerCase() === "true";
-  const zw1 = (zw1State == null ? void 0 : zw1State.val) === true || (zw1State == null ? void 0 : zw1State.val) === 1 || String(zw1State == null ? void 0 : zw1State.val).toLowerCase() === "true";
-  const isDefrost = bzVal === "4";
-  const isCooling = bzVal === "7";
-  const isRunning = vd1 || zw1;
-  let extWpPowerW = null;
-  if (config.pv_wp_power_dp) {
-    const extState = await adapter.getForeignStateAsync(String(config.pv_wp_power_dp).trim());
-    extWpPowerW = normalizeToWatts(readFiniteMeter(extState), config.pv_wp_power_unit === "kW" ? "kW" : "W");
+  const { isRunning, isDefrost, isCooling } = snapshot;
+  let extWpPower = { watts: null, ageSec: null };
+  if (typeof config.pv_wp_power_dp === "string" && config.pv_wp_power_dp.trim() !== "") {
+    const extUnit = config.pv_wp_power_unit === "kW" ? "kW" : "W";
+    extWpPower = await readReliableExternalPowerW(adapter, config.pv_wp_power_dp, extUnit, nowMs);
   }
-  const elecW = (_a = extWpPowerW != null ? extWpPowerW : normalizeToWatts(readFiniteMeter(powerOutState))) != null ? _a : isRunning && deltaPowerW > 0 ? Math.round(deltaPowerW) : 0;
-  let thermalW = 0;
-  if (isRunning && !isDefrost) {
-    const directHeatW = normalizeToWatts(readFiniteMeter(heatOutState));
+  const internalElecW = normalizeToWatts(
+    readFiniteMeter(snapshot.powerOutState),
+    getMappedUnit("current_power_consumption")
+  );
+  const internalElecAgeSec = typeof ((_a = snapshot.powerOutState) == null ? void 0 : _a.ts) === "number" && snapshot.powerOutState.ts > 0 ? Math.max(0, Math.round((nowMs - snapshot.powerOutState.ts) / 1e3)) : null;
+  let elecW = null;
+  let elecQuality = { source: "none", method: "unknown", windowSec: null, ageSec: null };
+  if (extWpPower.watts !== null && (!isRunning || extWpPower.watts > 0)) {
+    elecW = extWpPower.watts;
+    elecQuality = {
+      source: "external_power_dp",
+      method: "measured",
+      windowSec: null,
+      ageSec: extWpPower.ageSec
+    };
+  } else if (internalElecW !== null && (!isRunning || internalElecW > 0)) {
+    elecW = internalElecW;
+    elecQuality = {
+      source: "current_power_consumption",
+      method: "measured",
+      windowSec: null,
+      ageSec: internalElecAgeSec
+    };
+  } else if (isRunning && derivedElec.watts !== null && derivedElec.watts > 0) {
+    elecW = derivedElec.watts;
+    elecQuality = {
+      source: "energy_meter_delta",
+      method: "estimated_meter",
+      windowSec: derivedElec.windowSec,
+      ageSec: 0
+    };
+  } else if (!isRunning) {
+    elecW = (_c = (_b = extWpPower.watts) != null ? _b : internalElecW) != null ? _c : 0;
+    elecQuality = {
+      source: extWpPower.watts !== null ? "external_power_dp" : internalElecW !== null ? "current_power_consumption" : "idle",
+      method: extWpPower.watts !== null || internalElecW !== null ? "measured" : "unknown",
+      windowSec: null,
+      ageSec: extWpPower.watts !== null ? extWpPower.ageSec : internalElecAgeSec
+    };
+  }
+  let thermalW = null;
+  let thermalQuality = { source: "none", method: "unknown", windowSec: null, ageSec: null };
+  if (!isRunning || isDefrost) {
+    thermalW = 0;
+    thermalQuality = {
+      source: isDefrost ? "defrost" : "idle",
+      method: "measured",
+      windowSec: null,
+      ageSec: 0
+    };
+  } else {
+    const directHeatW = normalizeToWatts(
+      readFiniteMeter(snapshot.heatOutState),
+      getMappedUnit("current_heat_output")
+    );
+    const directHeatAgeSec = typeof ((_d = snapshot.heatOutState) == null ? void 0 : _d.ts) === "number" && snapshot.heatOutState.ts > 0 ? Math.max(0, Math.round((nowMs - snapshot.heatOutState.ts) / 1e3)) : null;
     if (directHeatW !== null && directHeatW > 0) {
       thermalW = directHeatW;
-    } else if (deltaThermalW > 0) {
-      thermalW = Math.round(deltaThermalW);
+      thermalQuality = {
+        source: "current_heat_output",
+        method: "measured",
+        windowSec: null,
+        ageSec: directHeatAgeSec
+      };
+    } else if (derivedThermal.watts !== null && derivedThermal.watts > 0) {
+      thermalW = derivedThermal.watts;
+      thermalQuality = {
+        source: "thermal_meter_delta",
+        method: "estimated_meter",
+        windowSec: derivedThermal.windowSec,
+        ageSec: 0
+      };
     } else {
-      const flowLph = readFiniteMeter(flowRateState);
-      const supplyT = readFiniteNumber(supplyState);
-      const returnT = readFiniteNumber(returnState);
-      const spreadK = (_b = readFiniteNumber(spreadState)) != null ? _b : supplyT !== null && returnT !== null ? supplyT - returnT : null;
+      const flowLph = readFiniteMeter(snapshot.flowRateState);
+      const supplyT = readFiniteNumber(snapshot.supplyState);
+      const returnT = readFiniteNumber(snapshot.returnState);
+      const spreadK = (_e = readFiniteNumber(snapshot.spreadState)) != null ? _e : supplyT !== null && returnT !== null ? supplyT - returnT : null;
       if (flowLph !== null && flowLph >= 200 && flowLph <= 3e3 && spreadK !== null) {
         const effectiveDeltaK = isCooling ? -spreadK : spreadK;
         if (effectiveDeltaK >= 0.5 && effectiveDeltaK <= 12) {
           const calcW = Math.round(flowLph * 1.163 * effectiveDeltaK);
           if (calcW >= 200 && calcW <= 25e3) {
             thermalW = calcW;
+            thermalQuality = {
+              source: "hydraulic_flow_spread",
+              method: "estimated_hydraulic",
+              windowSec: null,
+              ageSec: 0
+            };
           }
         }
       }
     }
   }
-  let liveCop = 0;
-  if (isRunning && !isDefrost && thermalW > 0 && elecW > 50) {
+  let liveCop = !isRunning || isDefrost ? 0 : null;
+  if (isRunning && !isDefrost && thermalW !== null && thermalW > 0 && elecW !== null && elecW > 50) {
     const ratio = Math.round(thermalW / elecW * 100) / 100;
     if (ratio > 0 && ratio <= 15) {
       liveCop = ratio;
@@ -375,6 +560,12 @@ async function updateLiveEfficiencyStates(adapter, bzVal, deltaPowerW, deltaTher
       lifetimeJaz = Math.round(yearVal * 100) / 100;
     }
   }
+  const qualityPayload = JSON.stringify({
+    updatedAt: nowMs,
+    isRunning,
+    electrical: elecQuality,
+    thermal: thermalQuality
+  });
   await Promise.all([
     adapter.setStateChangedAsync("Information.16_Efficiency.Live.live_thermal_power", {
       val: thermalW,
@@ -391,8 +582,26 @@ async function updateLiveEfficiencyStates(adapter, bzVal, deltaPowerW, deltaTher
     adapter.setStateChangedAsync("Information.16_Efficiency.Live.lifetime_jaz", {
       val: lifetimeJaz,
       ack: true
+    }),
+    adapter.setStateChangedAsync("Information.16_Efficiency.Live.live_quality_json", {
+      val: qualityPayload,
+      ack: true
     })
   ]);
+}
+async function runLiveAndCostPipelines(adapter, snapshot, derivedElec, derivedThermal, nowMs) {
+  try {
+    await updateLiveEfficiencyStates(adapter, snapshot, derivedElec, derivedThermal, nowMs);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    (0, import_logger.writeLog)(`[COP] Fehler bei der Live-Leistungsberechnung: ${msg}`, "error", adapter);
+  }
+  try {
+    await (0, import_costManager.processCostData)(adapter);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    (0, import_logger.writeLog)(`[COP] Fehler beim Aufruf der Kostenberechnung: ${msg}`, "error", adapter);
+  }
 }
 async function processCopData(adapter, bzVal) {
   var _a;
@@ -403,6 +612,7 @@ async function processCopData(adapter, bzVal) {
   try {
     (0, import_logger.writeLog)(`COP Manager gestartet. Modus: ${bzVal}`, "debug", adapter);
     await ensureLiveEfficiencyObjects(adapter);
+    const now = Date.now();
     const isExternalPower = config.cop_source_power === "external" && Boolean(config.cop_oid_power_total);
     const isExternalThermal = config.cop_source_thermal === "external" && Boolean(config.cop_oid_thermal_total);
     const powerSourceSignature = isExternalPower ? `external:${String(config.cop_oid_power_total)}` : "internal";
@@ -412,7 +622,7 @@ async function processCopData(adapter, bzVal) {
     let currentPowerWater = null;
     let currentPowerCooling = null;
     if (isExternalPower) {
-      const state = await adapter.getForeignStateAsync(config.cop_oid_power_total);
+      const state = await getForeignStateSafe(adapter, String(config.cop_oid_power_total), "cop_oid_power_total");
       currentPowerTotal = readFiniteMeter(state);
     } else {
       const [sTotal, sHeat, sWater, sCool] = await Promise.all([
@@ -431,7 +641,11 @@ async function processCopData(adapter, bzVal) {
     let currentThermalWater = null;
     let currentThermalCooling = null;
     if (isExternalThermal) {
-      const state = await adapter.getForeignStateAsync(config.cop_oid_thermal_total);
+      const state = await getForeignStateSafe(
+        adapter,
+        String(config.cop_oid_thermal_total),
+        "cop_oid_thermal_total"
+      );
       currentThermalTotal = readFiniteMeter(state);
     } else {
       const [sTotal, sHeat, sWater, sCool] = await Promise.all([
@@ -468,6 +682,7 @@ async function processCopData(adapter, bzVal) {
       { id: rawThermalCoolingId, name: "Last Raw Thermal Cooling", current: currentThermalCooling }
     ];
     const allTrackers = [...powerTrackers, ...thermalTrackers];
+    const telemetrySnapshot = await readLiveTelemetrySnapshot(adapter, bzVal);
     if (!initializedAdapters.has(adapter)) {
       await ensureCopObject(adapter, "hidden", {
         type: "folder",
@@ -550,18 +765,23 @@ async function processCopData(adapter, bzVal) {
       }
       await adapter.setStateChangedAsync(powerSourceId, { val: powerSourceSignature, ack: true });
       await adapter.setStateChangedAsync(thermalSourceId, { val: thermalSourceSignature, ack: true });
+      const initialAnchor = telemetrySnapshot.isRunning ? now : 0;
       livePowerTrackByAdapter.set(adapter, {
-        lastPollTs: Date.now(),
-        elecDerivedW: 0,
-        elecDerivedTs: 0,
-        thermalDerivedW: 0,
-        thermalDerivedTs: 0
+        lastBzVal: bzVal,
+        wasRunning: telemetrySnapshot.isRunning,
+        elec: createEmptyDerivedChannel(initialAnchor),
+        thermal: createEmptyDerivedChannel(initialAnchor)
       });
       initializedAdapters.add(adapter);
       await handleTimeRollover(adapter);
       await ensureInitialSnapshots(adapter);
-      await updateLiveEfficiencyStates(adapter, bzVal, 0, 0);
-      await (0, import_costManager.processCostData)(adapter);
+      await runLiveAndCostPipelines(
+        adapter,
+        telemetrySnapshot,
+        { watts: null, windowSec: null },
+        { watts: null, windowSec: null },
+        now
+      );
       return;
     }
     await handleTimeRollover(adapter);
@@ -678,39 +898,29 @@ async function processCopData(adapter, bzVal) {
     }
     await executeAtomicBookingsAndCommit(adapter, bookings, plans);
     await Promise.all(COP_CATEGORIES.map((cat) => calculateAndWriteCop(adapter, cat)));
-    const now = Date.now();
     const tracker = (_a = livePowerTrackByAdapter.get(adapter)) != null ? _a : {
-      lastPollTs: now,
-      elecDerivedW: 0,
-      elecDerivedTs: 0,
-      thermalDerivedW: 0,
-      thermalDerivedTs: 0
+      lastBzVal: bzVal,
+      wasRunning: telemetrySnapshot.isRunning,
+      elec: createEmptyDerivedChannel(telemetrySnapshot.isRunning ? now : 0),
+      thermal: createEmptyDerivedChannel(telemetrySnapshot.isRunning ? now : 0)
     };
-    const dtSec = (now - tracker.lastPollTs) / 1e3;
-    tracker.lastPollTs = now;
-    const totalPowerDeltaKwh = Math.max(bookPowerTotal, bookPowerCooling);
-    const totalThermalDeltaKwh = Math.max(bookThermalTotal, bookThermalCooling);
-    if (dtSec >= 5 && dtSec <= 900) {
-      if (totalPowerDeltaKwh > 0) {
-        const w = totalPowerDeltaKwh * 36e5 / dtSec;
-        if (w >= 40 && w <= 3e4) {
-          tracker.elecDerivedW = w;
-          tracker.elecDerivedTs = now;
-        }
-      }
-      if (totalThermalDeltaKwh > 0) {
-        const w = totalThermalDeltaKwh * 36e5 / dtSec;
-        if (w >= 100 && w <= 4e4) {
-          tracker.thermalDerivedW = w;
-          tracker.thermalDerivedTs = now;
-        }
-      }
+    let derivedElec = { watts: null, windowSec: null };
+    let derivedThermal = { watts: null, windowSec: null };
+    const modeOrCycleChanged = !telemetrySnapshot.isRunning || !tracker.wasRunning || tracker.lastBzVal !== bzVal;
+    if (modeOrCycleChanged) {
+      const nextAnchor = telemetrySnapshot.isRunning ? now : 0;
+      tracker.elec = createEmptyDerivedChannel(nextAnchor);
+      tracker.thermal = createEmptyDerivedChannel(nextAnchor);
+      tracker.wasRunning = telemetrySnapshot.isRunning;
+      tracker.lastBzVal = bzVal;
+    } else {
+      const totalPowerDeltaKwh = Math.max(bookPowerTotal, bookPowerCooling);
+      const totalThermalDeltaKwh = Math.max(bookThermalTotal, bookThermalCooling);
+      derivedElec = updateDerivedPowerChannel(tracker.elec, totalPowerDeltaKwh, now, 40, 3e4);
+      derivedThermal = updateDerivedPowerChannel(tracker.thermal, totalThermalDeltaKwh, now, 100, 4e4);
     }
     livePowerTrackByAdapter.set(adapter, tracker);
-    const activeElecW = now - tracker.elecDerivedTs <= 6e5 ? tracker.elecDerivedW : 0;
-    const activeThermalW = now - tracker.thermalDerivedTs <= 6e5 ? tracker.thermalDerivedW : 0;
-    await updateLiveEfficiencyStates(adapter, bzVal, activeElecW, activeThermalW);
-    await (0, import_costManager.processCostData)(adapter);
+    await runLiveAndCostPipelines(adapter, telemetrySnapshot, derivedElec, derivedThermal, now);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Fehler bei der COP-Berechnung: ${msg}`, "error", adapter);

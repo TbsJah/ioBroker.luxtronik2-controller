@@ -280,17 +280,11 @@ async function processCostData(adapter) {
     ]);
     const lastDateStr = typeof (lastDateState == null ? void 0 : lastDateState.val) === "string" ? lastDateState.val.trim() : "";
     const absByCategory = {};
-    let hasMissingMeter = false;
     for (let i = 0; i < CATEGORIES.length; i++) {
       const cat = CATEGORIES[i];
-      const powerVal = absValues[i * 2];
-      const thermalVal = absValues[i * 2 + 1];
-      if (powerVal === null || thermalVal === null) {
-        hasMissingMeter = true;
-      }
       absByCategory[cat] = {
-        power: powerVal,
-        thermal: thermalVal
+        power: absValues[i * 2],
+        thermal: absValues[i * 2 + 1]
       };
     }
     const pricingKey = `${pricing.source}|${pricing.gridPriceEurPerKwh}|${pricing.feedInTariffEurPerKwh}|${pricing.pvTariffActive}|${pricing.currentPvShare}|${pricing.pvShareStatus}|${pricing.effectivePriceEurPerKwh}|${pricing.usedFallbackPrice}`;
@@ -301,7 +295,7 @@ async function processCostData(adapter) {
       }
     ).join("|");
     const prevCache = idleCacheByAdapter.get(adapter);
-    if (!hasMissingMeter && prevCache && lastDateStr === todayStr && prevCache.lastDateStr === todayStr && prevCache.pricingKey === pricingKey && prevCache.metersKey === metersKey) {
+    if (prevCache && lastDateStr === todayStr && prevCache.lastDateStr === todayStr && prevCache.pricingKey === pricingKey && prevCache.metersKey === metersKey) {
       return;
     }
     const isNewDay = Boolean(lastDateStr) && lastDateStr !== todayStr;
@@ -544,13 +538,11 @@ async function processCostData(adapter) {
       });
     }
     await executeAtomicCostWrites(adapter, plannedWrites);
-    if (!hasMissingMeter) {
-      idleCacheByAdapter.set(adapter, {
-        lastDateStr: todayStr,
-        pricingKey,
-        metersKey
-      });
-    }
+    idleCacheByAdapter.set(adapter, {
+      lastDateStr: todayStr,
+      pricingKey,
+      metersKey
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`[Cost] Error processing time-weighted energy costs: ${msg}`, "error", adapter);
