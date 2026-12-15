@@ -23,6 +23,10 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.6.1 (2026-12-11)
+
+Readme/ Documentation adjusted and revised
+
 ## 2.6.0 (2026-12-10)
 
 - Added switchable `@iobroker/web-components` widget `<luxtronik-dta-analytics>` (`admin/webcomponents/luxtronik-dta-analytics.js`, `.json`) inspired by DTA analytics dashboards:

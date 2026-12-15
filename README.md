@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelo
-
-### **WORK IN PROGRESS**
+### 2.7.0 (2026-12-15)
 
 - Fixed live power calculation, external sensor quality checks, and cycle handling in `src/copManager.ts`: removed the `< 30` kW heuristic so small Watt values (`20 W`) stay in Watts, validated quality flags (`q`) and timestamp age on external power sensors, decoupled optional sensor errors from cost processing, prevented `0 W` during active operation from blocking meter fallbacks, averaged coarse meter impulses over real impulse time windows, and reset derived power state across compressor/mode changes
 - Enabled the `processCostData()` idle fast path in `src/costManager.ts` even when unused categories (such as cooling) have `null` meter values
@@ -150,10 +149,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Added a server-side `Save DTA via Adapter now` (`runDtaBackup`) button in _System & Maintenance → Backup & Diagnostics_ to bypass Microsoft Edge's HTTP download warning
     - Extended the DTA endpoint fallback chain to `/NewProc` → `/procdta` → `/proclog` with debug HTTP status logging, updated the second direct browser link from `/proclog` to `/procdta`, and fixed the broken HTML link in `backupInfo`
 - Fix issues reported by ioBroker Repository Checker
-
-### 2.6.1 (2026-12-11)
-
-Readme/ Documentation adjusted and revised
 
 ## 🙌 Acknowledgements & History
 
