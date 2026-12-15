@@ -1,6 +1,10 @@
 import * as https from 'node:https';
 import { writeLog } from './logger';
-import { sendUpdateNotification } from './notificationManager';
+import {
+	getConfiguredNotificationChannels,
+	sendUpdateNotification,
+	type NotificationChannel,
+} from './notificationManager';
 import { getDpPath } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
 
@@ -8,15 +12,21 @@ const DOWNLOAD_PORTAL_URL = 'https://www.heatpump24.com/software/fetchSoftware.p
 const CHANGELOG_URL = 'https://www.heatpump24.com/software/fetchSoftware.php?changeLog=';
 
 const LAST_NOTIFIED_VERSION_ID = 'hidden.update_manager.last_notified_version';
+const LAST_NOTIFIED_CHANNELS_ID = 'hidden.update_manager.last_notified_channels';
 const MAX_RESPONSE_BODY_BYTES = 512 * 1024; // 512 KB Schutzgrenze für Changelogs
 const MIN_TIMEOUT_MS = 5000;
 const MAX_TIMEOUT_MS = 300000;
+
+interface NotifiedChannelsRecord {
+	version: string;
+	channels: NotificationChannel[];
+}
 
 /** Merker je Adapter-Instanz für bereits angelegte interne Update-Tracker-Objekte */
 const ensuredUpdateStorage = new WeakSet<LuxtronikAdapter>();
 
 /**
- * Stellt sicher, dass der interne State für die zuletzt benachrichtigte Firmware-Version existiert.
+ * Stellt sicher, dass die internen States für zuletzt bestätigte Firmware-Benachrichtigungen existieren.
  *
  * @param adapter Die aktuelle Instanz des ioBroker Adapters.
  */
@@ -37,7 +47,7 @@ async function ensureNotifiedVersionState(adapter: LuxtronikAdapter): Promise<vo
 	await adapter.setObjectNotExistsAsync(LAST_NOTIFIED_VERSION_ID, {
 		type: 'state',
 		common: {
-			name: 'Last notified firmware version',
+			name: 'Last fully notified firmware version',
 			type: 'string',
 			role: 'text',
 			read: true,
@@ -45,7 +55,49 @@ async function ensureNotifiedVersionState(adapter: LuxtronikAdapter): Promise<vo
 		},
 		native: {},
 	});
+	await adapter.setObjectNotExistsAsync(LAST_NOTIFIED_CHANNELS_ID, {
+		type: 'state',
+		common: {
+			name: 'Confirmed notification channels per firmware version',
+			type: 'string',
+			role: 'json',
+			read: true,
+			write: false,
+		},
+		native: {},
+	});
 	ensuredUpdateStorage.add(adapter);
+}
+
+/**
+ * Parst den gespeicherten kanalbezogenen Bestätigungsstatus sicher aus JSON.
+ *
+ * @param rawVal Der gespeicherte State-Wert.
+ * @returns Geparstes Datensatz-Objekt oder null.
+ */
+function parseNotifiedChannelsRecord(rawVal: unknown): NotifiedChannelsRecord | null {
+	if (typeof rawVal !== 'string' || rawVal.trim() === '') {
+		return null;
+	}
+	try {
+		const parsed: unknown = JSON.parse(rawVal);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			return null;
+		}
+		const rec = parsed as Record<string, unknown>;
+		if (typeof rec.version !== 'string' || !Array.isArray(rec.channels)) {
+			return null;
+		}
+		const validChannels = rec.channels.filter(
+			(ch): ch is NotificationChannel => ch === 'notification_center' || ch === 'telegram',
+		);
+		return {
+			version: rec.version.trim(),
+			channels: [...new Set(validChannels)],
+		};
+	} catch {
+		return null;
+	}
 }
 
 /**
@@ -294,7 +346,8 @@ function sanitizeChangelogText(raw: string): string {
 }
 
 /**
- * Führt die Firmware-Update-Prüfung durch.
+ * Führt die Firmware-Update-Prüfung durch und speichert den Benachrichtigungsstatus
+ * kanalbezogen erst nach tatsächlich bestätigter Zustellung.
  *
  * @param adapter Die aktuelle Instanz des ioBroker Adapters.
  * @param manualTrigger Wenn true, wird die Prüfung auch bei deaktivierter automatischer Cron-Prüfung ausgeführt.
@@ -351,16 +404,18 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter, manualTrigg
 		const changelogDp = getDpPath('firmware_changelog');
 
 		await ensureNotifiedVersionState(adapter);
-		const [oldAvailableState, oldUpdateState, lastNotifiedState] = await Promise.all([
+		const [oldAvailableState, oldUpdateState, lastNotifiedState, lastChannelsState] = await Promise.all([
 			adapter.getStateAsync(availableDp),
 			adapter.getStateAsync(updateStateDp),
 			adapter.getStateAsync(LAST_NOTIFIED_VERSION_ID),
+			adapter.getStateAsync(LAST_NOTIFIED_CHANNELS_ID),
 		]);
 
 		const oldAvailableVersion =
 			oldAvailableState && typeof oldAvailableState.val === 'string' ? oldAvailableState.val.trim() : '';
 		const lastNotifiedVersion =
 			lastNotifiedState && typeof lastNotifiedState.val === 'string' ? lastNotifiedState.val.trim() : '';
+		const channelRecord = parseNotifiedChannelsRecord(lastChannelsState?.val);
 
 		await adapter.setStateChangedAsync(availableDp, { val: availableVersion, ack: true });
 
@@ -393,32 +448,101 @@ export async function checkFirmwareUpdate(adapter: LuxtronikAdapter, manualTrigg
 				adapter,
 			);
 
-			// Versionsbasierter Vergleich: neues Release (z. B. V2.90 nach V2.89) löst immer eine neue Meldung aus.
-			// Migrations-Fallback verhindert doppelte Meldung beim ersten Lauf nach Update, wenn exakt dieselbe Version schon gemeldet war.
-			const alreadyNotified =
+			const configuredChannels = getConfiguredNotificationChannels(
+				adapter,
+				config.update_check_notification === true,
+				config.update_check_telegram === true,
+			);
+
+			if (configuredChannels.length === 0) {
+				writeLog(
+					`Keine Benachrichtigungskanäle für Firmware-Updates aktiviert (${availableVersion}).`,
+					'debug',
+					adapter,
+				);
+				if (!channelRecord || channelRecord.version !== availableVersion) {
+					await adapter.setState(LAST_NOTIFIED_CHANNELS_ID, {
+						val: JSON.stringify({
+							version: availableVersion,
+							channels: [],
+						} satisfies NotifiedChannelsRecord),
+						ack: true,
+					});
+				}
+				return;
+			}
+
+			// Kanalbezogen ermitteln, welche aktiven Kanäle diese Version bereits bestätigt erhalten haben.
+			// Migrations-Fallback greift nur, wenn noch kein kanalbezogener Tracker existiert.
+			const confirmedChannels = new Set<NotificationChannel>();
+			const hasCurrentChannelRecord = channelRecord !== null && channelRecord.version === availableVersion;
+
+			if (hasCurrentChannelRecord) {
+				for (const ch of channelRecord.channels) {
+					confirmedChannels.add(ch);
+				}
+			} else if (
 				lastNotifiedVersion === availableVersion ||
 				(lastNotifiedVersion === '' &&
+					channelRecord === null &&
 					oldUpdateState?.val === true &&
-					oldAvailableVersion === availableVersion);
+					oldAvailableVersion === availableVersion)
+			) {
+				for (const ch of configuredChannels) {
+					confirmedChannels.add(ch);
+				}
+			}
 
-			if (!alreadyNotified) {
+			const pendingChannels = configuredChannels.filter(ch => !confirmedChannels.has(ch));
+
+			if (pendingChannels.length === 0) {
 				writeLog(
-					`Sende Benachrichtigungen über neues Firmware-Update (${availableVersion})...`,
-					'info',
+					`Benachrichtigung übersprungen (Version ${availableVersion} auf allen aktiven Kanälen bereits bestätigt).`,
+					'debug',
 					adapter,
 				);
+				return;
+			}
 
-				await sendUpdateNotification(
-					adapter,
-					`Achtung: Für die Wärmepumpe steht ein neues Firmware-Update bereit!\n\nAktuell: ${currentFirmware}\nNeu: ${availableVersion}\n\nChangelog:\n${cleanChangelog}\n\nBitte das Update manuell über den USB-Stick installieren.`,
-				);
+			writeLog(
+				`Sende Benachrichtigungen über neues Firmware-Update (${availableVersion}) über: ${pendingChannels.join(', ')}...`,
+				'info',
+				adapter,
+			);
 
-				// Erst nach erfolgreichem Versand als gemeldet markieren
+			const dispatchResult = await sendUpdateNotification(
+				adapter,
+				`Achtung: Für die Wärmepumpe steht ein neues Firmware-Update bereit!\n\nAktuell: ${currentFirmware}\nNeu: ${availableVersion}\n\nChangelog:\n${cleanChangelog}\n\nBitte das Update manuell über den USB-Stick installieren.`,
+				pendingChannels,
+			);
+
+			for (const ch of dispatchResult.confirmed) {
+				confirmedChannels.add(ch);
+			}
+
+			const updatedRecord: NotifiedChannelsRecord = {
+				version: availableVersion,
+				channels: [...confirmedChannels],
+			};
+			await adapter.setState(LAST_NOTIFIED_CHANNELS_ID, {
+				val: JSON.stringify(updatedRecord),
+				ack: true,
+			});
+
+			const allConfirmed =
+				configuredChannels.every(ch => confirmedChannels.has(ch)) &&
+				dispatchResult.failed.length === 0 &&
+				dispatchResult.unconfirmed.length === 0;
+
+			if (allConfirmed) {
 				await adapter.setState(LAST_NOTIFIED_VERSION_ID, { val: availableVersion, ack: true });
 			} else {
+				const pendingSummary = [...dispatchResult.unconfirmed, ...dispatchResult.failed]
+					.map(item => `${item.label} (${item.status}: ${item.error})`)
+					.join('; ');
 				writeLog(
-					`Benachrichtigung übersprungen (Version ${availableVersion} bereits gemeldet).`,
-					'debug',
+					`Firmware-Update-Benachrichtigung (${availableVersion}) noch nicht auf allen Kanälen bestätigt (${pendingSummary || 'unbekannt'}). Ausstehende Kanäle werden bei der nächsten Prüfung erneut versucht.`,
+					'warn',
 					adapter,
 				);
 			}

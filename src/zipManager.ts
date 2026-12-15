@@ -1,4 +1,4 @@
-import { timeStringToSeconds } from './convert';
+import { formatTimerSecondsToTime, timeStringToSeconds } from './convert';
 import { isSimulationMode, recordDecision } from './decisionLogger';
 import { writeLog } from './logger';
 import { queueWrite } from './rawFunctions';
@@ -19,7 +19,7 @@ const CONSTANTS = {
 	COUNTDOWN_TICK_MS: 5000, // Update-Intervall für Restlaufzeit (5s schont DB)
 	PERSISTED_CONFIG_ID: 'hidden.zip_original_config',
 	MAX_STOP_RETRIES: 3,
-	STOP_RETRY_BASE_DELAY_MS: 5000, // 5s, 10s, 15s Backoff für unbestätigte Stopps
+	STOP_RETRY_BASE_DELAY_MS: 5000, // 5s, 10s, 15s Backoff für unbestätigte Stopps / Rollbacks
 	MAX_DURATION_SECONDS: 14400, // 4 Stunden Obergrenze (verhindert Node 32-Bit-Timer-Überlauf)
 	MAX_NODE_TIMEOUT_MS: 2_147_483_647,
 };
@@ -72,7 +72,7 @@ type ZipRuntimeState = 'idle' | 'running' | 'unconfirmed_stop';
 
 /** Serielle Operationswarteschlange je Adapter-Instanz (verhindert Race Conditions bei parallelen Starts/Stopps) */
 const zipOperationQueues = new WeakMap<LuxtronikAdapter, Promise<void>>();
-/** Begrenzter Wiederholungs-Timer bei fehlgeschlagenem Stopp (verhindert Rückkopplungsschleifen) */
+/** Begrenzter Wiederholungs-Timer bei fehlgeschlagenem Stopp oder Rollback */
 const zipStopRetryTimers = new WeakMap<LuxtronikAdapter, ioBroker.Timeout>();
 /** Bestätigter Laufzeitzustand je Adapter-Instanz */
 const zipRuntimeStates = new WeakMap<LuxtronikAdapter, ZipRuntimeState>();
@@ -238,6 +238,38 @@ function parseRestorableRawValue(val: ioBroker.StateValue | null | undefined): n
 }
 
 /**
+ * Rechnet einen wiederhergestellten Hardware-Rohwert anhand der Mapping-Definition
+ * in den passenden ioBroker-Anzeigewert um (z. B. Sekunden -> "HH:MM:SS" für Zeit-Strings).
+ *
+ * @param key Der betroffene Datenpunkt-Schlüssel im STATE_MAPPING.
+ * @param rawVal Der zurückgeschriebene Hardware-Rohwert.
+ * @param fallbackVal Ursprünglich gesicherter Wert als Fallback.
+ * @returns Typgerechter ioBroker-Anzeigewert.
+ */
+function formatRestoredDisplayValue(
+	key: keyof typeof STATE_MAPPING,
+	rawVal: number,
+	fallbackVal: ioBroker.StateValue,
+): ioBroker.StateValue {
+	const def = STATE_MAPPING[key];
+	if (!def) {
+		return fallbackVal;
+	}
+	if (def.type === 'string') {
+		return formatTimerSecondsToTime(rawVal);
+	}
+	if (def.type === 'boolean') {
+		return rawVal !== 0;
+	}
+	if (def.type === 'number') {
+		const factor =
+			typeof def.factor === 'number' && Number.isFinite(def.factor) && def.factor !== 0 ? def.factor : 1;
+		return factor !== 1 ? rawVal / factor : rawVal;
+	}
+	return fallbackVal;
+}
+
+/**
  * Prüft, ob alle Pflicht-Parameter, die beim Regler-Eingriff überschrieben werden,
  * mit gültigen, wiederherstellbaren Originalwerten gesichert sind.
  *
@@ -307,6 +339,63 @@ async function safeUpdateDisplayState(
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`[ZIP] Non-critical display state update failed for '${stateId}': ${msg}`, 'warn', adapter);
+	}
+}
+
+/**
+ * Markiert einen unbestätigten Stopp- oder Rollback-Zustand sichtbar über `Virtual_ZIP_Status = true`
+ * und plant bis zu `MAX_STOP_RETRIES` begrenzte, generationsgebundene Wiederholungen.
+ *
+ * @param adapter Die aktuelle Adapter-Instanz.
+ * @param failedTargets Liste fehlgeschlagener Ziele für die Protokollierung.
+ * @param isShutdown Gibt an, ob der Vorgang während onUnload stattfindet.
+ * @param retryAttempt Bisherige Anzahl der Wiederholungen (0 = Erstversuch).
+ */
+async function handleUnconfirmedStopOrRollback(
+	adapter: LuxtronikAdapter,
+	failedTargets: string[],
+	isShutdown: boolean,
+	retryAttempt: number,
+): Promise<void> {
+	zipRuntimeStates.set(adapter, 'unconfirmed_stop');
+	await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Remaining_Time'), 0, true);
+	await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), true, true);
+
+	if (!isShutdown && !shuttingDownAdapters.has(adapter)) {
+		const nextAttempt = retryAttempt + 1;
+		if (nextAttempt <= CONSTANTS.MAX_STOP_RETRIES) {
+			const retryDelayMs = CONSTANTS.STOP_RETRY_BASE_DELAY_MS * nextAttempt;
+			const retryGeneration = getZipRunGeneration(adapter);
+			writeLog(
+				`[ZIP] Stop/rollback NOT fully confirmed (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true and scheduling bounded retry ${nextAttempt}/${CONSTANTS.MAX_STOP_RETRIES} in ${Math.round(retryDelayMs / 1000)}s.`,
+				'warn',
+				adapter,
+			);
+			clearZipStopRetryTimer(adapter);
+			const retryHandle = adapter.setTimeout(() => {
+				zipStopRetryTimers.delete(adapter);
+				if (!shuttingDownAdapters.has(adapter)) {
+					void enqueueZipOp(adapter, () =>
+						stopZipAndDeaerationInternal(adapter, false, nextAttempt, retryGeneration),
+					);
+				}
+			}, retryDelayMs);
+			if (retryHandle) {
+				zipStopRetryTimers.set(adapter, retryHandle);
+			}
+		} else {
+			writeLog(
+				`[ZIP] Stop/rollback NOT confirmed after ${CONSTANTS.MAX_STOP_RETRIES} retries (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Giving up automatic retries; Virtual_ZIP_Status remains true!`,
+				'error',
+				adapter,
+			);
+		}
+	} else {
+		writeLog(
+			`[ZIP] Stop/rollback NOT fully confirmed during shutdown (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true for recovery on next start.`,
+			'error',
+			adapter,
+		);
 	}
 }
 
@@ -683,6 +772,7 @@ async function isZipAllowedBySchedule(adapter: LuxtronikAdapter): Promise<boolea
 
 /**
  * Interne Implementierung zur Wiederherstellung der Originalkonfiguration (muss innerhalb von enqueueZipOp laufen).
+ * Formatiert Hardware-Rohwerte vor dem Schreiben in ioBroker-States typgerecht (z. B. Sekunden -> "HH:MM:SS").
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param skipDelay Überspringt die künstliche Wartezeit (z. B. beim Shutdown).
@@ -721,7 +811,8 @@ async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, skipD
 		if (!isNaN(luxId)) {
 			try {
 				await queueWrite(adapter, luxId, rawVal);
-				await safeUpdateDisplayState(adapter, getDpPath(key), val, false);
+				const displayVal = formatRestoredDisplayValue(key, rawVal, val);
+				await safeUpdateDisplayState(adapter, getDpPath(key), displayVal, false);
 				if (!skipDelay) {
 					await delay(adapter, CONSTANTS.WRITE_DELAY);
 				}
@@ -917,45 +1008,7 @@ async function stopZipAndDeaerationInternal(
 			zipRuntimeStates.set(adapter, 'idle');
 			await safeUpdateDisplayState(adapter, virtualDp, false, true);
 		} else {
-			// Unbestätigter Stopp bleibt getrennt vom bestätigten Laufzustand sichtbar
-			zipRuntimeStates.set(adapter, 'unconfirmed_stop');
-			await safeUpdateDisplayState(adapter, virtualDp, true, true);
-
-			if (!isShutdown && !shuttingDownAdapters.has(adapter)) {
-				const nextAttempt = retryAttempt + 1;
-				if (nextAttempt <= CONSTANTS.MAX_STOP_RETRIES) {
-					const retryDelayMs = CONSTANTS.STOP_RETRY_BASE_DELAY_MS * nextAttempt;
-					const retryGeneration = getZipRunGeneration(adapter);
-					writeLog(
-						`[ZIP] Stop NOT fully confirmed (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true and scheduling bounded retry ${nextAttempt}/${CONSTANTS.MAX_STOP_RETRIES} in ${Math.round(retryDelayMs / 1000)}s.`,
-						'warn',
-						adapter,
-					);
-					const retryHandle = adapter.setTimeout(() => {
-						zipStopRetryTimers.delete(adapter);
-						if (!shuttingDownAdapters.has(adapter)) {
-							void enqueueZipOp(adapter, () =>
-								stopZipAndDeaerationInternal(adapter, false, nextAttempt, retryGeneration),
-							);
-						}
-					}, retryDelayMs);
-					if (retryHandle) {
-						zipStopRetryTimers.set(adapter, retryHandle);
-					}
-				} else {
-					writeLog(
-						`[ZIP] Stop NOT confirmed after ${CONSTANTS.MAX_STOP_RETRIES} retries (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Giving up automatic retries; Virtual_ZIP_Status remains true!`,
-						'error',
-						adapter,
-					);
-				}
-			} else {
-				writeLog(
-					`[ZIP] Stop NOT fully confirmed during shutdown (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true for recovery on next start.`,
-					'error',
-					adapter,
-				);
-			}
+			await handleUnconfirmedStopOrRollback(adapter, failedTargets, isShutdown, retryAttempt);
 		}
 	}
 }
@@ -1024,7 +1077,7 @@ export async function recoverZipAfterCrash(adapter: LuxtronikAdapter): Promise<v
  * Activates the circulation pump (ZIP) via the selected control mode for a specified duration.
  * Serialized per adapter instance; clamps excessive durations, binds shutoff timers to a monotonic
  * run generation, distinguishes confirmed running state from unconfirmed stops, prefers confirmed
- * hardware raw parameters for original backups, and rolls back partial deaeration writes.
+ * hardware raw parameters for original backups, and secures failed rollbacks with bounded retries.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param id Die ID des Datenpunkts.
@@ -1274,6 +1327,8 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 					adapter,
 				);
 
+				const rollbackFailures: string[] = [];
+
 				if (wroteCircDeaerate) {
 					try {
 						await queueWrite(adapter, CONSTANTS.CMD_ZIP, prevCircDeaerate);
@@ -1282,6 +1337,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 							await adapter.setOwnStateIfDifferent(dpCirc, prevCircDeaerate === 1, true);
 						}
 					} catch (rbErr: unknown) {
+						rollbackFailures.push('hotWaterCircPumpDeaerate');
 						const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
 						writeLog(`[ZIP] Failed to roll back hotWaterCircPumpDeaerate: ${rbMsg}`, 'error', adapter);
 					}
@@ -1295,12 +1351,17 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 							await adapter.setOwnStateIfDifferent(dpDeaer, prevDeaerate === 1, true);
 						}
 					} catch (rbErr: unknown) {
+						rollbackFailures.push('runDeaerate');
 						const rbMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
 						writeLog(`[ZIP] Failed to roll back runDeaerate: ${rbMsg}`, 'error', adapter);
 					}
 				}
 
 				await safeUpdateDisplayState(adapter, localId, false, false);
+				if (rollbackFailures.length > 0) {
+					advanceZipRunGeneration(adapter);
+					await handleUnconfirmedStopOrRollback(adapter, rollbackFailures, false, 0);
+				}
 				return;
 			}
 
@@ -1418,8 +1479,16 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				'error',
 				adapter,
 			);
-			await restoreOriginalZipConfigInternal(adapter, false);
+			const restoredOk = await restoreOriginalZipConfigInternal(adapter, false);
 			await safeUpdateDisplayState(adapter, localId, false, false);
+			if (!restoredOk) {
+				// Sicherung bleibt erhalten, unbestätigter Zustand wird sichtbar und begrenzte Retries starten
+				advanceZipRunGeneration(adapter);
+				await handleUnconfirmedStopOrRollback(adapter, ['originalZipConfig'], false, 0);
+			} else {
+				zipRuntimeStates.set(adapter, 'idle');
+				await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), false, true);
+			}
 			return;
 		}
 
@@ -1589,7 +1658,7 @@ export async function disableHardwareZipTimer(adapter: LuxtronikAdapter): Promis
 
 				for (const t of timeIds) {
 					await safeRawWrite(adapter, t.key, t.id, 0);
-					await adapter.setOwnStateIfDifferent(getDpPath(t.key), '00:00', true);
+					await adapter.setOwnStateIfDifferent(getDpPath(t.key), formatTimerSecondsToTime(0), true);
 				}
 			} catch (err: unknown) {
 				const msg = err instanceof Error ? err.message : String(err);

@@ -1,4 +1,4 @@
-import { processCostData } from './costManager';
+import { getStateAgeMs, hasGoodStateQuality, isStateFresh, processCostData } from './costManager';
 import { writeLog } from './logger';
 import { STATE_MAPPING, getDpPath } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
@@ -30,7 +30,8 @@ const livePowerTrackByAdapter = new WeakMap<LuxtronikAdapter, LivePowerTracker>(
 const COP_CATEGORIES = ['Total', 'Heating', 'HotWater', 'Cooling'] as const;
 type CopCategory = (typeof COP_CATEGORIES)[number];
 const RESET_CONFIRM_POLLS = 3;
-const EXTERNAL_LIVE_MAX_AGE_MS = 300_000;
+const LIVE_SENSOR_MAX_AGE_MS = 300_000;
+const LIVE_SENSOR_HARD_CAP_AGE_MS = 900_000;
 const DERIVED_MIN_WINDOW_SEC = 5;
 const DERIVED_MAX_WINDOW_SEC = 1_800;
 const DERIVED_HOLD_MS = 600_000;
@@ -130,26 +131,27 @@ function getDecreaseStreakMap(adapter: LuxtronikAdapter): Map<string, number> {
 }
 
 /**
- * Prüft, ob ein ioBroker-State ein gültiges Qualitätskennzeichen besitzt (q === 0 oder nicht gesetzt).
+ * Ermittelt die zulässige Frischegrenze für Live-Leistungssensoren in Millisekunden (5 bis 15 Minuten).
  *
- * @param state Der gelesene ioBroker-State.
- * @returns true, wenn kein Fehler-Qualitätsflag gesetzt ist.
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ * @returns Maximales Messwertalter in ms.
  */
-function hasGoodQuality(state: ioBroker.State | null | undefined): boolean {
-	if (!state) {
-		return false;
-	}
-	return state.q === undefined || state.q === 0;
+function getLiveSensorMaxAgeMs(adapter: LuxtronikAdapter): number {
+	const rawInterval = (adapter.config as unknown as Record<string, unknown>).interval;
+	const intervalSec =
+		typeof rawInterval === 'number' && Number.isFinite(rawInterval) && rawInterval > 0 ? rawInterval : 45;
+	return Math.min(LIVE_SENSOR_HARD_CAP_AGE_MS, Math.max(LIVE_SENSOR_MAX_AGE_MS, Math.round(intervalSec * 3 * 1000)));
 }
 
 /**
- * Extrahiert eine gültige, endliche Zahl (auch negativ, z. B. für Spreizung im Kühlbetrieb).
+ * Extrahiert eine gültige, endliche Zahl (auch negativ, z. B. für Spreizung im Kühlbetrieb)
+ * nach gemeinsamer Qualitätsprüfung (`q === 0` oder nicht gesetzt).
  *
  * @param state Der gelesene ioBroker-State.
  * @returns Endliche Zahl oder null.
  */
 function readFiniteNumber(state: ioBroker.State | null | undefined): number | null {
-	if (!state || !hasGoodQuality(state) || state.val === null || state.val === undefined || state.val === '') {
+	if (!state || !hasGoodStateQuality(state) || state.val === null || state.val === undefined || state.val === '') {
 		return null;
 	}
 	if (typeof state.val === 'number') {
@@ -170,6 +172,42 @@ function readFiniteNumber(state: ioBroker.State | null | undefined): number | nu
  */
 function readFiniteMeter(state: ioBroker.State | null | undefined): number | null {
 	const num = readFiniteNumber(state);
+	return num !== null && num >= 0 ? num : null;
+}
+
+/**
+ * Extrahiert eine frische, qualitativ gültige endliche Zahl (inkl. Altersprüfung für Live-Auswertungen).
+ *
+ * @param state Der gelesene ioBroker-State.
+ * @param nowMs Aktueller Zeitstempel in ms.
+ * @param maxAgeMs Maximal zulässiges Messwertalter in ms.
+ * @returns Frische endliche Zahl oder null.
+ */
+function readFreshFiniteNumber(
+	state: ioBroker.State | null | undefined,
+	nowMs: number,
+	maxAgeMs: number,
+): number | null {
+	if (!isStateFresh(state, maxAgeMs, nowMs)) {
+		return null;
+	}
+	return readFiniteNumber(state);
+}
+
+/**
+ * Extrahiert einen frischen, qualitativ gültigen nicht-negativen Wert (inkl. Altersprüfung für Live-Auswertungen).
+ *
+ * @param state Der gelesene ioBroker-State.
+ * @param nowMs Aktueller Zeitstempel in ms.
+ * @param maxAgeMs Maximal zulässiges Messwertalter in ms.
+ * @returns Frische nicht-negative Zahl oder null.
+ */
+function readFreshFiniteMeter(
+	state: ioBroker.State | null | undefined,
+	nowMs: number,
+	maxAgeMs: number,
+): number | null {
+	const num = readFreshFiniteNumber(state, nowMs, maxAgeMs);
 	return num !== null && num >= 0 ? num : null;
 }
 
@@ -260,12 +298,62 @@ function normalizeToWatts(raw: number | null, unit: string): number | null {
 }
 
 /**
- * Liest einen optionalen externen Live-Leistungssensor und prüft Verfügbarkeit, Qualitätsflag (q) und Alter (ts).
+ * Prüft einen internen oder externen Live-Leistungs-State einheitlich auf Qualitätskennzeichen (`q`)
+ * und Frische (`ts <= maxAgeMs`) und normiert ihn gemäß der angegebenen Einheit auf Watt.
+ *
+ * @param state Der gelesene ioBroker-State.
+ * @param unit Explizite Einheit ('W' oder 'kW').
+ * @param nowMs Aktueller Zeitstempel in ms.
+ * @param maxAgeMs Maximal zulässiges Messwertalter in ms.
+ * @param label Sensor-Bezeichnung für Debug-Logs.
+ * @param adapter Die Instanz des ioBroker-Adapters.
+ * @returns Validierte Leistung in Watt (oder null bei schlechter Qualität/Veraltung) sowie Alter in Sekunden.
+ */
+function readReliableLivePowerW(
+	state: ioBroker.State | null | undefined,
+	unit: string,
+	nowMs: number,
+	maxAgeMs: number,
+	label: string,
+	adapter: LuxtronikAdapter,
+): { watts: number | null; ageSec: number | null } {
+	if (!state) {
+		return { watts: null, ageSec: null };
+	}
+
+	const ageMs = getStateAgeMs(state, nowMs);
+	const ageSec = ageMs !== null ? Math.round(ageMs / 1000) : null;
+
+	if (!hasGoodStateQuality(state)) {
+		writeLog(
+			`[COP] Ignoring live power sensor '${label}' due to bad quality flag q=${String(state.q)}.`,
+			'debug',
+			adapter,
+		);
+		return { watts: null, ageSec };
+	}
+
+	if (!isStateFresh(state, maxAgeMs, nowMs)) {
+		writeLog(
+			`[COP] Ignoring stale live power sensor '${label}' (age ${String(ageSec)}s > ${Math.round(maxAgeMs / 1000)}s).`,
+			'debug',
+			adapter,
+		);
+		return { watts: null, ageSec };
+	}
+
+	const watts = normalizeToWatts(readFiniteMeter(state), unit);
+	return { watts, ageSec };
+}
+
+/**
+ * Liest einen optionalen externen Live-Leistungssensor und prüft Verfügbarkeit, Qualitätsflag (`q`) und Alter (`ts`).
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param oid Vollständige Objekt-ID des externen Sensors.
  * @param unit Konfigurierte Einheit ('W' oder 'kW').
  * @param nowMs Aktueller Zeitstempel in ms.
+ * @param maxAgeMs Maximal zulässiges Messwertalter in ms.
  * @returns Leistung in Watt (oder null bei Fehler/schlechter Qualität/Veraltung) sowie Messwertalter in Sekunden.
  */
 async function readReliableExternalPowerW(
@@ -273,6 +361,7 @@ async function readReliableExternalPowerW(
 	oid: string,
 	unit: string,
 	nowMs: number,
+	maxAgeMs: number,
 ): Promise<{ watts: number | null; ageSec: number | null }> {
 	const cleanOid = oid.trim();
 	if (!cleanOid) {
@@ -280,35 +369,7 @@ async function readReliableExternalPowerW(
 	}
 
 	const extState = await getForeignStateSafe(adapter, cleanOid, 'pv_wp_power_dp');
-	if (!extState) {
-		return { watts: null, ageSec: null };
-	}
-
-	if (!hasGoodQuality(extState)) {
-		writeLog(
-			`[COP] Ignoring external power sensor '${cleanOid}' due to bad quality flag q=${String(extState.q)}.`,
-			'debug',
-			adapter,
-		);
-		return { watts: null, ageSec: null };
-	}
-
-	let ageSec: number | null = null;
-	if (typeof extState.ts === 'number' && Number.isFinite(extState.ts) && extState.ts > 0) {
-		const ageMs = Math.max(0, nowMs - extState.ts);
-		ageSec = Math.round(ageMs / 1000);
-		if (ageMs > EXTERNAL_LIVE_MAX_AGE_MS) {
-			writeLog(
-				`[COP] Ignoring stale external power sensor '${cleanOid}' (age ${ageSec}s > ${EXTERNAL_LIVE_MAX_AGE_MS / 1000}s).`,
-				'debug',
-				adapter,
-			);
-			return { watts: null, ageSec };
-		}
-	}
-
-	const watts = normalizeToWatts(readFiniteMeter(extState), unit);
-	return { watts, ageSec };
+	return readReliableLivePowerW(extState, unit, nowMs, maxAgeMs, cleanOid, adapter);
 }
 
 /**
@@ -703,6 +764,7 @@ async function executeAtomicBookingsAndCommit(
 /**
  * Berechnet die Live-Werte (Wärme aktuell, Strom aktuell, COP aktuell), die Quellenqualität
  * sowie die synchronisierte Gesamt-JAZ und schreibt sie in `Information.16_Efficiency.Live.*`.
+ * Erzwingt einheitliche Qualitäts- und Frischegrenzen für externe UND interne Live-Sensoren.
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param snapshot Einheitlicher Telemetrie-Snapshot des aktuellen Polls.
@@ -725,22 +787,23 @@ async function updateLiveEfficiencyStates(
 	await ensureLiveEfficiencyObjects(adapter);
 
 	const { isRunning, isDefrost, isCooling } = snapshot;
+	const liveMaxAgeMs = getLiveSensorMaxAgeMs(adapter);
 
-	// 1. Elektrische Leistung aktuell (W)
+	// 1. Elektrische Leistung aktuell (W) — externe UND interne Sensoren mit Qualitäts- & Frischeprüfung
 	let extWpPower: { watts: number | null; ageSec: number | null } = { watts: null, ageSec: null };
 	if (typeof config.pv_wp_power_dp === 'string' && config.pv_wp_power_dp.trim() !== '') {
 		const extUnit = config.pv_wp_power_unit === 'kW' ? 'kW' : 'W';
-		extWpPower = await readReliableExternalPowerW(adapter, config.pv_wp_power_dp, extUnit, nowMs);
+		extWpPower = await readReliableExternalPowerW(adapter, config.pv_wp_power_dp, extUnit, nowMs, liveMaxAgeMs);
 	}
 
-	const internalElecW = normalizeToWatts(
-		readFiniteMeter(snapshot.powerOutState),
+	const internalElec = readReliableLivePowerW(
+		snapshot.powerOutState,
 		getMappedUnit('current_power_consumption'),
+		nowMs,
+		liveMaxAgeMs,
+		'current_power_consumption',
+		adapter,
 	);
-	const internalElecAgeSec =
-		typeof snapshot.powerOutState?.ts === 'number' && snapshot.powerOutState.ts > 0
-			? Math.max(0, Math.round((nowMs - snapshot.powerOutState.ts) / 1000))
-			: null;
 
 	let elecW: number | null = null;
 	let elecQuality: PowerQualityInfo = { source: 'none', method: 'unknown', windowSec: null, ageSec: null };
@@ -753,13 +816,13 @@ async function updateLiveEfficiencyStates(
 			windowSec: null,
 			ageSec: extWpPower.ageSec,
 		};
-	} else if (internalElecW !== null && (!isRunning || internalElecW > 0)) {
-		elecW = internalElecW;
+	} else if (internalElec.watts !== null && (!isRunning || internalElec.watts > 0)) {
+		elecW = internalElec.watts;
 		elecQuality = {
 			source: 'current_power_consumption',
 			method: 'measured',
 			windowSec: null,
-			ageSec: internalElecAgeSec,
+			ageSec: internalElec.ageSec,
 		};
 	} else if (isRunning && derivedElec.watts !== null && derivedElec.watts > 0) {
 		elecW = derivedElec.watts;
@@ -770,21 +833,21 @@ async function updateLiveEfficiencyStates(
 			ageSec: 0,
 		};
 	} else if (!isRunning) {
-		elecW = extWpPower.watts ?? internalElecW ?? 0;
+		elecW = extWpPower.watts ?? internalElec.watts ?? 0;
 		elecQuality = {
 			source:
 				extWpPower.watts !== null
 					? 'external_power_dp'
-					: internalElecW !== null
+					: internalElec.watts !== null
 						? 'current_power_consumption'
 						: 'idle',
-			method: extWpPower.watts !== null || internalElecW !== null ? 'measured' : 'unknown',
+			method: extWpPower.watts !== null || internalElec.watts !== null ? 'measured' : 'unknown',
 			windowSec: null,
-			ageSec: extWpPower.watts !== null ? extWpPower.ageSec : internalElecAgeSec,
+			ageSec: extWpPower.watts !== null ? extWpPower.ageSec : internalElec.ageSec,
 		};
 	}
 
-	// 2. Thermische Leistung aktuell (W)
+	// 2. Thermische Leistung aktuell (W) — ebenfalls mit Qualitäts- & Frischeprüfung
 	let thermalW: number | null = null;
 	let thermalQuality: PowerQualityInfo = { source: 'none', method: 'unknown', windowSec: null, ageSec: null };
 
@@ -797,22 +860,22 @@ async function updateLiveEfficiencyStates(
 			ageSec: 0,
 		};
 	} else {
-		const directHeatW = normalizeToWatts(
-			readFiniteMeter(snapshot.heatOutState),
+		const directHeat = readReliableLivePowerW(
+			snapshot.heatOutState,
 			getMappedUnit('current_heat_output'),
+			nowMs,
+			liveMaxAgeMs,
+			'current_heat_output',
+			adapter,
 		);
-		const directHeatAgeSec =
-			typeof snapshot.heatOutState?.ts === 'number' && snapshot.heatOutState.ts > 0
-				? Math.max(0, Math.round((nowMs - snapshot.heatOutState.ts) / 1000))
-				: null;
 
-		if (directHeatW !== null && directHeatW > 0) {
-			thermalW = directHeatW;
+		if (directHeat.watts !== null && directHeat.watts > 0) {
+			thermalW = directHeat.watts;
 			thermalQuality = {
 				source: 'current_heat_output',
 				method: 'measured',
 				windowSec: null,
-				ageSec: directHeatAgeSec,
+				ageSec: directHeat.ageSec,
 			};
 		} else if (derivedThermal.watts !== null && derivedThermal.watts > 0) {
 			thermalW = derivedThermal.watts;
@@ -824,11 +887,11 @@ async function updateLiveEfficiencyStates(
 			};
 		} else {
 			// Hydraulischer Fallback: P_th [W] = Volumenstrom [l/h] * 1,163 * ΔT [K]
-			const flowLph = readFiniteMeter(snapshot.flowRateState);
-			const supplyT = readFiniteNumber(snapshot.supplyState);
-			const returnT = readFiniteNumber(snapshot.returnState);
+			const flowLph = readFreshFiniteMeter(snapshot.flowRateState, nowMs, liveMaxAgeMs);
+			const supplyT = readFreshFiniteNumber(snapshot.supplyState, nowMs, liveMaxAgeMs);
+			const returnT = readFreshFiniteNumber(snapshot.returnState, nowMs, liveMaxAgeMs);
 			const spreadK =
-				readFiniteNumber(snapshot.spreadState) ??
+				readFreshFiniteNumber(snapshot.spreadState, nowMs, liveMaxAgeMs) ??
 				(supplyT !== null && returnT !== null ? supplyT - returnT : null);
 
 			if (flowLph !== null && flowLph >= 200 && flowLph <= 3000 && spreadK !== null) {

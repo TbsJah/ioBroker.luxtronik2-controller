@@ -1,4 +1,6 @@
 import * as assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import type * as https from 'node:https';
 import * as net from 'node:net';
 import { handleZwangsheizen, handleZwangswarmwasser } from './actionHandlers';
 import { executeDtaBackup } from './backupManager';
@@ -15,6 +17,7 @@ import { ModbusManager } from './modbusManager';
 import {
 	checkAndSendErrorNotifications,
 	checkAndSendOutageNotifications,
+	flushPendingNotifications,
 	resetNotificationState,
 } from './notificationManager';
 import { cleanupEmptyFolders, cleanupStates, ensureCustomObjectsExist } from './objectManager';
@@ -28,6 +31,7 @@ import {
 import { queueWrite, writePumpSafe, writeRawParameter } from './rawFunctions';
 import { getDpPath, STATE_MAPPING } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
+import { checkFirmwareUpdate } from './updateManager';
 import { calculateTotalEnergy, updateCustomStates, updateStatusStrings } from './virtualStates';
 import {
 	checkAndHandleMotionSensor,
@@ -455,6 +459,70 @@ async function startMockLuxtronikTcpServer(
 	return { server, port: addr.port, receivedWrites };
 }
 
+/**
+ * Startet einen minimalen lokalen Modbus-TCP-Server (FC 03 / FC 04) zur Simulation von SHI-Registern.
+ *
+ * @param listenPort Gewünschter Port (0 = automatisch freier Port)
+ * @returns Server, gebundener Port und Zähler für eingegangene Modbus-Anfragen
+ */
+async function startMockModbusTcpServer(listenPort = 0): Promise<{
+	server: net.Server;
+	port: number;
+	requestCount: () => number;
+}> {
+	let count = 0;
+	const server = net.createServer(socket => {
+		socket.on('data', chunk => {
+			if (chunk.length < 12) {
+				return;
+			}
+			count++;
+			const txId = chunk.readUInt16BE(0);
+			const unitId = chunk.readUInt8(6);
+			const fc = chunk.readUInt8(7);
+			const qty = chunk.readUInt16BE(10);
+
+			if (fc === 3 || fc === 4) {
+				const byteCount = qty * 2;
+				const resp = Buffer.alloc(9 + byteCount);
+				resp.writeUInt16BE(txId, 0);
+				resp.writeUInt16BE(0, 2);
+				resp.writeUInt16BE(3 + byteCount, 4);
+				resp.writeUInt8(unitId, 6);
+				resp.writeUInt8(fc, 7);
+				resp.writeUInt8(byteCount, 8);
+				if (qty === 3) {
+					// SHI Heizungs-Block (10000=Mode 2, 10001=350, 10002=15) bzw. FW-Info
+					resp.writeUInt16BE(2, 9);
+					resp.writeUInt16BE(350, 11);
+					resp.writeUInt16BE(15, 13);
+				}
+				socket.write(resp);
+			}
+		});
+	});
+
+	await new Promise<void>(resolve => {
+		server.listen(listenPort, '127.0.0.1', () => resolve());
+	});
+
+	const addr = server.address() as net.AddressInfo;
+	return { server, port: addr.port, requestCount: () => count };
+}
+
+/**
+ * Reserviert kurzzeitig einen freien lokalen Port und gibt ihn sofort wieder frei (Offline-Port-Test).
+ *
+ * @returns Freier lokaler TCP-Port
+ */
+async function getClosedLocalPort(): Promise<number> {
+	const tmp = net.createServer();
+	await new Promise<void>(resolve => tmp.listen(0, '127.0.0.1', () => resolve()));
+	const port = (tmp.address() as net.AddressInfo).port;
+	await new Promise<void>(resolve => tmp.close(() => resolve()));
+	return port;
+}
+
 describe('ioBroker.luxtronik2-controller regression suite', () => {
 	const activeControls: MockAdapterControls[] = [];
 
@@ -638,6 +706,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				await stopZipAndDeaeration(adapter, true);
 				assert.equal(adapter.originalZipConfig, null);
 				assert.ok(receivedWrites.some(w => w.paramId === 508 && w.value === 21600));
+				assert.equal(states.get(getDpPath('Zirkulation_MoSo_End1'))?.val, '06:00:00');
 			} finally {
 				await new Promise<void>(resolve => server.close(() => resolve()));
 			}
@@ -691,7 +760,40 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			}
 		});
 
-		it('prefers hardware raw parameters over unconfirmed (ack:false) user state values when backing up original ZIP config', async function (this: {
+		it('keeps originalZipConfig, marks Virtual_ZIP_Status=true, and schedules retry when controller rollback fails', async function (this: {
+			timeout?: (ms: number) => void;
+		}) {
+			this.timeout?.(10000);
+			const { server, port, receivedWrites } = await startMockLuxtronikTcpServer({
+				shouldFailWrite: (paramId, value) =>
+					(paramId === 508 && value === 86340) || (paramId === 507 && value === 18000),
+			});
+			try {
+				const ctx = registerMock({ host: '127.0.0.1', port, zip_control_mode: 'controller' });
+				ctx.states.set(getDpPath('WP_BZ_akt'), { val: 0, ack: true, ts: 1, lc: 1, from: 'test' });
+				ctx.currentRawParams[506] = 0;
+				ctx.currentRawParams[507] = 18000;
+				ctx.currentRawParams[508] = 21600;
+				ctx.currentRawParams[509] = 0;
+				ctx.currentRawParams[510] = 0;
+				ctx.currentRawParams[697] = 5;
+				ctx.currentRawParams[698] = 60;
+
+				const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+				await handleActivateZip(ctx.adapter, activateId, 120);
+
+				assert.ok(receivedWrites.some(w => w.paramId === 507 && w.value === 0));
+				assert.ok(receivedWrites.some(w => w.paramId === 507 && w.value === 18000));
+				assert.notEqual(ctx.adapter.originalZipConfig, null);
+				assert.equal(ctx.states.get(getDpPath('Activate_Zip'))?.val, false);
+				assert.equal(ctx.states.get(getDpPath('Virtual_ZIP_Status'))?.val, true);
+				assert.equal(ctx.activeTimers.size, 1);
+			} finally {
+				await new Promise<void>(resolve => server.close(() => resolve()));
+			}
+		});
+
+		it('prefers hardware raw parameters over unconfirmed (ack:false) user state values and restores formatted HH:MM:SS display strings', async function (this: {
 			timeout?: (ms: number) => void;
 		}) {
 			this.timeout?.(10000);
@@ -726,6 +828,9 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 					receivedWrites.some(w => w.paramId === 508 && w.value === 43200),
 					false,
 				);
+				// Zeitstring-State muss als "06:00:00" statt roher Sekunden 21600 wiederhergestellt werden
+				assert.equal(ctx.states.get(getDpPath('Zirkulation_MoSo_End1'))?.val, '06:00:00');
+				assert.equal(ctx.states.get(getDpPath('Zirkulation_MoSo_Start1'))?.val, '05:00:00');
 
 				// Fehlen Rohparameter UND State ist ack: false -> Aktivierung muss abbrechen
 				ctx.currentRawParams.length = 0;
@@ -758,16 +863,13 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				return false;
 			};
 
-			// Generation 1 starten (60s)
 			await handleActivateZip(ctx.adapter, activateId, 60);
 			assert.equal(capturedTimerCallbacks.length, 1);
 			const staleTimerCb = capturedTimerCallbacks[0];
 
-			// Generation 2 verlängern (120s)
 			await handleActivateZip(ctx.adapter, activateId, 120);
 			assert.equal(capturedTimerCallbacks.length, 2);
 
-			// Alter Timer aus Generation 1 feuert verspätet -> darf Generation 2 nicht abschalten
 			staleTimerCb();
 			await new Promise<void>(resolve => global.setTimeout(resolve, 25));
 
@@ -1083,7 +1185,92 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 	});
 
-	describe('notificationManager.ts — channel isolation, Telegram confirmation, FIFO queue & flow cooldown', () => {
+	describe('notificationManager.ts & updateManager.ts — empty init, decoupled worker, composite keys, strict Telegram ack & update tracking', () => {
+		it('delivers the first real error and first outage after starting with an empty history []', async () => {
+			const ctx = registerMock({
+				notification_bell: true,
+				telegram_enabled: false,
+			});
+
+			await checkAndSendErrorNotifications(ctx.adapter, undefined, '[]');
+			assert.equal(ctx.registerNotificationCalls.length, 0);
+
+			const firstError = JSON.stringify([
+				{ code: 701, beschreibung: 'Erster Fehler', datum: '01.01.2026 09:00', timestamp: 2000 },
+			]);
+			await checkAndSendErrorNotifications(ctx.adapter, '[]', firstError);
+			assert.equal(ctx.registerNotificationCalls.length, 1);
+			assert.match(ctx.registerNotificationCalls[0].message, /Erster Fehler/);
+			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 2000);
+
+			await checkAndSendOutageNotifications(ctx.adapter, undefined, '[]');
+			const firstOutage = JSON.stringify([
+				{ code: 0, beschreibung: 'Störung Eins', datum: '01.01.2026 09:05', timestamp: 2100 },
+			]);
+			await checkAndSendOutageNotifications(ctx.adapter, '[]', firstOutage);
+			assert.equal(ctx.registerNotificationCalls.length, 2);
+			assert.match(ctx.registerNotificationCalls[1].message, /Störung Eins/);
+			assert.equal(ctx.adapter.lastKnownOutageTimestamp, 2100);
+		});
+
+		it('decouples slow Telegram timeouts from polling when awaitDelivery is false and finishes serially in background', async () => {
+			const ctx = registerMock({
+				notification_bell: false,
+				telegram_enabled: true,
+				telegram_instance: 'telegram.0',
+				telegram_timeout_ms: 60,
+			});
+
+			await checkAndSendErrorNotifications(ctx.adapter, undefined, '[]');
+
+			ctx.sendToHook = () => {
+				// Antwort bleibt bewusst aus -> läuft pro Nachricht in 60ms Timeout
+			};
+
+			const fiveErrors = JSON.stringify([
+				{ code: 705, beschreibung: 'E5', datum: '01.01.2026 09:04', timestamp: 2005 },
+				{ code: 704, beschreibung: 'E4', datum: '01.01.2026 09:03', timestamp: 2004 },
+				{ code: 703, beschreibung: 'E3', datum: '01.01.2026 09:02', timestamp: 2003 },
+				{ code: 702, beschreibung: 'E2', datum: '01.01.2026 09:01', timestamp: 2002 },
+				{ code: 701, beschreibung: 'E1', datum: '01.01.2026 09:00', timestamp: 2001 },
+			]);
+
+			const startMs = Date.now();
+			await checkAndSendErrorNotifications(ctx.adapter, '[]', fiveErrors, { awaitDelivery: false });
+			const elapsedMs = Date.now() - startMs;
+
+			// Rückkehr vor dem ersten 60ms Timeout (Polling wird nicht blockiert)
+			assert.ok(elapsedMs < 50, `Expected non-blocking return (<50ms), took ${elapsedMs}ms`);
+
+			await flushPendingNotifications(ctx.adapter);
+			assert.equal(ctx.sendToCalls.length, 5);
+		});
+
+		it('sends separate notifications for distinct errors sharing the exact same timestamp (same poll and next poll)', async () => {
+			const ctx = registerMock({
+				notification_bell: true,
+				telegram_enabled: false,
+			});
+
+			await checkAndSendErrorNotifications(ctx.adapter, undefined, '[]');
+
+			const firstPoll = JSON.stringify([
+				{ code: 701, beschreibung: 'Niederdruck', datum: '01.01.2026 09:00', timestamp: 2000 },
+			]);
+			await checkAndSendErrorNotifications(ctx.adapter, '[]', firstPoll);
+			assert.equal(ctx.registerNotificationCalls.length, 1);
+
+			// Zweiter Fehler mit exakt demselben Zeitstempel trifft im nächsten Poll ein
+			const secondPoll = JSON.stringify([
+				{ code: 702, beschreibung: 'Hochdruck', datum: '01.01.2026 09:00', timestamp: 2000 },
+				{ code: 701, beschreibung: 'Niederdruck', datum: '01.01.2026 09:00', timestamp: 2000 },
+			]);
+			await checkAndSendErrorNotifications(ctx.adapter, firstPoll, secondPoll);
+			assert.equal(ctx.registerNotificationCalls.length, 2);
+			assert.match(ctx.registerNotificationCalls[0].message, /701/);
+			assert.match(ctx.registerNotificationCalls[1].message, /702/);
+		});
+
 		it('delivers Telegram even when Notification Center fails and retries only the failed channel on unchanged history', async () => {
 			const ctx = registerMock({
 				notification_bell: true,
@@ -1124,7 +1311,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 2000);
 		});
 
-		it('does not treat negative Telegram responses or timeouts as confirmed delivery and retries cleanly', async () => {
+		it('does not treat negative Telegram responses, empty {}, or timeouts as confirmed delivery and retries cleanly', async () => {
 			const ctx = registerMock({
 				notification_bell: false,
 				telegram_enabled: true,
@@ -1141,32 +1328,123 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 
 			await checkAndSendErrorNotifications(ctx.adapter, undefined, initErr);
 
-			// 1. Versuch: Negative Telegram-Antwort ({ error }) -> nicht bestätigt
-			let mode: 'error' | 'timeout' | 'ok' = 'error';
+			let mode: 'error' | 'empty_obj' | 'ok' = 'error';
 			ctx.sendToHook = (_inst, _cmd, _msg, cb) => {
 				if (mode === 'error') {
 					cb?.({ error: 'Chat not found' });
-				} else if (mode === 'ok') {
+				} else if (mode === 'empty_obj') {
+					cb?.({});
+				} else {
 					cb?.({ sent: 1 });
 				}
-				// Bei 'timeout' wird cb bewusst nicht aufgerufen
 			};
 
 			await checkAndSendErrorNotifications(ctx.adapter, initErr, newErr);
 			assert.equal(ctx.sendToCalls.length, 1);
 			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 1000);
 
-			// 2. Versuch: Timeout ohne Bestätigung -> weiterhin nicht bestätigt
-			mode = 'timeout';
+			// Leeres Antwortobjekt {} ohne positives Merkmal gilt als unbestätigt
+			mode = 'empty_obj';
 			await checkAndSendErrorNotifications(ctx.adapter, newErr, newErr);
 			assert.equal(ctx.sendToCalls.length, 2);
 			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 1000);
 
-			// 3. Versuch: Positive Bestätigung -> erst jetzt wird lastKnownErrorTimestamp fortgeschrieben
+			// Erst bei positiver Bestätigung ({ sent: 1 }) wird lastKnownErrorTimestamp fortgeschrieben
 			mode = 'ok';
 			await checkAndSendErrorNotifications(ctx.adapter, newErr, newErr);
 			assert.equal(ctx.sendToCalls.length, 3);
 			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 2000);
+		});
+
+		it('does not mark firmware update version as notified when Telegram fails and retries only unconfirmed channels', async () => {
+			// eslint-disable-next-line @typescript-eslint/no-require-imports
+			const httpsMod = require('node:https') as { request: typeof https.request };
+			const origRequest = httpsMod.request;
+
+			httpsMod.request = ((
+				url: string,
+				_opts: unknown,
+				cb?: (
+					res: EventEmitter & {
+						statusCode?: number;
+						headers: Record<string, string>;
+						resume: () => void;
+						destroy: () => void;
+					},
+				) => void,
+			) => {
+				const req = new EventEmitter() as EventEmitter & {
+					end: () => void;
+					destroy: () => void;
+				};
+				req.destroy = () => undefined;
+				req.end = () => {
+					const res = new EventEmitter() as EventEmitter & {
+						statusCode?: number;
+						headers: Record<string, string>;
+						resume: () => void;
+						destroy: () => void;
+					};
+					res.statusCode = 200;
+					res.headers = String(url).includes('softwareID=')
+						? { 'content-disposition': 'attachment; filename="V2.89.1.zip"' }
+						: {};
+					res.resume = () => undefined;
+					res.destroy = () => undefined;
+					cb?.(res);
+					if (String(url).includes('changeLog=')) {
+						res.emit('data', Buffer.from('Bugfix V2.89.1', 'utf8'));
+						res.emit('end');
+					}
+				};
+				return req as unknown as ReturnType<typeof https.request>;
+			}) as unknown as typeof https.request;
+
+			try {
+				const ctx = registerMock({
+					update_check_active: true,
+					update_check_notification: true,
+					update_check_telegram: true,
+					telegram_instance: 'telegram.0',
+				});
+				ctx.states.set(getDpPath('firmware'), {
+					val: 'V2.88.1',
+					ack: true,
+					ts: Date.now(),
+					lc: Date.now(),
+					from: 'test',
+				});
+
+				// 1. Lauf: Glocke bestätigt, Telegram meldet Chat not found -> Version darf NICHT als komplett gemeldet gelten
+				let telegramResult: Record<string, unknown> = { error: 'Chat not found' };
+				ctx.sendToHook = (_inst, _cmd, _msg, cb) => cb?.(telegramResult);
+
+				await checkFirmwareUpdate(ctx.adapter);
+				assert.equal(ctx.registerNotificationCalls.length, 1);
+				assert.equal(ctx.sendToCalls.length, 1);
+				assert.equal(ctx.states.get('hidden.update_manager.last_notified_version'), undefined);
+
+				// 2. Lauf: Telegram liefert leeres {} -> immer noch unbestätigt, Glocke wird NICHT doppelt gesendet
+				telegramResult = {};
+				await checkFirmwareUpdate(ctx.adapter);
+				assert.equal(ctx.registerNotificationCalls.length, 1);
+				assert.equal(ctx.sendToCalls.length, 2);
+				assert.equal(ctx.states.get('hidden.update_manager.last_notified_version'), undefined);
+
+				// 3. Lauf: Telegram bestätigt { sent: 1 } -> Version wird jetzt als vollständig gemeldet gespeichert
+				telegramResult = { sent: 1 };
+				await checkFirmwareUpdate(ctx.adapter);
+				assert.equal(ctx.registerNotificationCalls.length, 1);
+				assert.equal(ctx.sendToCalls.length, 3);
+				assert.equal(ctx.states.get('hidden.update_manager.last_notified_version')?.val, 'V2.89.1');
+
+				// 4. Lauf: Alle Kanäle bestätigt -> kein weiterer Versand
+				await checkFirmwareUpdate(ctx.adapter);
+				assert.equal(ctx.registerNotificationCalls.length, 1);
+				assert.equal(ctx.sendToCalls.length, 3);
+			} finally {
+				httpsMod.request = origRequest;
+			}
 		});
 
 		it('keeps an older pending alarm in the FIFO queue when a newer error arrives instead of displacing it', async () => {
@@ -1195,12 +1473,10 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				}
 			};
 
-			// Fehler 1 scheitert beim Erstversuch -> bleibt in der Queue
 			await checkAndSendErrorNotifications(ctx.adapter, initErr, err1);
 			assert.equal(ctx.registerNotificationCalls.length, 1);
 			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 1000);
 
-			// Glocke erholt sich und Fehler 2 trifft ein -> BEIDE Alarme müssen zugestellt werden
 			failBell = false;
 			await checkAndSendErrorNotifications(ctx.adapter, err1, err2);
 
@@ -1233,7 +1509,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				throw new Error('Bell permanently unavailable');
 			};
 
-			// Durchfluss 1: Telegram bestätigt sofort, Glocke scheitert 3x
 			await checkAndSendOutageNotifications(ctx.adapter, initOutage, flow1);
 			assert.equal(ctx.sendToCalls.length, 1);
 			assert.ok(ctx.adapter.lastFlowNotificationTime && ctx.adapter.lastFlowNotificationTime > 0);
@@ -1244,7 +1519,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(ctx.sendToCalls.length, 1);
 			assert.equal(ctx.adapter.lastKnownOutageTimestamp, 2000);
 
-			// Durchfluss 2 innerhalb der 60 Minuten -> Cooldown muss greifen (kein 2. Telegram!)
 			await checkAndSendOutageNotifications(ctx.adapter, flow1, flow2);
 			assert.equal(ctx.sendToCalls.length, 1);
 			assert.equal(ctx.adapter.lastKnownOutageTimestamp, 3000);
@@ -1427,7 +1701,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 	});
 
-	describe('copManager.ts — outage safety, live power accuracy, quality checks & cycle resets', () => {
+	describe('copManager.ts — outage safety, live power accuracy, quality/freshness checks & cycle resets', () => {
 		it('treats 1000 -> missing -> 1001 kWh as 1 kWh instead of 1001 kWh', async () => {
 			const { adapter, states, foreignStates } = registerMock({
 				cop_calculation_active: true,
@@ -1609,6 +1883,80 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(ctx.states.get(costTodayDp)?.val, 0.6);
 		});
 
+		it('ignores stale internal power reading (3720s old) in favor of fresh meter-derived power', async () => {
+			const ctx = registerMock({
+				cop_calculation_active: true,
+				cop_source_power: 'internal',
+				cop_source_thermal: 'internal',
+			});
+
+			const RealDateNow = Date.now;
+			let fakeNow = 1_700_000_000_000;
+			Date.now = () => fakeNow;
+
+			try {
+				ctx.states.set(getDpPath('VD1out'), { val: true, ack: true, ts: fakeNow, lc: fakeNow, from: 'test' });
+				// 3720 Sekunden alter interner Leistungswert -> muss verworfen werden
+				ctx.states.set(getDpPath('current_power_consumption'), {
+					val: 1000,
+					ack: true,
+					ts: fakeNow - 3_720_000,
+					lc: fakeNow - 3_720_000,
+					from: 'test',
+				});
+				ctx.states.set(getDpPath('current_heat_output'), {
+					val: 1000,
+					ack: true,
+					ts: fakeNow - 3_720_000,
+					lc: fakeNow - 3_720_000,
+					from: 'test',
+				});
+				ctx.states.set(getDpPath('energy_total'), {
+					val: 100.0,
+					ack: true,
+					ts: fakeNow,
+					lc: fakeNow,
+					from: 'test',
+				});
+				ctx.states.set(getDpPath('thermalenergy_total'), {
+					val: 400.0,
+					ack: true,
+					ts: fakeNow,
+					lc: fakeNow,
+					from: 'test',
+				});
+
+				await processCopData(ctx.adapter, '0');
+
+				fakeNow += 120_000;
+				ctx.states.set(getDpPath('energy_total'), {
+					val: 100.1,
+					ack: true,
+					ts: fakeNow,
+					lc: fakeNow,
+					from: 'test',
+				});
+				ctx.states.set(getDpPath('thermalenergy_total'), {
+					val: 400.1,
+					ack: true,
+					ts: fakeNow,
+					lc: fakeNow,
+					from: 'test',
+				});
+				await processCopData(ctx.adapter, '0');
+
+				assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_electrical_power')?.val, 3000);
+				assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_thermal_power')?.val, 3000);
+				const quality = JSON.parse(
+					String(ctx.states.get('Information.16_Efficiency.Live.live_quality_json')?.val),
+				) as { electrical: { method: string }; thermal: { method: string } };
+				assert.equal(quality.electrical.method, 'estimated_meter');
+				assert.equal(quality.thermal.method, 'estimated_meter');
+			} finally {
+				Date.now = RealDateNow;
+			}
+		});
+
 		it('averages coarse meter impulses over real impulse window (3000 W instead of 12000 W), handles 0 W fallback while running, and resets cache on cycle change', async () => {
 			const ctx = registerMock({
 				cop_calculation_active: true,
@@ -1727,7 +2075,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 	});
 
-	describe('heatingCircuitManager.ts — stable heating state, debouncing, unique IDs & snapshot validation', () => {
+	describe('heatingCircuitManager.ts — stable heating state, debouncing, quality/deletion & reserved global IDs', () => {
 		it('keeps is_stable_heating true and coalesces rapid foreign sensor updates into one publish', async function (this: {
 			timeout?: (ms: number) => void;
 		}) {
@@ -1748,7 +2096,8 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				],
 			});
 
-			ctx.foreignStates.set('mqtt.0.rl_wz', { val: 28, ack: true, ts: 1, lc: 1, from: 'test' });
+			const initNow = Date.now();
+			ctx.foreignStates.set('mqtt.0.rl_wz', { val: 28, ack: true, ts: initNow, lc: initNow, from: 'test' });
 			const manager = new HeatingCircuitManager(ctx.adapter);
 			try {
 				await manager.init();
@@ -1812,13 +2161,70 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			}
 		});
 
-		it('generates guaranteed unique circuit IDs for colliding names like Bad_3, Bad, Bad', async () => {
+		it('rejects bad-quality return values (q=0x40) and invalidates live values on deletion (state=null) while preserving stable snapshots', async function (this: {
+			timeout?: (ms: number) => void;
+		}) {
+			this.timeout?.(5000);
+			const ctx = registerMock({
+				heating_circuits_enabled: true,
+				hc_stabilize_minutes: 5,
+				heating_circuits: [{ enabled: true, name: 'Wohnzimmer', returnDp: 'mqtt.0.rl_wz', lengthM: 60 }],
+			});
+
+			const now = Date.now();
+			ctx.foreignStates.set('mqtt.0.rl_wz', { val: 27, ack: true, ts: now, lc: now, from: 'test' });
+			const manager = new HeatingCircuitManager(ctx.adapter);
+			try {
+				await manager.init();
+				await manager.onHeatpumpPoll(0, true, 32, 27);
+				(manager as unknown as { heatingStartTs: number }).heatingStartTs = now - 20 * 60_000;
+				await manager.onHeatpumpPoll(0, true, 32, 27);
+
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.return_temp')?.val, 27);
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.stable_return_temp')?.val, 27);
+
+				// Fehlerqualität q=0x40 (90 °C) darf weder 90 °C noch Spreizung -58 K erzeugen
+				await manager.handleForeignStateChange('mqtt.0.rl_wz', {
+					val: 90,
+					ack: true,
+					q: 0x40,
+					ts: Date.now(),
+					lc: Date.now(),
+					from: 'test',
+				});
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.return_temp')?.val, null);
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.spread')?.val, null);
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.stable_return_temp')?.val, 27);
+
+				// Wieder gültiger Wert, danach Löschereignis (state = null)
+				await manager.handleForeignStateChange('mqtt.0.rl_wz', {
+					val: 27.5,
+					ack: true,
+					ts: Date.now(),
+					lc: Date.now(),
+					from: 'test',
+				});
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.return_temp')?.val, 27.5);
+
+				await manager.handleForeignStateChange('mqtt.0.rl_wz', null);
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.return_temp')?.val, null);
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.spread')?.val, null);
+				// Stabiler Snapshot bleibt trotz Live-Ausfall erhalten
+				assert.equal(ctx.states.get('Information.18_HeatingCircuits.Wohnzimmer.stable_return_temp')?.val, 27);
+			} finally {
+				manager.dispose();
+			}
+		});
+
+		it('generates guaranteed unique circuit IDs and reserves all global HeatingCircuits state names', async () => {
 			const ctx = registerMock({
 				heating_circuits_enabled: true,
 				heating_circuits: [
 					{ enabled: true, name: 'Bad_3', returnDp: 'mqtt.0.rl_1' },
 					{ enabled: true, name: 'Bad', returnDp: 'mqtt.0.rl_2' },
 					{ enabled: true, name: 'Bad', returnDp: 'mqtt.0.rl_3' },
+					{ enabled: true, name: 'is_stable_heating', returnDp: 'mqtt.0.rl_4' },
+					{ enabled: true, name: 'circuits_summary_json', returnDp: 'mqtt.0.rl_5' },
 				],
 			});
 
@@ -1830,8 +2236,12 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				) as { circuits: Array<{ id: string }> };
 
 				const ids = summary.circuits.map(c => c.id);
-				assert.equal(new Set(ids).size, 3);
-				assert.deepEqual(ids, ['Bad_3', 'Bad', 'Bad_2']);
+				assert.equal(new Set(ids).size, 5);
+				assert.deepEqual(ids, ['Bad_3', 'Bad', 'Bad_2', 'is_stable_heating_2', 'circuits_summary_json_2']);
+				assert.equal(
+					ctx.objects[`${ctx.adapter.namespace}.Information.18_HeatingCircuits.is_stable_heating`]?.type,
+					'state',
+				);
 			} finally {
 				manager.dispose();
 			}
@@ -1895,7 +2305,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 	});
 
-	describe('modbusManager.ts — explicit write error propagation', () => {
+	describe('modbusManager.ts — write error propagation, backoff recovery & disconnect tracking', () => {
 		it('rejects writeRegister calls when Modbus is unavailable or value is non-finite', async () => {
 			const { adapter } = registerMock({ modbus_active: true });
 			const modbus = new ModbusManager(adapter);
@@ -1905,6 +2315,52 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 
 			modbus.isAvailable = true;
 			await assert.rejects(() => modbus.writeRegister(23, NaN, false), /non-finite/i);
+		});
+
+		it('recovers availability with backoff after an offline startup and marks unavailable again on later read failure', async function (this: {
+			timeout?: (ms: number) => void;
+		}) {
+			this.timeout?.(10000);
+			const freePort = await getClosedLocalPort();
+			const { adapter } = registerMock({
+				host: '127.0.0.1',
+				modbus_active: true,
+				modbus_port: freePort,
+				sync_modbus_holding_23: true,
+				modbus_recheck_backoff_ms: 40,
+				modbus_max_recheck_backoff_ms: 160,
+			});
+			const modbus = new ModbusManager(adapter);
+
+			// 1. Starttest schlägt fehl (Port offline)
+			const initialOk = await modbus.checkAvailability();
+			assert.equal(initialOk, false);
+			assert.equal(modbus.isAvailable, false);
+			assert.ok(modbus.getNextAvailabilityCheckTs() > Date.now());
+
+			// 2. Schnittstelle kommt online -> vor Backoff-Ablauf keine unnötige Verbindung, danach automatische Erholung
+			const mockServer = await startMockModbusTcpServer(freePort);
+			try {
+				const beforeBackoff = await modbus.readAllRegisters();
+				assert.equal(beforeBackoff, null);
+				assert.equal(mockServer.requestCount(), 0);
+
+				await new Promise<void>(resolve => global.setTimeout(resolve, 60));
+
+				const recoveredData = await modbus.readAllRegisters();
+				assert.equal(modbus.isAvailable, true);
+				assert.equal(modbus.protocolVersion, 'shi');
+				assert.equal(recoveredData?.holdings[23], 15);
+				assert.ok(mockServer.requestCount() > 0);
+			} finally {
+				await new Promise<void>(resolve => mockServer.server.close(() => resolve()));
+			}
+
+			// 3. Späterer Verbindungsabbruch beim Lesen setzt isAvailable konsistent auf false zurück
+			const afterDisconnect = await modbus.readAllRegisters();
+			assert.equal(afterDisconnect, null);
+			assert.equal(modbus.isAvailable, false);
+			assert.ok(modbus.getNextAvailabilityCheckTs() > Date.now());
 		});
 	});
 
@@ -2335,7 +2791,69 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 	});
 
-	describe('costManager.ts — time-weighted tariffs, PV feed-in valuation, rollback & 7d window', () => {
+	describe('costManager.ts — time-weighted tariffs, quality fallback, PV feed-in valuation, rollback & 7d window', () => {
+		it('falls back to fixed grid tariff when external tariff has bad quality q=0x40', async () => {
+			const ctx = registerMock({
+				language: 'de',
+				cop_calculation_active: true,
+				cop_cost_active: true,
+				cop_price_source: 'external',
+				cop_price_oid: 'tibber.0.price',
+				cop_price_unit: 'eur',
+				cop_price_fixed_eur: 0.35,
+				cop_pv_use_feed_in_tariff: false,
+			});
+
+			const now = Date.now();
+			ctx.foreignStates.set('tibber.0.price', {
+				val: 0.1,
+				ack: true,
+				q: 0x40,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+
+			ctx.states.set('hidden.cop_buckets.Total_power_absolute', {
+				val: 100,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Total_thermal_absolute', {
+				val: 400,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			await processCostData(ctx.adapter);
+
+			ctx.states.set('hidden.cop_buckets.Total_power_absolute', {
+				val: 102,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			ctx.states.set('hidden.cop_buckets.Total_thermal_absolute', {
+				val: 408,
+				ack: true,
+				ts: now,
+				lc: now,
+				from: 'test',
+			});
+			await processCostData(ctx.adapter);
+
+			assert.equal(ctx.states.get(getDpPath('cost_total_today'))?.val, 0.7);
+			const summary = JSON.parse(String(ctx.states.get(getDpPath('cost_summary_json'))?.val)) as {
+				pricing: { usedFallbackPrice: boolean; gridPriceEurPerKwh: number };
+			};
+			assert.equal(summary.pricing.usedFallbackPrice, true);
+			assert.equal(summary.pricing.gridPriceEurPerKwh, 0.35);
+		});
+
 		it('calculates time-weighted electricity & heat costs across changing dynamic tariffs and PV feed-in', async () => {
 			const ctx = registerMock({
 				language: 'de',
@@ -2616,7 +3134,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 	});
 
-	describe('Regression: Parameter bounds & HUP PWM fallback', () => {
+	describe('Regression: Parameter bounds, numeric strings, DTA routing, foreign null forwarding & HUP PWM fallback', () => {
 		function createHupMockAdapter(options: { pwmStateVal?: ioBroker.StateValue; rawParams?: number[] }): {
 			adapter: LuxtronikAdapter;
 			syncCalls: Array<{ key: string; val: unknown }>;
@@ -2704,7 +3222,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			return handleHupOptimization(adapter, true, 5.0, 7.0, 0);
 		}
 
-		it('rejects out-of-range values in syncConfigValue and manual onStateChange before scaling', async function (this: {
+		it('rejects out-of-range numbers & numeric strings in syncConfigValue, routes runDtaBackup with callback, and forwards foreign state=null deletions', async function (this: {
 			timeout?: (ms: number) => void;
 		}) {
 			this.timeout?.(10000);
@@ -2716,10 +3234,15 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			const mainPath = require.resolve('./main');
 			const origCoreCache = require.cache[corePath];
 			const origMainCache = require.cache[mainPath];
+			const origFetch = globalThis.fetch;
 
 			class FakeAdapter {
 				public namespace = 'luxtronik2-controller.0';
-				public config: Record<string, unknown> = { operation_mode: 'native', modbus_active: false };
+				public config: Record<string, unknown> = {
+					host: '192.168.178.81',
+					operation_mode: 'native',
+					modbus_active: false,
+				};
 				public log = {
 					debug: () => undefined,
 					info: () => undefined,
@@ -2744,10 +3267,16 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				const createAdapter = require('./main');
 				const warnings: string[] = [];
 				const setStateCalls: Array<{ id: string; val: unknown }> = [];
+				const sendToResponses: Array<{ command: string; payload: unknown }> = [];
+				const forwardedForeignNulls: Array<{ id: string; state: unknown }> = [];
 
 				const instance = createAdapter({ name: 'luxtronik2-controller' });
 				instance.namespace = 'luxtronik2-controller.0';
-				instance.config = { operation_mode: 'native', modbus_active: false };
+				instance.config = {
+					host: '192.168.178.81',
+					operation_mode: 'native',
+					modbus_active: false,
+				};
 				instance.writeQueue = [];
 				instance.currentRawParams = [];
 				instance.log = {
@@ -2761,14 +3290,38 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 					setStateCalls.push({ id, val: state?.val });
 					return Promise.resolve();
 				};
+				instance.sendTo = (_from: string, command: string, payload: unknown) => {
+					sendToResponses.push({ command, payload });
+				};
+				instance.writeFileAsync = () => Promise.resolve();
+				instance.readDirAsync = () => Promise.resolve([]);
+				instance.delFileAsync = () => Promise.resolve();
+				instance.heatingCircuitManager = {
+					handleForeignStateChange: (id: string, state: unknown) => {
+						forwardedForeignNulls.push({ id, state });
+						return Promise.resolve(true);
+					},
+				};
 
+				// 1. Zahl außerhalb Grenzen -> abgewiesen
 				await assert.rejects(
 					() => instance.syncConfigValue('heating_temperature', outOfRangeVal),
 					/out of allowed bounds/i,
 				);
+				// 2. Zahlenstring außerhalb Grenzen ('99') -> normalisiert und abgewiesen (kein Umgehen der Prüfung!)
+				await assert.rejects(
+					() => instance.syncConfigValue('heating_temperature', '99'),
+					/out of allowed bounds/i,
+				);
+				// 3. Ungültiger Text-String -> abgewiesen
+				await assert.rejects(
+					() => instance.syncConfigValue('heating_temperature', 'abc'),
+					/non-finite|invalid/i,
+				);
 				assert.equal(instance.writeQueue.length, 0);
 				assert.equal(setStateCalls.length, 0);
 
+				// 4. Manueller Schreibpfad außerhalb Grenzen -> abgewiesen
 				const dpPath = getDpPath('heating_temperature');
 				await instance.onStateChange(`${instance.namespace}.${dpPath}`, {
 					val: outOfRangeVal,
@@ -2777,14 +3330,43 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 					lc: Date.now(),
 					from: 'system.adapter.admin.0',
 				});
-
 				assert.equal(instance.writeQueue.length, 0);
 				assert.equal(setStateCalls.length, 0);
 				assert.ok(
 					warnings.some(w => w.includes('out-of-range') && w.includes('heating_temperature')),
 					'Expected warning log for rejected out-of-range manual write',
 				);
+
+				// 5. Externes Löschereignis (state = null) wird an HeatingCircuitManager weitergereicht
+				await instance.onStateChange('mqtt.0.rl_wz', null);
+				assert.deepEqual(forwardedForeignNulls, [{ id: 'mqtt.0.rl_wz', state: null }]);
+
+				// 6. runDtaBackup mit Callback wird ausgeführt statt als "Unknown command" abgewiesen
+				const validDta = Buffer.alloc(2048, 0x42);
+				globalThis.fetch = () =>
+					Promise.resolve({
+						ok: true,
+						headers: new Headers({ 'content-type': 'application/octet-stream' }),
+						body: null,
+						arrayBuffer: () =>
+							Promise.resolve(
+								validDta.buffer.slice(validDta.byteOffset, validDta.byteOffset + validDta.byteLength),
+							),
+					} as unknown as Response);
+
+				await instance.onMessage({
+					command: 'runDtaBackup',
+					from: 'system.adapter.admin.0',
+					message: {},
+					callback: 42,
+				});
+				assert.equal(sendToResponses.length, 1);
+				assert.equal(sendToResponses[0].command, 'runDtaBackup');
+				assert.match(String((sendToResponses[0].payload as Record<string, unknown>).result), /DTA gespeichert/);
+
+				unregisterLogger(instance);
 			} finally {
+				globalThis.fetch = origFetch;
 				if (origCoreCache) {
 					require.cache[corePath] = origCoreCache;
 				} else {

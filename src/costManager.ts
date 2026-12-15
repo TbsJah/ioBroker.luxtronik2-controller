@@ -86,9 +86,54 @@ const CATEGORIES: CostCategory[] = ['Total', 'Heating', 'HotWater', 'Cooling'];
 const COST_BUCKET_PREFIX = 'hidden.cop_buckets';
 const MIN_PLAUSIBLE_PRICE_EUR = -2;
 const MAX_PLAUSIBLE_PRICE_EUR = 5;
+const DEFAULT_EXTERNAL_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const ensuredObjectsByAdapter = new WeakSet<LuxtronikAdapter>();
 const idleCacheByAdapter = new WeakMap<LuxtronikAdapter, CostIdleCache>();
+
+/**
+ * Gemeinsame Qualitätsprüfung für ioBroker-States: akzeptiert nur vorhandene States
+ * ohne gesetztes Fehler-Qualitätskennzeichen (`q === undefined` oder `q === 0`).
+ *
+ * @param state Der gelesene ioBroker-State.
+ * @returns true, wenn der State existiert und gute Qualität besitzt.
+ */
+export function hasGoodStateQuality(state: ioBroker.State | null | undefined): boolean {
+	return Boolean(state && (state.q === undefined || state.q === 0));
+}
+
+/**
+ * Ermittelt das Alter eines ioBroker-States anhand seines Zeitstempels (`ts`) in Millisekunden.
+ *
+ * @param state Der gelesene ioBroker-State.
+ * @param nowMs Aktueller Referenzzeitstempel in Millisekunden.
+ * @returns Alter in Millisekunden oder null, falls kein gültiger Zeitstempel vorhanden ist.
+ */
+export function getStateAgeMs(state: ioBroker.State | null | undefined, nowMs = Date.now()): number | null {
+	if (!state || typeof state.ts !== 'number' || !Number.isFinite(state.ts) || state.ts <= 0) {
+		return null;
+	}
+	return Math.max(0, nowMs - state.ts);
+}
+
+/**
+ * Prüft kombiniert, ob ein State gute Qualität (`q`) besitzt und innerhalb der vorgegebenen Frischegrenze liegt.
+ *
+ * @param state Der gelesene ioBroker-State.
+ * @param maxAgeMs Maximal zulässiges Alter in Millisekunden (`<= 0` deaktiviert die Altersprüfung).
+ * @param nowMs Aktueller Referenzzeitstempel in Millisekunden.
+ * @returns true, wenn Qualität und Alter zulässig sind.
+ */
+export function isStateFresh(state: ioBroker.State | null | undefined, maxAgeMs: number, nowMs = Date.now()): boolean {
+	if (!hasGoodStateQuality(state)) {
+		return false;
+	}
+	if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) {
+		return true;
+	}
+	const ageMs = getStateAgeMs(state, nowMs);
+	return ageMs === null || ageMs <= maxAgeMs;
+}
 
 function parseNumber(val: unknown, fallback: number): number {
 	if (typeof val === 'number' && Number.isFinite(val)) {
@@ -115,9 +160,24 @@ function getLocalDateStr(date = new Date()): string {
 	return `${y}-${m}-${d}`;
 }
 
+function getExternalPriceMaxAgeMs(cfg: Record<string, any>): number {
+	if (
+		cfg.cop_price_max_age_hours === undefined ||
+		cfg.cop_price_max_age_hours === null ||
+		cfg.cop_price_max_age_hours === ''
+	) {
+		return DEFAULT_EXTERNAL_PRICE_MAX_AGE_MS;
+	}
+	const hours = parseNumber(cfg.cop_price_max_age_hours, 24);
+	if (hours <= 0) {
+		return 0;
+	}
+	return Math.round(hours * 3_600_000);
+}
+
 async function readStateNumber(adapter: LuxtronikAdapter, id: string): Promise<number | null> {
 	const st = await adapter.getStateAsync(id);
-	if (!st || st.val === null || st.val === undefined || st.val === '') {
+	if (!st || !hasGoodStateQuality(st) || st.val === null || st.val === undefined || st.val === '') {
 		return null;
 	}
 	const num = parseNumber(st.val, NaN);
@@ -203,8 +263,8 @@ async function ensureCostBucketObjects(adapter: LuxtronikAdapter): Promise<void>
 /**
  * Ermittelt den aktuellen Netzstrompreis (€/kWh), den gemessenen PV-Eigenverbrauchsanteil (0..1)
  * und den daraus resultierenden effektiven Arbeitspreis (inkl. optionaler entgangener Einspeisevergütung).
- * Bei unzureichenden oder veralteten Sensordaten wird keine vollständige PV-Deckung unterstellt,
- * sondern ausdrücklich auf den Netzstrom-Fallback zurückgegriffen.
+ * Prüft bei externen Tarifen Qualitätskennzeichen (`q`) und Aktualität (`ts`) und greift bei
+ * fehlenden, fehlerhaften oder veralteten Sensordaten auf den Festpreis- bzw. Netzstrom-Fallback zurück.
  *
  * @param adapter Die laufende Adapter-Instanz.
  * @returns Aktuelle Preis- und PV-Gewichtungsparameter.
@@ -221,20 +281,38 @@ async function resolveCurrentPricing(adapter: LuxtronikAdapter): Promise<CostSum
 
 	if (source === 'external') {
 		const oid = typeof cfg.cop_price_oid === 'string' ? cfg.cop_price_oid.trim() : '';
+		const maxPriceAgeMs = getExternalPriceMaxAgeMs(cfg);
 		if (oid) {
 			try {
 				const st = await adapter.getForeignStateAsync(oid);
-				const raw = parseNumber(st?.val, NaN);
-				const unit = cfg.cop_price_unit === 'ct' ? 'ct' : 'eur';
-				const normalizedEur = unit === 'ct' ? raw / 100 : raw;
-				if (
-					Number.isFinite(normalizedEur) &&
-					normalizedEur >= MIN_PLAUSIBLE_PRICE_EUR &&
-					normalizedEur <= MAX_PLAUSIBLE_PRICE_EUR
-				) {
-					gridPriceEur = normalizedEur;
-				} else {
+				if (!st || !hasGoodStateQuality(st)) {
 					usedFallbackPrice = true;
+					writeLog(
+						`[Cost] Ignoring external tariff '${oid}' due to missing state or bad quality flag (q=${String(st?.q)}). Using fixed fallback price.`,
+						'warn',
+						adapter,
+					);
+				} else if (!isStateFresh(st, maxPriceAgeMs)) {
+					usedFallbackPrice = true;
+					const ageMin = Math.round((getStateAgeMs(st) ?? 0) / 60_000);
+					writeLog(
+						`[Cost] Ignoring stale external tariff '${oid}' (age ${ageMin} min > ${Math.round(maxPriceAgeMs / 60_000)} min). Using fixed fallback price.`,
+						'warn',
+						adapter,
+					);
+				} else {
+					const raw = parseNumber(st.val, NaN);
+					const unit = cfg.cop_price_unit === 'ct' ? 'ct' : 'eur';
+					const normalizedEur = unit === 'ct' ? raw / 100 : raw;
+					if (
+						Number.isFinite(normalizedEur) &&
+						normalizedEur >= MIN_PLAUSIBLE_PRICE_EUR &&
+						normalizedEur <= MAX_PLAUSIBLE_PRICE_EUR
+					) {
+						gridPriceEur = normalizedEur;
+					} else {
+						usedFallbackPrice = true;
+					}
 				}
 			} catch {
 				usedFallbackPrice = true;
