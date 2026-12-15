@@ -62,7 +62,7 @@ interface MockAdapterControls {
 	syncConfigValueHook?: (key: string, val: unknown) => Promise<void> | void;
 	setTimeoutHook?: (cb: () => void, ms: number) => ReturnType<typeof global.setTimeout> | undefined | false;
 	registerNotificationHook?: (scope: string, category: string, message: string) => Promise<void> | void;
-	sendToHook?: (instance: string, command: string, message: unknown) => void;
+	sendToHook?: (instance: string, command: string, message: unknown, callback?: (res: unknown) => void) => void;
 	cleanup: () => void;
 }
 
@@ -304,10 +304,14 @@ function createMockAdapter(
 					return controls.registerNotificationHook(scope, category, message);
 				}
 			}),
-		sendTo: (instance: string, command: string, message: unknown) => {
+		sendTo: (instance: string, command: string, message: unknown, callback?: (res: unknown) => void) => {
 			sendToCalls.push({ instance, command, message });
 			if (controls.sendToHook) {
-				controls.sendToHook(instance, command, message);
+				controls.sendToHook(instance, command, message, callback);
+				return;
+			}
+			if (typeof callback === 'function') {
+				callback({ sent: 1 });
 			}
 		},
 
@@ -687,6 +691,92 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			}
 		});
 
+		it('prefers hardware raw parameters over unconfirmed (ack:false) user state values when backing up original ZIP config', async function (this: {
+			timeout?: (ms: number) => void;
+		}) {
+			this.timeout?.(10000);
+			const { server, port, receivedWrites } = await startMockLuxtronikTcpServer();
+			try {
+				const ctx = registerMock({ host: '127.0.0.1', port, zip_control_mode: 'controller' });
+				ctx.states.set(getDpPath('WP_BZ_akt'), { val: 0, ack: true, ts: 1, lc: 1, from: 'test' });
+				ctx.currentRawParams[506] = 0;
+				ctx.currentRawParams[507] = 18000;
+				ctx.currentRawParams[508] = 21600;
+				ctx.currentRawParams[509] = 0;
+				ctx.currentRawParams[510] = 0;
+				ctx.currentRawParams[697] = 5;
+				ctx.currentRawParams[698] = 60;
+
+				// Unbestätigter Benutzer-Sollwert (ack: false) darf das Hardware-Original (21600) nicht überschreiben
+				ctx.states.set(getDpPath('Zirkulation_MoSo_End1'), {
+					val: 43200,
+					ack: false,
+					ts: 2,
+					lc: 2,
+					from: 'admin.0',
+				});
+
+				const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+				await handleActivateZip(ctx.adapter, activateId, 120);
+
+				assert.equal(ctx.adapter.originalZipConfig?.Zirkulation_MoSo_End1, 21600);
+				await stopZipAndDeaeration(ctx.adapter, true);
+				assert.ok(receivedWrites.some(w => w.paramId === 508 && w.value === 21600));
+				assert.equal(
+					receivedWrites.some(w => w.paramId === 508 && w.value === 43200),
+					false,
+				);
+
+				// Fehlen Rohparameter UND State ist ack: false -> Aktivierung muss abbrechen
+				ctx.currentRawParams.length = 0;
+				ctx.states.set(getDpPath('Zirkulation_MoSo_End1'), {
+					val: 43200,
+					ack: false,
+					ts: 3,
+					lc: 3,
+					from: 'admin.0',
+				});
+				receivedWrites.length = 0;
+				await handleActivateZip(ctx.adapter, activateId, 120);
+				assert.equal(receivedWrites.length, 0);
+				assert.equal(ctx.adapter.originalZipConfig, null);
+			} finally {
+				await new Promise<void>(resolve => server.close(() => resolve()));
+			}
+		});
+
+		it('ignores stale shutoff timer callbacks from an older run generation after ZIP extension', async () => {
+			const ctx = registerMock({
+				zip_control_mode: 'actor',
+				actors: [{ name: 'Relay 1', zip_external_relay_id: 'shelly.0.zip1' }],
+			});
+			const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
+
+			const capturedTimerCallbacks: Array<() => void> = [];
+			ctx.setTimeoutHook = (cb: () => void) => {
+				capturedTimerCallbacks.push(cb);
+				return false;
+			};
+
+			// Generation 1 starten (60s)
+			await handleActivateZip(ctx.adapter, activateId, 60);
+			assert.equal(capturedTimerCallbacks.length, 1);
+			const staleTimerCb = capturedTimerCallbacks[0];
+
+			// Generation 2 verlängern (120s)
+			await handleActivateZip(ctx.adapter, activateId, 120);
+			assert.equal(capturedTimerCallbacks.length, 2);
+
+			// Alter Timer aus Generation 1 feuert verspätet -> darf Generation 2 nicht abschalten
+			staleTimerCb();
+			await new Promise<void>(resolve => global.setTimeout(resolve, 25));
+
+			assert.equal(ctx.foreignStates.get('shelly.0.zip1')?.val, true);
+			assert.equal(ctx.states.get(getDpPath('Virtual_ZIP_Status'))?.val, true);
+			assert.equal(ctx.states.get(getDpPath('Virtual_ZIP_Remaining_Time'))?.val, 120);
+			assert.ok(ctx.adapter.zipTimer);
+		});
+
 		it('clamps excessive ZIP durations to MAX_DURATION_SECONDS to avoid Node 32-bit timer overflow', async () => {
 			const ctx = registerMock({
 				zip_control_mode: 'actor',
@@ -993,7 +1083,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 	});
 
-	describe('notificationManager.ts — channel isolation & bounded alarm retries', () => {
+	describe('notificationManager.ts — channel isolation, Telegram confirmation, FIFO queue & flow cooldown', () => {
 		it('delivers Telegram even when Notification Center fails and retries only the failed channel on unchanged history', async () => {
 			const ctx = registerMock({
 				notification_bell: true,
@@ -1032,6 +1122,132 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(ctx.registerNotificationCalls.length, 2);
 			assert.equal(ctx.sendToCalls.length, 1);
 			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 2000);
+		});
+
+		it('does not treat negative Telegram responses or timeouts as confirmed delivery and retries cleanly', async () => {
+			const ctx = registerMock({
+				notification_bell: false,
+				telegram_enabled: true,
+				telegram_instance: 'telegram.0',
+				telegram_timeout_ms: 80,
+			});
+
+			const initErr = JSON.stringify([
+				{ code: 700, beschreibung: 'Alt', datum: '01.01.2026 08:00', timestamp: 1000 },
+			]);
+			const newErr = JSON.stringify([
+				{ code: 702, beschreibung: 'Hochdruck', datum: '01.01.2026 09:00', timestamp: 2000 },
+			]);
+
+			await checkAndSendErrorNotifications(ctx.adapter, undefined, initErr);
+
+			// 1. Versuch: Negative Telegram-Antwort ({ error }) -> nicht bestätigt
+			let mode: 'error' | 'timeout' | 'ok' = 'error';
+			ctx.sendToHook = (_inst, _cmd, _msg, cb) => {
+				if (mode === 'error') {
+					cb?.({ error: 'Chat not found' });
+				} else if (mode === 'ok') {
+					cb?.({ sent: 1 });
+				}
+				// Bei 'timeout' wird cb bewusst nicht aufgerufen
+			};
+
+			await checkAndSendErrorNotifications(ctx.adapter, initErr, newErr);
+			assert.equal(ctx.sendToCalls.length, 1);
+			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 1000);
+
+			// 2. Versuch: Timeout ohne Bestätigung -> weiterhin nicht bestätigt
+			mode = 'timeout';
+			await checkAndSendErrorNotifications(ctx.adapter, newErr, newErr);
+			assert.equal(ctx.sendToCalls.length, 2);
+			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 1000);
+
+			// 3. Versuch: Positive Bestätigung -> erst jetzt wird lastKnownErrorTimestamp fortgeschrieben
+			mode = 'ok';
+			await checkAndSendErrorNotifications(ctx.adapter, newErr, newErr);
+			assert.equal(ctx.sendToCalls.length, 3);
+			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 2000);
+		});
+
+		it('keeps an older pending alarm in the FIFO queue when a newer error arrives instead of displacing it', async () => {
+			const ctx = registerMock({
+				notification_bell: true,
+				telegram_enabled: false,
+			});
+
+			const initErr = JSON.stringify([
+				{ code: 700, beschreibung: 'Alt', datum: '01.01.2026 08:00', timestamp: 1000 },
+			]);
+			const err1 = JSON.stringify([
+				{ code: 701, beschreibung: 'Fehler Eins', datum: '01.01.2026 09:00', timestamp: 2000 },
+			]);
+			const err2 = JSON.stringify([
+				{ code: 702, beschreibung: 'Fehler Zwei', datum: '01.01.2026 09:05', timestamp: 3000 },
+				{ code: 701, beschreibung: 'Fehler Eins', datum: '01.01.2026 09:00', timestamp: 2000 },
+			]);
+
+			await checkAndSendErrorNotifications(ctx.adapter, undefined, initErr);
+
+			let failBell = true;
+			ctx.registerNotificationHook = () => {
+				if (failBell) {
+					throw new Error('Temporary bell error');
+				}
+			};
+
+			// Fehler 1 scheitert beim Erstversuch -> bleibt in der Queue
+			await checkAndSendErrorNotifications(ctx.adapter, initErr, err1);
+			assert.equal(ctx.registerNotificationCalls.length, 1);
+			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 1000);
+
+			// Glocke erholt sich und Fehler 2 trifft ein -> BEIDE Alarme müssen zugestellt werden
+			failBell = false;
+			await checkAndSendErrorNotifications(ctx.adapter, err1, err2);
+
+			assert.equal(ctx.registerNotificationCalls.length, 3);
+			assert.match(ctx.registerNotificationCalls[1].message, /Fehler Eins/);
+			assert.match(ctx.registerNotificationCalls[2].message, /Fehler Zwei/);
+			assert.equal(ctx.adapter.lastKnownErrorTimestamp, 3000);
+		});
+
+		it('persists flow cooldown on first partial Telegram confirmation even when Bell fails all retries', async () => {
+			const ctx = registerMock({
+				notification_bell: true,
+				telegram_enabled: true,
+				telegram_instance: 'telegram.0',
+			});
+
+			const initOutage = JSON.stringify([
+				{ code: 11, beschreibung: 'Durchfluss alt', datum: '01.01.2026 08:00', timestamp: 1000 },
+			]);
+			const flow1 = JSON.stringify([
+				{ code: 11, beschreibung: 'Durchfluss eins', datum: '01.01.2026 09:00', timestamp: 2000 },
+			]);
+			const flow2 = JSON.stringify([
+				{ code: 11, beschreibung: 'Durchfluss zwei', datum: '01.01.2026 09:10', timestamp: 3000 },
+				{ code: 11, beschreibung: 'Durchfluss eins', datum: '01.01.2026 09:00', timestamp: 2000 },
+			]);
+
+			await checkAndSendOutageNotifications(ctx.adapter, undefined, initOutage);
+			ctx.registerNotificationHook = () => {
+				throw new Error('Bell permanently unavailable');
+			};
+
+			// Durchfluss 1: Telegram bestätigt sofort, Glocke scheitert 3x
+			await checkAndSendOutageNotifications(ctx.adapter, initOutage, flow1);
+			assert.equal(ctx.sendToCalls.length, 1);
+			assert.ok(ctx.adapter.lastFlowNotificationTime && ctx.adapter.lastFlowNotificationTime > 0);
+
+			await checkAndSendOutageNotifications(ctx.adapter, flow1, flow1);
+			await checkAndSendOutageNotifications(ctx.adapter, flow1, flow1);
+			assert.equal(ctx.registerNotificationCalls.length, 3);
+			assert.equal(ctx.sendToCalls.length, 1);
+			assert.equal(ctx.adapter.lastKnownOutageTimestamp, 2000);
+
+			// Durchfluss 2 innerhalb der 60 Minuten -> Cooldown muss greifen (kein 2. Telegram!)
+			await checkAndSendOutageNotifications(ctx.adapter, flow1, flow2);
+			assert.equal(ctx.sendToCalls.length, 1);
+			assert.equal(ctx.adapter.lastKnownOutageTimestamp, 3000);
 		});
 
 		it('gives up after 3 failed outage delivery attempts and advances timestamp', async () => {
@@ -1372,7 +1588,6 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_electrical_power')?.val, 20);
 			assert.equal(ctx.states.get(costTodayDp)?.val, 0);
 
-			// Optionaler Sensor wirft Fehler -> Kostenverarbeitung für +2 kWh (0,60 €) muss trotzdem durchlaufen
 			ctx.getForeignStateHook = (id: string) => {
 				if (id === 'shelly.0.wp_power') {
 					throw new Error('Optional sensor read timeout');
@@ -1393,6 +1608,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(ctx.states.get('Information.16_Efficiency.Live.live_electrical_power')?.val, 1000);
 			assert.equal(ctx.states.get(costTodayDp)?.val, 0.6);
 		});
+
 		it('averages coarse meter impulses over real impulse window (3000 W instead of 12000 W), handles 0 W fallback while running, and resets cache on cycle change', async () => {
 			const ctx = registerMock({
 				cop_calculation_active: true,

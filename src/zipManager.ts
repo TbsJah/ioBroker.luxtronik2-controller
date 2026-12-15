@@ -67,7 +67,7 @@ export type ZipConfig = Partial<Record<keyof typeof STATE_MAPPING, ioBroker.Stat
 type ZipRuntimeState = 'idle' | 'running' | 'unconfirmed_stop';
 
 // =========================================================
-// PER-ADAPTER QUEUE, RETRY, RUNTIME & SHUTDOWN STATE
+// PER-ADAPTER QUEUE, RETRY, GENERATION, RUNTIME & SHUTDOWN STATE
 // =========================================================
 
 /** Serielle Operationswarteschlange je Adapter-Instanz (verhindert Race Conditions bei parallelen Starts/Stopps) */
@@ -76,10 +76,34 @@ const zipOperationQueues = new WeakMap<LuxtronikAdapter, Promise<void>>();
 const zipStopRetryTimers = new WeakMap<LuxtronikAdapter, ioBroker.Timeout>();
 /** Bestätigter Laufzeitzustand je Adapter-Instanz */
 const zipRuntimeStates = new WeakMap<LuxtronikAdapter, ZipRuntimeState>();
+/** Monotone Laufgeneration je Adapter-Instanz (verhindert, dass alte Timer-Stopps neue Verlängerungen abbrechen) */
+const zipRunGenerations = new WeakMap<LuxtronikAdapter, number>();
 /** Merker für Adapter-Instanzen im Shutdown (sperrt ausstehende Aktivierungen & Stopp-Retries) */
 const shuttingDownAdapters = new WeakSet<LuxtronikAdapter>();
 /** Merker für bereits angelegte Persistenz-Objekte je Adapter-Instanz */
 const ensuredZipStorage = new WeakSet<LuxtronikAdapter>();
+
+/**
+ * Liefert die aktuelle Laufgeneration einer Adapter-Instanz.
+ *
+ * @param adapter Die aktuelle Adapter-Instanz.
+ * @returns Aktuelle Laufgeneration.
+ */
+function getZipRunGeneration(adapter: LuxtronikAdapter): number {
+	return zipRunGenerations.get(adapter) ?? 0;
+}
+
+/**
+ * Erhöht die Laufgeneration einer Adapter-Instanz um 1 und liefert den neuen Wert.
+ *
+ * @param adapter Die aktuelle Adapter-Instanz.
+ * @returns Neue Laufgeneration.
+ */
+function advanceZipRunGeneration(adapter: LuxtronikAdapter): number {
+	const next = getZipRunGeneration(adapter) + 1;
+	zipRunGenerations.set(adapter, next);
+	return next;
+}
 
 /**
  * Reiht eine ZIP-Transaktion in die serielle Operationswarteschlange der Adapter-Instanz ein.
@@ -132,6 +156,7 @@ export function prepareZipShutdown(adapter: LuxtronikAdapter): void {
 export function resetZipShutdownState(adapter: LuxtronikAdapter): void {
 	shuttingDownAdapters.delete(adapter);
 	zipRuntimeStates.delete(adapter);
+	zipRunGenerations.delete(adapter);
 	clearZipStopRetryTimer(adapter);
 }
 
@@ -158,6 +183,23 @@ function clampDurationSeconds(adapter: LuxtronikAdapter, durationSeconds: number
 		return CONSTANTS.MAX_DURATION_SECONDS;
 	}
 	return Math.max(1, raw);
+}
+
+/**
+ * Prüft, ob ein ioBroker-State ein bestätigter, qualitativ gültiger Hardware-Messwert ist.
+ *
+ * @param state Der gelesene ioBroker-State.
+ * @returns true, wenn `ack === true`, kein Qualitätsfehler gesetzt und ein nicht-leerer Wert vorhanden ist.
+ */
+function isConfirmedStateValue(state: ioBroker.State | null | undefined): state is ioBroker.State {
+	return Boolean(
+		state &&
+		state.ack === true &&
+		(state.q === undefined || state.q === 0) &&
+		state.val !== undefined &&
+		state.val !== null &&
+		state.val !== '',
+	);
 }
 
 /**
@@ -213,7 +255,7 @@ function findMissingOriginalBackupKeys(config: ZipConfig): string[] {
 }
 
 /**
- * Liest den aktuellen Rohwert (0 oder 1) eines booleschen Hardware-Registers aus State oder RAM-Cache.
+ * Liest den aktuellen Rohwert (0 oder 1) eines booleschen Hardware-Registers aus RAM-Cache oder bestätigtem State.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param key Der Datenpunkt-Schlüssel.
@@ -232,7 +274,7 @@ async function readCurrentRawFlag(
 	const dpPath = getDpPath(key);
 	if (dpPath) {
 		const st = await adapter.getStateAsync(dpPath);
-		if (st && st.val !== null && st.val !== undefined) {
+		if (isConfirmedStateValue(st)) {
 			return st.val === true || st.val === 1 || String(st.val) === '1' ? 1 : 0;
 		}
 	}
@@ -340,7 +382,7 @@ async function loadPersistedOriginalZipConfig(adapter: LuxtronikAdapter): Promis
 
 /**
  * Schützt den Speicher durch Read-Before-Write direkt auf Rohwert-Ebene.
- * Überspringt den Schreibvorgang nur dann, wenn sowohl der State als auch der Rohparameter-Cache bereits übereinstimmen.
+ * Überspringt den Schreibvorgang nur dann, wenn ein bestätigter State (ack: true) und der Rohparameter-Cache bereits übereinstimmen.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param key Der betroffene Datenpunkt-Schlüssel.
@@ -365,7 +407,7 @@ async function safeRawWrite(
 	const cachedRaw = adapter.currentRawParams?.[luxId];
 	const cacheMatches = cachedRaw === undefined || cachedRaw === rawValue;
 
-	if (state && state.val !== null && cacheMatches) {
+	if (isConfirmedStateValue(state) && cacheMatches) {
 		let currentRaw: number | null = null;
 
 		if (typeof state.val === 'boolean') {
@@ -419,30 +461,31 @@ function clearZipTimer(adapter: LuxtronikAdapter): void {
 
 /**
  * Startet bzw. verlängert den Haupt-Abschalttimer und den sichtbaren Restlaufzeit-Countdown.
- * Prüft ausdrücklich, ob ein gültiger Ersatz-Timer erzeugt wurde, BEVOR bestehende Timer gelöscht werden.
+ * Bindet jeden Abschalttimer an eine eindeutige Laufgeneration und prüft ausdrücklich,
+ * ob ein gültiger Ersatz-Timer erzeugt wurde, BEVOR bestehende Timer gelöscht werden.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param durationSeconds Die Dauer in Sekunden.
- * @param onTimeoutCallback Callback wenn der Timer abläuft.
+ * @param onTimeoutCallback Callback mit zugehöriger Laufgeneration, wenn der Timer abläuft.
  * @returns true, wenn der Abschalttimer erfolgreich geplant wurde; sonst false (bestehende Timer bleiben unberührt).
  */
 async function startZipTimerAndCountdown(
 	adapter: LuxtronikAdapter,
 	durationSeconds: number,
-	onTimeoutCallback: () => Promise<void>,
+	onTimeoutCallback: (generation: number) => Promise<void>,
 ): Promise<boolean> {
 	const remainingDp = getDpPath('Virtual_ZIP_Remaining_Time');
 	const clampedSeconds = clampDurationSeconds(adapter, durationSeconds, 60);
 	const timeoutMs = Math.min(clampedSeconds * 1000, CONSTANTS.MAX_NODE_TIMEOUT_MS);
 	const nextEndTime = Date.now() + timeoutMs;
+	const nextGeneration = getZipRunGeneration(adapter) + 1;
 
 	// 1. Ersatz-Abschalttimer zuerst synchron anlegen und Ergebnis explizit prüfen
 	const newZipTimer = adapter.setTimeout(() => {
 		if (adapter.zipTimer === newZipTimer) {
 			clearZipTimer(adapter);
 		}
-		void safeUpdateDisplayState(adapter, remainingDp, 0, true);
-		void onTimeoutCallback().catch((err: unknown) => {
+		void onTimeoutCallback(nextGeneration).catch((err: unknown) => {
 			const msg = err instanceof Error ? err.message : String(err);
 			writeLog(`[ZIP] Error in scheduled ZIP shutoff callback: ${msg}`, 'error', adapter);
 		});
@@ -457,11 +500,14 @@ async function startZipTimerAndCountdown(
 		return false;
 	}
 
-	// 2. Countdown-Intervall anlegen (Fehler hier darf den Abschalttimer nicht verhindern)
+	// 2. Laufgeneration verbindlich auf den neuen Timer fortschreiben
+	zipRunGenerations.set(adapter, nextGeneration);
+
+	// 3. Countdown-Intervall anlegen (Fehler hier darf den Abschalttimer nicht verhindern)
 	let newCountdownInterval: ioBroker.Interval | undefined;
 	try {
 		newCountdownInterval = adapter.setInterval(() => {
-			if (!adapter.zipEndTime) {
+			if (!adapter.zipEndTime || getZipRunGeneration(adapter) !== nextGeneration) {
 				return;
 			}
 			const remaining = Math.max(0, Math.round((adapter.zipEndTime - Date.now()) / 1000));
@@ -476,7 +522,7 @@ async function startZipTimerAndCountdown(
 		);
 	}
 
-	// 3. Erst nach bestätigter Ersatzplanung die bisherigen Timer ablösen
+	// 4. Erst nach bestätigter Ersatzplanung die bisherigen Timer ablösen
 	const prevZipTimer = adapter.zipTimer;
 	const prevCountdownInterval = adapter.zipCountdownInterval;
 
@@ -491,7 +537,7 @@ async function startZipTimerAndCountdown(
 		adapter.clearInterval(prevCountdownInterval);
 	}
 
-	// 4. Anzeige der Restlaufzeit best-effort aktualisieren — darf den Abschalttimer niemals gefährden
+	// 5. Anzeige der Restlaufzeit best-effort aktualisieren — darf den Abschalttimer niemals gefährden
 	await safeUpdateDisplayState(adapter, remainingDp, clampedSeconds, true);
 	return true;
 }
@@ -696,19 +742,34 @@ async function restoreOriginalZipConfigInternal(adapter: LuxtronikAdapter, skipD
 
 /**
  * Interne Implementierung zum Stoppen von ZIP und Entlüftung (muss innerhalb von enqueueZipOp laufen).
- * Führt jeden Abschaltbefehl isoliert aus (ein defektes Relais blockiert keine weiteren Relais),
- * vermeidet Rückkopplungsschleifen auf Activate_Zip (immer ack: true) und plant bei unbestätigtem
- * Stopp maximal MAX_STOP_RETRIES begrenzte Wiederholungen mit Backoff.
+ * Prüft bei generationsgebundenen Timer-/Retry-Aufträgen ausdrücklich, ob zwischenzeitlich eine neuere
+ * Laufgeneration gestartet wurde, damit veraltete Abschaltungen niemals neue Verlängerungen abbrechen.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param isShutdown Gibt an, ob der Stopp während onUnload erfolgt.
  * @param retryAttempt Aktuelle Wiederholungsnummer (0 = Erstversuch).
+ * @param expectedGeneration Optionale Laufgeneration für Timer- oder Retry-gebundene Abschaltungen.
  */
 async function stopZipAndDeaerationInternal(
 	adapter: LuxtronikAdapter,
 	isShutdown = false,
 	retryAttempt = 0,
+	expectedGeneration?: number,
 ): Promise<void> {
+	if (expectedGeneration !== undefined && getZipRunGeneration(adapter) !== expectedGeneration) {
+		writeLog(
+			`[ZIP] Ignoring stale ZIP stop request for generation ${expectedGeneration} (current generation: ${getZipRunGeneration(adapter)}).`,
+			'debug',
+			adapter,
+		);
+		return;
+	}
+
+	// Explizite/manuelle Stopps (ohne expectedGeneration) invalidieren ältere noch ausstehende Timer/Retries
+	if (expectedGeneration === undefined) {
+		advanceZipRunGeneration(adapter);
+	}
+
 	if (isSimulationMode(adapter)) {
 		const isDe = (adapter.config as Record<string, unknown>).language === 'de';
 		writeLog('[SIMULATION] Would stop ZIP / deaeration (no relay/controller command sent).', 'info', adapter);
@@ -864,6 +925,7 @@ async function stopZipAndDeaerationInternal(
 				const nextAttempt = retryAttempt + 1;
 				if (nextAttempt <= CONSTANTS.MAX_STOP_RETRIES) {
 					const retryDelayMs = CONSTANTS.STOP_RETRY_BASE_DELAY_MS * nextAttempt;
+					const retryGeneration = getZipRunGeneration(adapter);
 					writeLog(
 						`[ZIP] Stop NOT fully confirmed (failed target(s): ${failedTargets.join(', ') || 'unknown'}). Keeping Virtual_ZIP_Status=true and scheduling bounded retry ${nextAttempt}/${CONSTANTS.MAX_STOP_RETRIES} in ${Math.round(retryDelayMs / 1000)}s.`,
 						'warn',
@@ -872,7 +934,9 @@ async function stopZipAndDeaerationInternal(
 					const retryHandle = adapter.setTimeout(() => {
 						zipStopRetryTimers.delete(adapter);
 						if (!shuttingDownAdapters.has(adapter)) {
-							void enqueueZipOp(adapter, () => stopZipAndDeaerationInternal(adapter, false, nextAttempt));
+							void enqueueZipOp(adapter, () =>
+								stopZipAndDeaerationInternal(adapter, false, nextAttempt, retryGeneration),
+							);
 						}
 					}, retryDelayMs);
 					if (retryHandle) {
@@ -894,6 +958,16 @@ async function stopZipAndDeaerationInternal(
 			}
 		}
 	}
+}
+
+/**
+ * Reiht einen timergebundenen Abschaltauftrag für eine bestimmte Laufgeneration in die ZIP-Warteschlange ein.
+ *
+ * @param adapter Die aktuelle Adapter-Instanz.
+ * @param expectedGeneration Die Laufgeneration, die den Timer angelegt hat.
+ */
+function stopZipForGeneration(adapter: LuxtronikAdapter, expectedGeneration: number): Promise<void> {
+	return enqueueZipOp(adapter, () => stopZipAndDeaerationInternal(adapter, false, 0, expectedGeneration));
 }
 
 // =========================================================
@@ -948,9 +1022,9 @@ export async function recoverZipAfterCrash(adapter: LuxtronikAdapter): Promise<v
 
 /**
  * Activates the circulation pump (ZIP) via the selected control mode for a specified duration.
- * Serialized per adapter instance; clamps excessive durations, validates shutoff timer creation,
- * distinguishes confirmed running state from unconfirmed stops, refuses controller modifications
- * on incomplete or unpersisted original backups, and rolls back partial deaeration writes.
+ * Serialized per adapter instance; clamps excessive durations, binds shutoff timers to a monotonic
+ * run generation, distinguishes confirmed running state from unconfirmed stops, prefers confirmed
+ * hardware raw parameters for original backups, and rolls back partial deaeration writes.
  *
  * @param adapter Die aktuelle Adapter-Instanz.
  * @param id Die ID des Datenpunkts.
@@ -1019,8 +1093,8 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 					adapter,
 				);
 			}
-			const extended = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
-				await stopZipAndDeaeration(adapter);
+			const extended = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async gen => {
+				await stopZipForGeneration(adapter, gen);
 			});
 			if (extended) {
 				await safeUpdateDisplayState(adapter, localId, true, false);
@@ -1068,8 +1142,8 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			}
 
 			// Abschalttimer unmittelbar nach Einschalten garantieren; bei Fehler sofort sicher abschalten
-			const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
-				await stopZipAndDeaeration(adapter);
+			const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async gen => {
+				await stopZipForGeneration(adapter, gen);
 			});
 			if (!timerScheduled) {
 				await stopZipAndDeaerationInternal(adapter, false, 0);
@@ -1124,8 +1198,8 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				return;
 			}
 
-			const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
-				await stopZipAndDeaeration(adapter);
+			const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async gen => {
+				await stopZipForGeneration(adapter, gen);
 			});
 			if (!timerScheduled) {
 				await stopZipAndDeaerationInternal(adapter, false, 0);
@@ -1231,8 +1305,8 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			}
 
 			// Abschalttimer zuerst garantieren; scheitert er, Entlüftung sofort wieder abschalten
-			const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
-				await stopZipAndDeaeration(adapter);
+			const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async gen => {
+				await stopZipForGeneration(adapter, gen);
 			});
 			if (!timerScheduled) {
 				await stopZipAndDeaerationInternal(adapter, false, 0);
@@ -1266,20 +1340,24 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 
 		const onTimeMinutes = Math.ceil(safeDurationSeconds / 60);
 		if (!adapter.originalZipConfig) {
-			const states = await Promise.all(
-				CONTROLLER_BACKUP_KEYS.map(key => adapter.getStateAsync(getDpPath(key as any))),
-			);
+			const states = await Promise.all(CONTROLLER_BACKUP_KEYS.map(key => adapter.getStateAsync(getDpPath(key))));
 
 			const savedConfig: ZipConfig = {};
 			CONTROLLER_BACKUP_KEYS.forEach((key, index) => {
-				const stateVal = states[index]?.val;
-				if (stateVal !== undefined && stateVal !== null && stateVal !== '') {
-					savedConfig[key] = stateVal;
+				// 1. Priorität: aktueller Hardware-Rohparameter aus dem Regler-Snapshot (verhindert unbestätigte Sollwerte)
+				const luxId = Number(STATE_MAPPING[key]?.luxWriteId);
+				const rawCached = !isNaN(luxId) ? adapter.currentRawParams?.[luxId] : undefined;
+				if (typeof rawCached === 'number' && Number.isFinite(rawCached)) {
+					savedConfig[key] = rawCached;
+					return;
+				}
+
+				// 2. Fallback: ausschließlich bestätigter State (ack === true, gute Qualität)
+				const state = states[index];
+				if (isConfirmedStateValue(state)) {
+					savedConfig[key] = state.val;
 				} else {
-					// Fallback direkt auf den RAM-Cache der Rohparameter, falls Datenpunkt im Admin deaktiviert ist
-					const luxId = Number(STATE_MAPPING[key]?.luxWriteId);
-					const rawFallback = !isNaN(luxId) ? adapter.currentRawParams?.[luxId] : undefined;
-					savedConfig[key] = rawFallback !== undefined ? rawFallback : null;
+					savedConfig[key] = null;
 				}
 			});
 
@@ -1287,7 +1365,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			const missingKeys = findMissingOriginalBackupKeys(savedConfig);
 			if (missingKeys.length > 0) {
 				writeLog(
-					`[ZIP] Aborting controller ZIP activation: incomplete original configuration (missing: ${missingKeys.join(', ')}). No hardware parameters modified.`,
+					`[ZIP] Aborting controller ZIP activation: incomplete or unconfirmed original configuration (missing: ${missingKeys.join(', ')}). No hardware parameters modified.`,
 					'error',
 					adapter,
 				);
@@ -1346,8 +1424,8 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		}
 
 		// Abschalttimer unmittelbar nach Hardware-Änderung garantieren; scheitert er, sofort zurückrollen
-		const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
-			await stopZipAndDeaeration(adapter);
+		const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async gen => {
+			await stopZipForGeneration(adapter, gen);
 		});
 		if (!timerScheduled) {
 			await stopZipAndDeaerationInternal(adapter, false, 0);

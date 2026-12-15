@@ -79,8 +79,18 @@ const LEGACY_DAYS = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", 
 const zipOperationQueues = /* @__PURE__ */ new WeakMap();
 const zipStopRetryTimers = /* @__PURE__ */ new WeakMap();
 const zipRuntimeStates = /* @__PURE__ */ new WeakMap();
+const zipRunGenerations = /* @__PURE__ */ new WeakMap();
 const shuttingDownAdapters = /* @__PURE__ */ new WeakSet();
 const ensuredZipStorage = /* @__PURE__ */ new WeakSet();
+function getZipRunGeneration(adapter) {
+  var _a;
+  return (_a = zipRunGenerations.get(adapter)) != null ? _a : 0;
+}
+function advanceZipRunGeneration(adapter) {
+  const next = getZipRunGeneration(adapter) + 1;
+  zipRunGenerations.set(adapter, next);
+  return next;
+}
 function enqueueZipOp(adapter, task) {
   var _a;
   const previous = (_a = zipOperationQueues.get(adapter)) != null ? _a : Promise.resolve();
@@ -108,6 +118,7 @@ function prepareZipShutdown(adapter) {
 function resetZipShutdownState(adapter) {
   shuttingDownAdapters.delete(adapter);
   zipRuntimeStates.delete(adapter);
+  zipRunGenerations.delete(adapter);
   clearZipStopRetryTimer(adapter);
 }
 function clampDurationSeconds(adapter, durationSeconds, fallbackSeconds = 60) {
@@ -121,6 +132,11 @@ function clampDurationSeconds(adapter, durationSeconds, fallbackSeconds = 60) {
     return CONSTANTS.MAX_DURATION_SECONDS;
   }
   return Math.max(1, raw);
+}
+function isConfirmedStateValue(state) {
+  return Boolean(
+    state && state.ack === true && (state.q === void 0 || state.q === 0) && state.val !== void 0 && state.val !== null && state.val !== ""
+  );
 }
 function readFiniteNumber(state) {
   if (!state || state.val === null || state.val === void 0 || state.val === "") {
@@ -161,7 +177,7 @@ async function readCurrentRawFlag(adapter, key, luxId) {
   const dpPath = (0, import_stateMapping.getDpPath)(key);
   if (dpPath) {
     const st = await adapter.getStateAsync(dpPath);
-    if (st && st.val !== null && st.val !== void 0) {
+    if (isConfirmedStateValue(st)) {
       return st.val === true || st.val === 1 || String(st.val) === "1" ? 1 : 0;
     }
   }
@@ -246,7 +262,7 @@ async function safeRawWrite(adapter, key, luxId, rawValue, skipDelay = false) {
   const state = await adapter.getStateAsync(dpPath);
   const cachedRaw = (_a = adapter.currentRawParams) == null ? void 0 : _a[luxId];
   const cacheMatches = cachedRaw === void 0 || cachedRaw === rawValue;
-  if (state && state.val !== null && cacheMatches) {
+  if (isConfirmedStateValue(state) && cacheMatches) {
     let currentRaw = null;
     if (typeof state.val === "boolean") {
       currentRaw = state.val ? 1 : 0;
@@ -292,12 +308,12 @@ async function startZipTimerAndCountdown(adapter, durationSeconds, onTimeoutCall
   const clampedSeconds = clampDurationSeconds(adapter, durationSeconds, 60);
   const timeoutMs = Math.min(clampedSeconds * 1e3, CONSTANTS.MAX_NODE_TIMEOUT_MS);
   const nextEndTime = Date.now() + timeoutMs;
+  const nextGeneration = getZipRunGeneration(adapter) + 1;
   const newZipTimer = adapter.setTimeout(() => {
     if (adapter.zipTimer === newZipTimer) {
       clearZipTimer(adapter);
     }
-    void safeUpdateDisplayState(adapter, remainingDp, 0, true);
-    void onTimeoutCallback().catch((err) => {
+    void onTimeoutCallback(nextGeneration).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       (0, import_logger.writeLog)(`[ZIP] Error in scheduled ZIP shutoff callback: ${msg}`, "error", adapter);
     });
@@ -310,10 +326,11 @@ async function startZipTimerAndCountdown(adapter, durationSeconds, onTimeoutCall
     );
     return false;
   }
+  zipRunGenerations.set(adapter, nextGeneration);
   let newCountdownInterval;
   try {
     newCountdownInterval = adapter.setInterval(() => {
-      if (!adapter.zipEndTime) {
+      if (!adapter.zipEndTime || getZipRunGeneration(adapter) !== nextGeneration) {
         return;
       }
       const remaining = Math.max(0, Math.round((adapter.zipEndTime - Date.now()) / 1e3));
@@ -471,7 +488,18 @@ async function restoreOriginalZipConfigInternal(adapter, skipDelay = false) {
   }
   return !hadWriteError;
 }
-async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAttempt = 0) {
+async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAttempt = 0, expectedGeneration) {
+  if (expectedGeneration !== void 0 && getZipRunGeneration(adapter) !== expectedGeneration) {
+    (0, import_logger.writeLog)(
+      `[ZIP] Ignoring stale ZIP stop request for generation ${expectedGeneration} (current generation: ${getZipRunGeneration(adapter)}).`,
+      "debug",
+      adapter
+    );
+    return;
+  }
+  if (expectedGeneration === void 0) {
+    advanceZipRunGeneration(adapter);
+  }
   if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
     const isDe = adapter.config.language === "de";
     (0, import_logger.writeLog)("[SIMULATION] Would stop ZIP / deaeration (no relay/controller command sent).", "info", adapter);
@@ -602,6 +630,7 @@ async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAt
         const nextAttempt = retryAttempt + 1;
         if (nextAttempt <= CONSTANTS.MAX_STOP_RETRIES) {
           const retryDelayMs = CONSTANTS.STOP_RETRY_BASE_DELAY_MS * nextAttempt;
+          const retryGeneration = getZipRunGeneration(adapter);
           (0, import_logger.writeLog)(
             `[ZIP] Stop NOT fully confirmed (failed target(s): ${failedTargets.join(", ") || "unknown"}). Keeping Virtual_ZIP_Status=true and scheduling bounded retry ${nextAttempt}/${CONSTANTS.MAX_STOP_RETRIES} in ${Math.round(retryDelayMs / 1e3)}s.`,
             "warn",
@@ -610,7 +639,10 @@ async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAt
           const retryHandle = adapter.setTimeout(() => {
             zipStopRetryTimers.delete(adapter);
             if (!shuttingDownAdapters.has(adapter)) {
-              void enqueueZipOp(adapter, () => stopZipAndDeaerationInternal(adapter, false, nextAttempt));
+              void enqueueZipOp(
+                adapter,
+                () => stopZipAndDeaerationInternal(adapter, false, nextAttempt, retryGeneration)
+              );
             }
           }, retryDelayMs);
           if (retryHandle) {
@@ -632,6 +664,9 @@ async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAt
       }
     }
   }
+}
+function stopZipForGeneration(adapter, expectedGeneration) {
+  return enqueueZipOp(adapter, () => stopZipAndDeaerationInternal(adapter, false, 0, expectedGeneration));
 }
 async function restoreOriginalZipConfig(adapter) {
   await enqueueZipOp(adapter, () => restoreOriginalZipConfigInternal(adapter, false));
@@ -706,8 +741,8 @@ async function handleActivateZip(adapter, id, durationSeconds) {
           adapter
         );
       }
-      const extended = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
-        await stopZipAndDeaeration(adapter);
+      const extended = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async (gen) => {
+        await stopZipForGeneration(adapter, gen);
       });
       if (extended) {
         await safeUpdateDisplayState(adapter, localId, true, false);
@@ -746,8 +781,8 @@ async function handleActivateZip(adapter, id, durationSeconds) {
         await safeUpdateDisplayState(adapter, localId, false, false);
         return;
       }
-      const timerScheduled2 = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
-        await stopZipAndDeaeration(adapter);
+      const timerScheduled2 = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async (gen) => {
+        await stopZipForGeneration(adapter, gen);
       });
       if (!timerScheduled2) {
         await stopZipAndDeaerationInternal(adapter, false, 0);
@@ -792,8 +827,8 @@ async function handleActivateZip(adapter, id, durationSeconds) {
         await safeUpdateDisplayState(adapter, localId, false, false);
         return;
       }
-      const timerScheduled2 = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
-        await stopZipAndDeaeration(adapter);
+      const timerScheduled2 = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async (gen) => {
+        await stopZipForGeneration(adapter, gen);
       });
       if (!timerScheduled2) {
         await stopZipAndDeaerationInternal(adapter, false, 0);
@@ -872,8 +907,8 @@ async function handleActivateZip(adapter, id, durationSeconds) {
         await safeUpdateDisplayState(adapter, localId, false, false);
         return;
       }
-      const timerScheduled2 = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
-        await stopZipAndDeaeration(adapter);
+      const timerScheduled2 = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async (gen) => {
+        await stopZipForGeneration(adapter, gen);
       });
       if (!timerScheduled2) {
         await stopZipAndDeaerationInternal(adapter, false, 0);
@@ -903,25 +938,27 @@ async function handleActivateZip(adapter, id, durationSeconds) {
     }
     const onTimeMinutes = Math.ceil(safeDurationSeconds / 60);
     if (!adapter.originalZipConfig) {
-      const states = await Promise.all(
-        CONTROLLER_BACKUP_KEYS.map((key) => adapter.getStateAsync((0, import_stateMapping.getDpPath)(key)))
-      );
+      const states = await Promise.all(CONTROLLER_BACKUP_KEYS.map((key) => adapter.getStateAsync((0, import_stateMapping.getDpPath)(key))));
       const savedConfig = {};
       CONTROLLER_BACKUP_KEYS.forEach((key, index) => {
-        var _a2, _b, _c;
-        const stateVal = (_a2 = states[index]) == null ? void 0 : _a2.val;
-        if (stateVal !== void 0 && stateVal !== null && stateVal !== "") {
-          savedConfig[key] = stateVal;
+        var _a2, _b;
+        const luxId = Number((_a2 = import_stateMapping.STATE_MAPPING[key]) == null ? void 0 : _a2.luxWriteId);
+        const rawCached = !isNaN(luxId) ? (_b = adapter.currentRawParams) == null ? void 0 : _b[luxId] : void 0;
+        if (typeof rawCached === "number" && Number.isFinite(rawCached)) {
+          savedConfig[key] = rawCached;
+          return;
+        }
+        const state = states[index];
+        if (isConfirmedStateValue(state)) {
+          savedConfig[key] = state.val;
         } else {
-          const luxId = Number((_b = import_stateMapping.STATE_MAPPING[key]) == null ? void 0 : _b.luxWriteId);
-          const rawFallback = !isNaN(luxId) ? (_c = adapter.currentRawParams) == null ? void 0 : _c[luxId] : void 0;
-          savedConfig[key] = rawFallback !== void 0 ? rawFallback : null;
+          savedConfig[key] = null;
         }
       });
       const missingKeys = findMissingOriginalBackupKeys(savedConfig);
       if (missingKeys.length > 0) {
         (0, import_logger.writeLog)(
-          `[ZIP] Aborting controller ZIP activation: incomplete original configuration (missing: ${missingKeys.join(", ")}). No hardware parameters modified.`,
+          `[ZIP] Aborting controller ZIP activation: incomplete or unconfirmed original configuration (missing: ${missingKeys.join(", ")}). No hardware parameters modified.`,
           "error",
           adapter
         );
@@ -974,8 +1011,8 @@ async function handleActivateZip(adapter, id, durationSeconds) {
       await safeUpdateDisplayState(adapter, localId, false, false);
       return;
     }
-    const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async () => {
-      await stopZipAndDeaeration(adapter);
+    const timerScheduled = await startZipTimerAndCountdown(adapter, safeDurationSeconds, async (gen) => {
+      await stopZipForGeneration(adapter, gen);
     });
     if (!timerScheduled) {
       await stopZipAndDeaerationInternal(adapter, false, 0);
