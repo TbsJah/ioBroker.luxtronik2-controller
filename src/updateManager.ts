@@ -328,13 +328,20 @@ function sanitizeChangelogText(raw: string): string {
 		'&szlig;': 'ß',
 	};
 
-	return raw
+	let text = raw
 		.replace(/\r\n?/g, '\n')
 		.replace(/<br\s*\/?>/gi, '\n')
 		.replace(/<\/(p|div|h[1-6]|tr)>/gi, '\n')
 		.replace(/<li[^>]*>/gi, '- ')
-		.replace(/<\/li>/gi, '\n')
-		.replace(/<[^>]*>/g, '')
+		.replace(/<\/li>/gi, '\n');
+
+	let previous: string;
+	do {
+		previous = text;
+		text = text.replace(/<[^>]*>/g, '');
+	} while (text !== previous);
+
+	return text
 		.replace(/&#(\d+);/g, (match, dec: string) => safeFromCodePoint(Number(dec), match))
 		.replace(/&#x([0-9a-f]+);/gi, (match, hex: string) => safeFromCodePoint(parseInt(hex, 16), match))
 		.replace(/&[a-z0-9#]+;/gi, match => namedEntities[match] ?? namedEntities[match.toLowerCase()] ?? match)
