@@ -23,6 +23,10 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.6.3 (2026-12-13)
+
+"declareUsedResources": false,
+
 ## 2.6.2 (2026-12-13)
 
 - Reduced info-log noise in `src/virtualStates.ts`: moved recurring `History for Information.06_ErrorLog.Fehlerspeicher / Information.07_Outages.Abschaltungen updated from raw data.` messages from `info` to `debug`

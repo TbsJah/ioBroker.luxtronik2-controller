@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.7.2 (2026-12-15)
 
 - Hardened ZIP rollback recovery and display formatting in `src/zipManager.ts`: evaluated rollback results on partial activation failures (preserving `originalZipConfig`, keeping `Virtual_ZIP_Status = true`, and scheduling bounded retries) and formatted restored raw timer values into proper `HH:MM:SS` strings via `formatTimerSecondsToTime()`
 - Decoupled alarm delivery from polling and fixed history/identity edge cases in `src/notificationManager.ts` & `src/main.ts`: initialized error/outage monitoring even on empty `[]` histories, introduced a per-adapter serialized background delivery worker (`awaitDelivery: false`), identified events by composite keys (`timestamp:code:description`) so same-second errors are never merged, and treated empty Telegram responses (`{}`) without positive indicators as unconfirmed
@@ -149,10 +148,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Calculates current thermal power (`W`) during active compressor/ZWE cycles (excluding defrost) from internal heat output, meter deltas, or the hydraulic fallback (`heat_amount_flow_rate × 1.163 × ΔT`)
     - Calculates `lifetime_jaz` from the synchronized `Total` COP buckets (with fallback to `cop_total_year`) instead of dividing unsynchronized lifetime thermal and electrical meter totals
 - Updated `<luxtronik-cop-cockpit>` and `<luxtronik-hydraulics-flow-extended>` (`admin/webcomponents/`) to read live thermal/electrical power, live COP/EER, and synchronized JAZ directly from `Information.16_Efficiency.Live.*`, removing redundant client-side power calculations
-
-### 2.6.3 (2026-12-13)
-
-"declareUsedResources": false,
 
 ## 🙌 Acknowledgements & History
 
