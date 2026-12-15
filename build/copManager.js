@@ -64,11 +64,18 @@ function readFiniteMeter(state) {
   return num !== null && num >= 0 ? num : null;
 }
 async function getMappedStateSafe(adapter, mappingKey) {
-  const path = (0, import_stateMapping.getDpPath)(mappingKey);
-  if (!path) {
+  if (!Object.prototype.hasOwnProperty.call(import_stateMapping.STATE_MAPPING, mappingKey)) {
     return null;
   }
-  return adapter.getStateAsync(path);
+  try {
+    const path = (0, import_stateMapping.getDpPath)(mappingKey);
+    if (!path) {
+      return null;
+    }
+    return await adapter.getStateAsync(path);
+  } catch {
+    return null;
+  }
 }
 function normalizeToWatts(raw, unitHint) {
   if (raw === null || !Number.isFinite(raw) || raw < 0) {
@@ -300,25 +307,14 @@ async function executeAtomicBookingsAndCommit(adapter, bookings, plans) {
   }
 }
 async function updateLiveEfficiencyStates(adapter, bzVal, deltaPowerW, deltaThermalW) {
-  var _a, _b, _c;
+  var _a, _b;
   const config = adapter.config;
   await ensureLiveEfficiencyObjects(adapter);
-  const [
-    vd1State,
-    zw1State,
-    heatOutState,
-    powerOutState,
-    powerExtState,
-    flowRateState,
-    spreadState,
-    supplyState,
-    returnState
-  ] = await Promise.all([
+  const [vd1State, zw1State, heatOutState, powerOutState, flowRateState, spreadState, supplyState, returnState] = await Promise.all([
     getMappedStateSafe(adapter, "VD1out"),
     getMappedStateSafe(adapter, "ZW1out"),
     getMappedStateSafe(adapter, "current_heat_output"),
     getMappedStateSafe(adapter, "current_power_consumption"),
-    getMappedStateSafe(adapter, "power_consumption"),
     getMappedStateSafe(adapter, "heat_amount_flow_rate"),
     getMappedStateSafe(adapter, "spreizung_vorlauf_ruecklauf"),
     getMappedStateSafe(adapter, "temperature_supply"),
@@ -334,7 +330,7 @@ async function updateLiveEfficiencyStates(adapter, bzVal, deltaPowerW, deltaTher
     const extState = await adapter.getForeignStateAsync(String(config.pv_wp_power_dp).trim());
     extWpPowerW = normalizeToWatts(readFiniteMeter(extState), config.pv_wp_power_unit === "kW" ? "kW" : "W");
   }
-  const elecW = (_b = (_a = extWpPowerW != null ? extWpPowerW : normalizeToWatts(readFiniteMeter(powerOutState))) != null ? _a : normalizeToWatts(readFiniteMeter(powerExtState))) != null ? _b : isRunning && deltaPowerW > 0 ? Math.round(deltaPowerW) : 0;
+  const elecW = (_a = extWpPowerW != null ? extWpPowerW : normalizeToWatts(readFiniteMeter(powerOutState))) != null ? _a : isRunning && deltaPowerW > 0 ? Math.round(deltaPowerW) : 0;
   let thermalW = 0;
   if (isRunning && !isDefrost) {
     const directHeatW = normalizeToWatts(readFiniteMeter(heatOutState));
@@ -346,12 +342,12 @@ async function updateLiveEfficiencyStates(adapter, bzVal, deltaPowerW, deltaTher
       const flowLph = readFiniteMeter(flowRateState);
       const supplyT = readFiniteNumber(supplyState);
       const returnT = readFiniteNumber(returnState);
-      const spreadK = (_c = readFiniteNumber(spreadState)) != null ? _c : supplyT !== null && returnT !== null ? supplyT - returnT : null;
-      if (flowLph !== null && flowLph > 50 && spreadK !== null) {
+      const spreadK = (_b = readFiniteNumber(spreadState)) != null ? _b : supplyT !== null && returnT !== null ? supplyT - returnT : null;
+      if (flowLph !== null && flowLph >= 200 && flowLph <= 3e3 && spreadK !== null) {
         const effectiveDeltaK = isCooling ? -spreadK : spreadK;
-        if (effectiveDeltaK > 0.2) {
+        if (effectiveDeltaK >= 0.5 && effectiveDeltaK <= 12) {
           const calcW = Math.round(flowLph * 1.163 * effectiveDeltaK);
-          if (calcW >= 100 && calcW <= 4e4) {
+          if (calcW >= 200 && calcW <= 25e3) {
             thermalW = calcW;
           }
         }

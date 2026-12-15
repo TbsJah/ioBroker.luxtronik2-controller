@@ -77,7 +77,6 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 			heatPowerAlt: 'Information.09_ThermalEnergy.current_heat_output',
 			energyTotal: 'Information.10_Energy.energy_total',
 			elecPowerAlt: 'Information.10_Energy.current_power_consumption',
-			elecPowerExtAdapter: 'Information.10_Energy.power_consumption',
 			hpType: 'Information.12_SystemInfo.heatpump_type',
 			pumpFreq: 'Information.12_SystemInfo.pump_frequency',
 			heatPower: 'Information.12_SystemInfo.current_heat_output',
@@ -123,12 +122,6 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 		};
 		this._hcViewMode = null;
 		this._circuitsOpen = null;
-		this._energyTrack = {
-			elec: null,
-			elecExt: null,
-			thermal: null,
-			thermalExt: null,
-		};
 	}
 
 	set socket(value) {
@@ -332,52 +325,6 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 		}
 		// Ohne explizite Einheit: Werte unter 30 sind bei einer WP typischerweise kW (z. B. 1,45 kW -> 1450 W)
 		return n < 30 ? n * 1000 : n;
-	}
-
-	_derivePowerFromCounter(slot, kwhVal, isRunning) {
-		const cur = this._toNum(kwhVal);
-		const now = Date.now();
-		if (cur === null || cur < 0) {
-			return null;
-		}
-		if (!isRunning) {
-			this._energyTrack[slot] = { val: cur, ts: now, anchored: false, derivedW: null, derivedTs: 0 };
-			return null;
-		}
-		const rec = this._energyTrack[slot];
-		if (!rec) {
-			this._energyTrack[slot] = { val: cur, ts: now, anchored: false, derivedW: null, derivedTs: 0 };
-			return null;
-		}
-		if (cur > rec.val) {
-			if (!rec.anchored) {
-				// Erster Zählimpuls nach Taktstart/Reload dient nur als Zeitanker
-				rec.val = cur;
-				rec.ts = now;
-				rec.anchored = true;
-				return null;
-			}
-			const dtSec = (now - rec.ts) / 1000;
-			const deltaKwh = cur - rec.val;
-			if (dtSec >= 5 && dtSec <= 900) {
-				const watts = (deltaKwh * 3600000) / dtSec;
-				if (watts >= 40 && watts <= 30000) {
-					rec.derivedW = watts;
-					rec.derivedTs = now;
-				}
-			}
-			rec.val = cur;
-			rec.ts = now;
-		} else if (cur < rec.val) {
-			rec.val = cur;
-			rec.ts = now;
-			rec.anchored = false;
-		}
-
-		if (rec.derivedW !== null && now - rec.derivedTs <= 600000) {
-			return rec.derivedW;
-		}
-		return null;
 	}
 
 	_fmtW(watts) {
@@ -2019,22 +1966,43 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 				? this._toNum(v.supplyTemp) - this._toNum(v.returnTemp)
 				: null);
 
-		// Zähler-Delta-Tracking (interne & externe Energie-/Wärmezähler aus COP/PV-Config)
+		// Aktuelle Leistung & Live-COP aus zentralen Adapter-States (Näherung ohne direkten Wärmesensor nur optional)
 		const isRunning = vd1 || zw1On;
-
-		const liveHeatW = this._toNum(v.liveThermalPower);
-		const liveElecW = this._toNum(v.liveElectricalPower);
+		const directHeatW =
+			this._toWatts(this._foreignValues.thermalPowerExt) ??
+			this._toWatts(v.heatPower) ??
+			this._toWatts(v.heatPowerAlt);
+		const approxHeatW = this._toNum(v.liveThermalPower);
+		const hasDirectHeatSensor = directHeatW !== null && directHeatW > 0;
+		const allowApproxHeat = cfg.showApproxThermal === true;
 
 		const heatW = isRunning
-			? (this._toWatts(this._foreignValues.thermalPowerExt) ??
-				(liveHeatW !== null && liveHeatW > 0 ? liveHeatW : null))
+			? hasDirectHeatSensor
+				? directHeatW
+				: allowApproxHeat && approxHeatW !== null && approxHeatW > 0
+					? approxHeatW
+					: null
 			: null;
 
+		const isHeatApprox = isRunning && !hasDirectHeatSensor && heatW !== null;
+
+		const pvWpPowerW =
+			pvSnap?.sensors?.wpConfigured && (this._toNum(pvSnap?.surplus?.wpPowerW) ?? 0) > 0
+				? this._toNum(pvSnap.surplus.wpPowerW)
+				: null;
+		const liveElecW = this._toNum(v.liveElectricalPower);
+
 		const elecW =
-			this._toWatts(this._foreignValues.elecPowerExt) ?? (liveElecW !== null && liveElecW > 0 ? liveElecW : null);
+			this._toWatts(this._foreignValues.elecPowerExt) ??
+			(liveElecW !== null && liveElecW > 0 ? liveElecW : null) ??
+			this._toWatts(this._foreignValues.adapterWpPower, this._adapterEnergyCfg?.wpPowerUnit) ??
+			pvWpPowerW ??
+			this._toWatts(v.elecPower) ??
+			this._toWatts(v.elecPowerAlt);
 
 		if (r.wpThermalPower) {
-			r.wpThermalPower.textContent = `Thermisch: ${this._fmtW(heatW)}`;
+			const prefix = isHeatApprox ? 'Thermisch (~): ' : 'Thermisch: ';
+			r.wpThermalPower.textContent = `${prefix}${this._fmtW(heatW)}`;
 		}
 		if (r.wpElecPower) {
 			r.wpElecPower.textContent = `Elektrisch: ${this._fmtW(elecW)}`;
@@ -2057,13 +2025,20 @@ class LuxtronikHydraulicsFlowExtended extends LuxtronikBaseCard {
 			r.wpNd.textContent = `ND: ${this._fmtDe(v.ndPressure, 1, 'bar')}`;
 		}
 
-		// Live-COP ausschließlich bei aktivem Verdichter/ZWE aus Thermisch / Elektrisch;
-		// Heute & JAZ direkt aus Information.16_Efficiency.Total
-		const liveCop = isRunning ? this._toNum(v.liveCop) : null;
+		const adapterLiveCop = this._toNum(v.liveCop);
+		const liveCop =
+			isRunning && heatW !== null && heatW > 0 && elecW !== null && elecW > 50
+				? hasDirectHeatSensor
+					? heatW / elecW
+					: adapterLiveCop !== null && adapterLiveCop > 0
+						? adapterLiveCop
+						: heatW / elecW
+				: null;
 		const copToday = this._toNum(v.copToday);
 		const jaz = this._toNum(v.lifetimeJaz) ?? this._toNum(v.copYear);
 		if (r.wpCopLine) {
-			const liveTxt = liveCop !== null && liveCop > 0 ? this._fmtDe(liveCop, 2) : '–';
+			const mark = isHeatApprox && liveCop !== null && liveCop > 0 ? '~' : '';
+			const liveTxt = liveCop !== null && liveCop > 0 ? `${mark}${this._fmtDe(liveCop, 2)}` : '–';
 			const todayTxt = copToday !== null && copToday > 0 ? this._fmtDe(copToday, 2) : '–';
 			const jazTxt = jaz !== null && jaz > 0 ? this._fmtDe(jaz, 2) : '–';
 			r.wpCopLine.textContent = `Live: ${liveTxt} · Heute: ${todayTxt} · JAZ: ${jazTxt}`;

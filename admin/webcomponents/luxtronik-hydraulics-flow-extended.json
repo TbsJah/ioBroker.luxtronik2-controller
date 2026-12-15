@@ -144,6 +144,14 @@
 					"de": "Zirkulationsschleife (ZIP) mit Klick-Start anzeigen"
 				}
 			},
+			"showApproxThermal": {
+				"type": "checkbox",
+				"default": false,
+				"label": {
+					"en": "Show estimated thermal power & live COP without direct heat sensor",
+					"de": "Geschätzte thermische Leistung & Live-COP ohne direkten Wärmesensor anzeigen"
+				}
+			},
 			"hcCircuit1Enabled": {
 				"type": "checkbox",
 				"default": true,

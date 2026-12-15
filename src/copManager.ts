@@ -1,6 +1,6 @@
 import { processCostData } from './costManager';
 import { writeLog } from './logger';
-import { getDpPath } from './stateMapping';
+import { STATE_MAPPING, getDpPath } from './stateMapping';
 import type { LuxtronikAdapter } from './types';
 
 /** Merker pro Adapter-Instanz (verhindert geteilten Zustand bei Neustarts oder isolierten Tests) */
@@ -113,7 +113,7 @@ function readFiniteMeter(state: ioBroker.State | null | undefined): number | nul
 }
 
 /**
- * Liest einen gemappten Adapter-State sicher aus (ignoriert nicht vorhandene Pfade).
+ * Liest einen gemappten Adapter-State sicher aus (ignoriert unbekannte oder deaktivierte Schlüssel).
  *
  * @param adapter Die Instanz des ioBroker-Adapters.
  * @param mappingKey Der Schlüssel im STATE_MAPPING.
@@ -123,11 +123,18 @@ async function getMappedStateSafe(
 	adapter: LuxtronikAdapter,
 	mappingKey: string,
 ): Promise<ioBroker.State | null | undefined> {
-	const path = getDpPath(mappingKey);
-	if (!path) {
+	if (!Object.prototype.hasOwnProperty.call(STATE_MAPPING, mappingKey)) {
 		return null;
 	}
-	return adapter.getStateAsync(path);
+	try {
+		const path = getDpPath(mappingKey);
+		if (!path) {
+			return null;
+		}
+		return await adapter.getStateAsync(path);
+	} catch {
+		return null;
+	}
 }
 
 /**
@@ -469,27 +476,17 @@ async function updateLiveEfficiencyStates(
 	const config = adapter.config as Record<string, any>;
 	await ensureLiveEfficiencyObjects(adapter);
 
-	const [
-		vd1State,
-		zw1State,
-		heatOutState,
-		powerOutState,
-		powerExtState,
-		flowRateState,
-		spreadState,
-		supplyState,
-		returnState,
-	] = await Promise.all([
-		getMappedStateSafe(adapter, 'VD1out'),
-		getMappedStateSafe(adapter, 'ZW1out'),
-		getMappedStateSafe(adapter, 'current_heat_output'),
-		getMappedStateSafe(adapter, 'current_power_consumption'),
-		getMappedStateSafe(adapter, 'power_consumption'),
-		getMappedStateSafe(adapter, 'heat_amount_flow_rate'),
-		getMappedStateSafe(adapter, 'spreizung_vorlauf_ruecklauf'),
-		getMappedStateSafe(adapter, 'temperature_supply'),
-		getMappedStateSafe(adapter, 'temperature_return'),
-	]);
+	const [vd1State, zw1State, heatOutState, powerOutState, flowRateState, spreadState, supplyState, returnState] =
+		await Promise.all([
+			getMappedStateSafe(adapter, 'VD1out'),
+			getMappedStateSafe(adapter, 'ZW1out'),
+			getMappedStateSafe(adapter, 'current_heat_output'),
+			getMappedStateSafe(adapter, 'current_power_consumption'),
+			getMappedStateSafe(adapter, 'heat_amount_flow_rate'),
+			getMappedStateSafe(adapter, 'spreizung_vorlauf_ruecklauf'),
+			getMappedStateSafe(adapter, 'temperature_supply'),
+			getMappedStateSafe(adapter, 'temperature_return'),
+		]);
 
 	const vd1 = vd1State?.val === true || vd1State?.val === 1 || String(vd1State?.val).toLowerCase() === 'true';
 	const zw1 = zw1State?.val === true || zw1State?.val === 1 || String(zw1State?.val).toLowerCase() === 'true';
@@ -507,7 +504,6 @@ async function updateLiveEfficiencyStates(
 	const elecW =
 		extWpPowerW ??
 		normalizeToWatts(readFiniteMeter(powerOutState)) ??
-		normalizeToWatts(readFiniteMeter(powerExtState)) ??
 		(isRunning && deltaPowerW > 0 ? Math.round(deltaPowerW) : 0);
 
 	// 2. Thermische Leistung aktuell (W)
@@ -526,11 +522,11 @@ async function updateLiveEfficiencyStates(
 			const spreadK =
 				readFiniteNumber(spreadState) ?? (supplyT !== null && returnT !== null ? supplyT - returnT : null);
 
-			if (flowLph !== null && flowLph > 50 && spreadK !== null) {
+			if (flowLph !== null && flowLph >= 200 && flowLph <= 3000 && spreadK !== null) {
 				const effectiveDeltaK = isCooling ? -spreadK : spreadK;
-				if (effectiveDeltaK > 0.2) {
+				if (effectiveDeltaK >= 0.5 && effectiveDeltaK <= 12) {
 					const calcW = Math.round(flowLph * 1.163 * effectiveDeltaK);
-					if (calcW >= 100 && calcW <= 40000) {
+					if (calcW >= 200 && calcW <= 25000) {
 						thermalW = calcW;
 					}
 				}
