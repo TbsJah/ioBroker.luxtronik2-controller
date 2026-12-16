@@ -182,6 +182,12 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Documented parameters, return contracts, side effects, and operating mode constraints
     - Separated hardware-affecting actions from read-only diagnostic/preview actions and listed quality/diagnostic JSON states
 
+* `historyConfigurator.ts`
+    - Aborted safely on failed target instance verification instead of assuming existence
+    - Serialized concurrent sync calls and documented managed vs. user-preserved custom flags
+    - Synced `HISTORY_RULES` with live power/COP states and exported `HISTORY_ANALYSIS_POLICY`
+    - Published structured per-state status report (`history_config_status_json`) with retention gap detection
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
