@@ -144,6 +144,13 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Documented `TIMESTAMP_CONVENTIONS` (device UTC vs. browser/host local time)
     - Added explicit power/energy unit converters without magnitude heuristics
 
+* `copManager.ts`
+    - Replaced 7-entry history with calendar-dated schema v2 enforcing a true 7-day window (B05)
+    - Conservatively migrated undated legacy 7d history without inventing dates
+    - Reported true age/window for meter-derived and hydraulic live power and handled missing compressor states
+    - Added persistent pending booking journal (`pending_tx_json`) for crash/rollback recovery
+    - Exposed JAZ measurement start (`lifetime_jaz_since`) and kept Cooling/EER strictly separated
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
