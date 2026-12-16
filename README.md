@@ -124,11 +124,18 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Prevented same-second filename collisions with strict retention date validation
     - Extended DTA header/payload validation against error pages
 
-- Hardened DTA backup handling in `src/backupManager.ts`:
-    - Added per-instance `AbortController` tracking so in-flight DTA downloads and streams are immediately aborted on adapter shutdown (`stopAutoBackup()` / `abortActiveDtaBackups()`)
-    - Added structured backup status classification (`success`, `skipped`, `aborted`, `config_error`, `network_error`, `endpoint_error`, `invalid_file`, `storage_error`) with timestamp, source, and error details, published to `Information.12_SystemInfo.dta_backup_status_json` for diagnostics
-    - Prevented same-second filename collisions using millisecond timestamps and sequence suffixes while keeping retention backwards-compatible and strictly validating calendar dates so invalid or foreign files are ignored
-    - Extended DTA payload validation against HTML, XML, JSON, and text error pages with binary header verification
+* `codes.ts`
+    - Typed localized code catalogs with explicit English fallback
+    - Separated error, outage, operating-state, and HP-type domains with `CODE_CATALOG_META`
+    - Added `resolveCode()` preserving numeric IDs for unknown codes and handling code `0` per domain
+    - Added language-independent `buildCodeEventKey()`
+
+* `configValidator.ts`
+    - Aligned sensor checks and PV preview on shared quality (`q`), `ack`, freshness, and unit validation
+    - Blocked PV preview status on invalid/stale mandatory sensors
+    - Checked per-operation Modbus/SHI support (`supportsWrite`) instead of blanket Modbus status
+    - Reported invalid numbers and custom factors with field references and suggestions
+    - Framed EEPROM checks as routing estimates and published structured diagnostic JSON
 
 ### 2.7.3 (2026-12-15)
 

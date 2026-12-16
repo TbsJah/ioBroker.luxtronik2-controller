@@ -18,15 +18,68 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var codes_exports = {};
 __export(codes_exports, {
+  CODE_CATALOG_META: () => CODE_CATALOG_META,
   ERROR_CODES: () => ERROR_CODES,
   HP_TYPES: () => HP_TYPES,
   OUTAGE_CODES: () => OUTAGE_CODES,
   STATE_HEATING: () => STATE_HEATING,
   STATE_LINE_1: () => STATE_LINE_1,
   STATE_LINE_2: () => STATE_LINE_2,
-  STATE_LINE_3: () => STATE_LINE_3
+  STATE_LINE_3: () => STATE_LINE_3,
+  buildCodeEventKey: () => buildCodeEventKey,
+  getCodeLabel: () => getCodeLabel,
+  getErrorCodeLabel: () => getErrorCodeLabel,
+  getHeatPumpTypeLabel: () => getHeatPumpTypeLabel,
+  getOperatingStateLabel: () => getOperatingStateLabel,
+  getOutageCodeLabel: () => getOutageCodeLabel,
+  normalizeCodeLanguage: () => normalizeCodeLanguage,
+  resolveCode: () => resolveCode
 });
 module.exports = __toCommonJS(codes_exports);
+const CODE_CATALOG_META = {
+  error: {
+    domain: "error",
+    source: "ait-deutschland Luxtronik 2.x/3.x Fehlercode-Referenz & Community-Protokolldokumentation",
+    firmwareScope: "Luxtronik 2.x / 3.x (CMD 3004 Fehlerspeicher-Codes 701\u2013793)",
+    codeZeroMeaning: "Kein Fehler / leerer Fehlerspeicher-Eintrag"
+  },
+  outage: {
+    domain: "outage",
+    source: "ait-deutschland Luxtronik 2.x/3.x Abschaltgr\xFCnde & Community-Protokolldokumentation",
+    firmwareScope: "Luxtronik 2.x / 3.x (CMD 3004 Abschalt-Codes 0\u201331)",
+    codeZeroMeaning: "W\xE4rmepumpen-St\xF6rung (echter St\xF6rungs-Abschaltgrund)"
+  },
+  state_line_1: {
+    domain: "state_line_1",
+    source: "ait-deutschland Luxtronik 2.x/3.x Statusanzeige Zeile 1 (ID_WEB_WP_BZ_akt / Hauptzustand)",
+    firmwareScope: "Luxtronik 2.x / 3.x (CMD 3004 Index 117)",
+    codeZeroMeaning: "W\xE4rmepumpe l\xE4uft"
+  },
+  state_line_2: {
+    domain: "state_line_2",
+    source: "ait-deutschland Luxtronik 2.x/3.x Statusanzeige Zeile 2 (Zeitbezug)",
+    firmwareScope: "Luxtronik 2.x / 3.x (CMD 3004 Index 118)",
+    codeZeroMeaning: "seit"
+  },
+  state_line_3: {
+    domain: "state_line_3",
+    source: "ait-deutschland Luxtronik 2.x/3.x Statusanzeige Zeile 3 (Detail-Betriebsart)",
+    firmwareScope: "Luxtronik 2.x / 3.x (CMD 3004 Index 119)",
+    codeZeroMeaning: "Heizbetrieb"
+  },
+  heating_state: {
+    domain: "heating_state",
+    source: "ait-deutschland Luxtronik 2.x/3.x Heizkreis-Betriebsstatus",
+    firmwareScope: "Luxtronik 2.x / 3.x (CMD 3004 Heizungsstatus 0\u20134)",
+    codeZeroMeaning: "Abgesenkt (Reduced)"
+  },
+  hp_type: {
+    domain: "hp_type",
+    source: "ait-deutschland / Bouni / Community-Liste der Luxtronik-W\xE4rmepumpentypen",
+    firmwareScope: "Luxtronik 1.x / 2.x / 3.x (CMD 3004 Ger\xE4tetyp-ID 0\u201380)",
+    codeZeroMeaning: "Ger\xE4tetyp ERC"
+  }
+};
 const ERROR_CODES = {
   en: {
     701: "Low pressure fault - Please call installer",
@@ -102,7 +155,7 @@ const ERROR_CODES = {
     791: "ModBus connection lost",
     792: "LIN connection interrupted",
     793: "Severe inverter fault",
-    "-1": "Unknown error"
+    [-1]: "Unknown error"
   },
   de: {
     701: "Niederdruckst\xF6rung - Bitte Installateur rufen",
@@ -178,12 +231,12 @@ const ERROR_CODES = {
     791: "ModBus-Verbindung verloren",
     792: "LIN-Verbindung unterbrochen",
     793: "Schwerer Inverterfehler",
-    "-1": "Unbekannter Fehler"
+    [-1]: "Unbekannter Fehler"
   }
 };
 const OUTAGE_CODES = {
   en: {
-    "-1": "Unknown outage",
+    [-1]: "Unknown outage",
     0: "Heat pump fault",
     1: "System fault",
     2: "Operating mode second heat generator",
@@ -218,7 +271,7 @@ const OUTAGE_CODES = {
     31: "Undefined (31)"
   },
   de: {
-    "-1": "Unbekannte Abschaltung",
+    [-1]: "Unbekannte Abschaltung",
     0: "W\xE4rmepumpen-St\xF6rung",
     1: "Anlagenst\xF6rung",
     2: "Betriebsart Zweiter W\xE4rmeerzeuger",
@@ -395,16 +448,214 @@ const HP_TYPES = {
   78: "MSW3-12",
   79: "MSW3-12S",
   80: "MSW2-9S",
-  "-1": "Unknown type"
+  [-1]: "Unknown type"
 };
+const STRICT_INT_REGEX = /^[+-]?\d+$/;
+const LOCALIZED_CATALOGS = {
+  error: ERROR_CODES,
+  outage: OUTAGE_CODES,
+  state_line_1: STATE_LINE_1,
+  state_line_2: STATE_LINE_2,
+  state_line_3: STATE_LINE_3,
+  heating_state: STATE_HEATING
+};
+const UNKNOWN_DOMAIN_LABELS = {
+  error: { en: "Unknown error", de: "Unbekannter Fehler" },
+  outage: { en: "Unknown outage", de: "Unbekannte Abschaltung" },
+  state_line_1: { en: "Unknown operating state", de: "Unbekannter Betriebszustand" },
+  state_line_2: { en: "Unknown state qualifier", de: "Unbekannter Zeitbezug" },
+  state_line_3: { en: "Unknown operating mode", de: "Unbekannte Betriebsart" },
+  heating_state: { en: "Unknown heating state", de: "Unbekannter Heizstatus" },
+  hp_type: { en: "Unknown heat pump type", de: "Unbekannter W\xE4rmepumpentyp" }
+};
+const NO_ERROR_LABEL = {
+  en: "No error",
+  de: "Kein Fehler"
+};
+function normalizeCodeLanguage(language) {
+  if (typeof language === "string") {
+    const lower = language.trim().toLowerCase();
+    if (lower === "de" || lower.startsWith("de-") || lower.startsWith("de_")) {
+      return "de";
+    }
+  }
+  return "en";
+}
+function parseStrictCodeInt(rawCode) {
+  if (typeof rawCode === "number") {
+    return Number.isInteger(rawCode) ? rawCode : null;
+  }
+  if (typeof rawCode === "string") {
+    const trimmed = rawCode.trim();
+    if (!trimmed || !STRICT_INT_REGEX.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+}
+function lookupOwnCode(dict, code) {
+  if (!dict || !Object.prototype.hasOwnProperty.call(dict, code)) {
+    return void 0;
+  }
+  const val = dict[code];
+  return typeof val === "string" && val.length > 0 ? val : void 0;
+}
+function buildCodeEventKey(domain, rawCode, timestamp) {
+  const code = parseStrictCodeInt(rawCode);
+  const base = `${domain}:${code !== null ? code : "unknown"}`;
+  if (typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0) {
+    return `${base}:${Math.trunc(timestamp)}`;
+  }
+  return base;
+}
+function resolveCode(domain, rawCode, language) {
+  const requestedLang = normalizeCodeLanguage(language);
+  const code = parseStrictCodeInt(rawCode);
+  const key = buildCodeEventKey(domain, code);
+  const unknownPrefix = UNKNOWN_DOMAIN_LABELS[domain][requestedLang];
+  if (code === null) {
+    return {
+      domain,
+      code: null,
+      key,
+      label: unknownPrefix,
+      known: false,
+      empty: true,
+      isNone: false,
+      language: requestedLang,
+      usedLanguageFallback: false
+    };
+  }
+  if (domain === "error" && code === 0) {
+    return {
+      domain,
+      code: 0,
+      key,
+      label: NO_ERROR_LABEL[requestedLang],
+      known: true,
+      empty: false,
+      isNone: true,
+      language: requestedLang,
+      usedLanguageFallback: false
+    };
+  }
+  if (code === -1) {
+    return {
+      domain,
+      code: -1,
+      key,
+      label: `${unknownPrefix} (-1)`,
+      known: false,
+      empty: false,
+      isNone: false,
+      language: requestedLang,
+      usedLanguageFallback: false
+    };
+  }
+  if (domain === "hp_type") {
+    const hit = lookupOwnCode(HP_TYPES, code);
+    if (hit !== void 0) {
+      return {
+        domain,
+        code,
+        key,
+        label: hit,
+        known: true,
+        empty: false,
+        isNone: false,
+        language: requestedLang,
+        usedLanguageFallback: false
+      };
+    }
+    return {
+      domain,
+      code,
+      key,
+      label: `${unknownPrefix} (${code})`,
+      known: false,
+      empty: false,
+      isNone: false,
+      language: requestedLang,
+      usedLanguageFallback: false
+    };
+  }
+  const catalog = LOCALIZED_CATALOGS[domain];
+  const localizedHit = lookupOwnCode(catalog[requestedLang], code);
+  if (localizedHit !== void 0) {
+    return {
+      domain,
+      code,
+      key,
+      label: localizedHit,
+      known: true,
+      empty: false,
+      isNone: false,
+      language: requestedLang,
+      usedLanguageFallback: false
+    };
+  }
+  if (requestedLang !== "en") {
+    const englishFallback = lookupOwnCode(catalog.en, code);
+    if (englishFallback !== void 0) {
+      return {
+        domain,
+        code,
+        key,
+        label: englishFallback,
+        known: true,
+        empty: false,
+        isNone: false,
+        language: "en",
+        usedLanguageFallback: true
+      };
+    }
+  }
+  return {
+    domain,
+    code,
+    key,
+    label: `${unknownPrefix} (${code})`,
+    known: false,
+    empty: false,
+    isNone: false,
+    language: requestedLang,
+    usedLanguageFallback: false
+  };
+}
+function getCodeLabel(domain, rawCode, language) {
+  return resolveCode(domain, rawCode, language).label;
+}
+function getErrorCodeLabel(rawCode, language) {
+  return resolveCode("error", rawCode, language).label;
+}
+function getOutageCodeLabel(rawCode, language) {
+  return resolveCode("outage", rawCode, language).label;
+}
+function getOperatingStateLabel(line, rawCode, language) {
+  return resolveCode(line, rawCode, language).label;
+}
+function getHeatPumpTypeLabel(rawCode, language) {
+  return resolveCode("hp_type", rawCode, language).label;
+}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  CODE_CATALOG_META,
   ERROR_CODES,
   HP_TYPES,
   OUTAGE_CODES,
   STATE_HEATING,
   STATE_LINE_1,
   STATE_LINE_2,
-  STATE_LINE_3
+  STATE_LINE_3,
+  buildCodeEventKey,
+  getCodeLabel,
+  getErrorCodeLabel,
+  getHeatPumpTypeLabel,
+  getOperatingStateLabel,
+  getOutageCodeLabel,
+  normalizeCodeLanguage,
+  resolveCode
 });
 //# sourceMappingURL=codes.js.map
