@@ -158,6 +158,13 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Adapted external tariff max-age limits to source profiles (hourly vs. daily/static)
     - Exposed period coverage, fallback price, and negative dynamic price flags in `cost_summary_json`
 
+* `decisionLogger.ts`
+    - Enforced hard 200-key cap on dedupe map during bursts
+    - Coalesced burst writes and bounded DB waits with timeout and shutdown abort
+    - Prevented post-shutdown re-registration after `clearDecisionLog()`
+    - Standardized `eventKind`, `source`, `channel`, and `confirmationState` fields
+    - Deep-cloned entries and `metrics` to prevent nested mutation
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
