@@ -137,6 +137,13 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Reported invalid numbers and custom factors with field references and suggestions
     - Framed EEPROM checks as routing estimates and published structured diagnostic JSON
 
+* `convert.ts`
+    - Split API into explicit clock time, duration, UTC date, and local date (DST-aware) converters
+    - Tightened ISO-8601 offset validation and Int32 Unix timestamp boundary handling
+    - Distinguished reset (`0`), missing, and invalid values in structured time/timestamp formatters
+    - Documented `TIMESTAMP_CONVENTIONS` (device UTC vs. browser/host local time)
+    - Added explicit power/energy unit converters without magnitude heuristics
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
