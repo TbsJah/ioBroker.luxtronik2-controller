@@ -112,8 +112,23 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 ### **WORK IN PROGRESS**
 
-- Hardened forced hot water (`Zwangswarmwasser`) and forced heating (`Zwangsheizen`) in `src/actionHandlers.ts` with strict sensor validation (`readValidatedNumberState`): rejects bad quality (`q !== 0`, e.g. `0x40`), unconfirmed (`ack=false`), stale, or malformed numeric states and blocks forced heating on unknown operating states instead of assuming idle
-- Deferred storing forced hot water override targets/metadata until after a successful write and added structured `ActionExecutionResult` return values (`applied`, `blocked`, `skipped`, `simulated`, `error`)
+- `actionHandlers.ts`
+    - Added strict sensor quality (`q === 0`), freshness, and number validation (B06)
+    - Blocked forced heating on unknown operating states
+    - Deferred storing original DHW target until after write
+    - Added structured `ActionExecutionResult`
+
+- `backupManager.ts`
+    - Added `AbortController` to cancel active downloads on shutdown
+    - Classified backup errors and published diagnostic status JSON
+    - Prevented same-second filename collisions with strict retention date validation
+    - Extended DTA header/payload validation against error pages
+
+- Hardened DTA backup handling in `src/backupManager.ts`:
+    - Added per-instance `AbortController` tracking so in-flight DTA downloads and streams are immediately aborted on adapter shutdown (`stopAutoBackup()` / `abortActiveDtaBackups()`)
+    - Added structured backup status classification (`success`, `skipped`, `aborted`, `config_error`, `network_error`, `endpoint_error`, `invalid_file`, `storage_error`) with timestamp, source, and error details, published to `Information.12_SystemInfo.dta_backup_status_json` for diagnostics
+    - Prevented same-second filename collisions using millisecond timestamps and sequence suffixes while keeping retention backwards-compatible and strictly validating calendar dates so invalid or foreign files are ignored
+    - Extended DTA payload validation against HTML, XML, JSON, and text error pages with binary header verification
 
 ### 2.7.3 (2026-12-15)
 
