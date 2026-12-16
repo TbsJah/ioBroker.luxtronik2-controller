@@ -1,5 +1,8 @@
 import type { LuxtronikAdapter } from './types';
 
+/** Aktuelle Schemaversion der gespeicherten Heizkreis-Summary- und Snapshot-Struktur. */
+export const HEATING_CIRCUITS_SNAPSHOT_SCHEMA_VERSION = 2;
+
 /** Konfiguration eines Heizkreisverteilers (z. B. EG oder OG). */
 export interface HeatingManifoldConfig {
 	/** Optionale explizite, stabile Kanal-ID des Verteilers */
@@ -28,7 +31,7 @@ export interface HeatingCircuitConfig {
 	returnDp: string;
 	/** Optionaler Kalibrier-Offset des Rücklauffühlers in Kelvin */
 	offset?: number;
-	/** Optionale Kreislänge in Metern für hydraulische Richtwerte */
+	/** Optionale Kreislänge in Metern für heuristische Durchfluss-Richtwerte */
 	lengthM?: number;
 	/** Optionaler aktuell eingestellter Durchfluss in l/min */
 	currentFlowLpm?: number;
@@ -38,7 +41,7 @@ export interface HeatingCircuitConfig {
 	roomTarget?: number;
 }
 
-/** Bewertungs-Statuscode für den hydraulisch-thermischen Abgleich. */
+/** Bewertungs-Statuscode für den heuristischen hydraulisch-thermischen Abgleich. */
 export type CircuitStatusCode =
 	| 'ok'
 	| 'throttle_shortcircuit'
@@ -50,19 +53,124 @@ export type CircuitStatusCode =
 	| 'waiting_cycle'
 	| 'no_data';
 
+/** Maschinenlesbarer Qualitätszustand eines überwachten Fremdsensors. */
+export type SensorQualityStatus =
+	| 'ok'
+	| 'unconfigured'
+	| 'missing'
+	| 'deleted'
+	| 'bad_quality'
+	| 'unconfirmed'
+	| 'invalid_number'
+	| 'stale'
+	| 'missing_timestamp'
+	| 'invalid_timestamp'
+	| 'future_timestamp';
+
+/** Ausgang der Snapshot-Wiederherstellung beim Adapter-Start. */
+export type SnapshotRestoreStatus = 'none' | 'restored' | 'partial' | 'invalidated' | 'expired' | 'legacy_discarded';
+
+/** Strukturierte Qualitätsmetadaten einer einzelnen Sensor-Messstelle. */
+export interface SensorQualitySnapshot {
+	/** Aktueller Qualitätszustand des Sensors */
+	status: SensorQualityStatus;
+	/** Ob ein verwertbarer Messwert vorliegt */
+	usable: boolean;
+	/** Ob die Frische durch einen gültigen Zeitstempel innerhalb des Alterslimits belegt ist */
+	freshnessVerified: boolean;
+	/** Zeitstempel des letzten empfangenen ioBroker-States in Unix-ms oder null */
+	ts: number | null;
+	/** Alter des Messwerts in Sekunden oder null bei fehlendem/ungültigem Zeitstempel */
+	ageSec: number | null;
+	/** ioBroker-Qualitätskennzeichen `q` oder null */
+	q: number | null;
+	/** ioBroker-Bestätigungsflag `ack` oder null */
+	ack: boolean | null;
+}
+
+/** Eintrag für einen fehlenden, fehlerhaften, veralteten oder zeitstempel-unverifizierten Sensor im Summary. */
+export interface SensorIssueEntry {
+	/** Ebene des betroffenen Sensors (`global`, `manifold` oder `circuit`) */
+	scope: 'global' | 'manifold' | 'circuit';
+	/** Zugehörige Kanal-ID (oder `'total_flow'` auf globaler Ebene) */
+	id: string;
+	/** Anzeigename des Verteilers, Heizkreises oder globalen Sensors */
+	name: string;
+	/** Fachliche Sensorrolle */
+	sensor: 'return' | 'room' | 'supply' | 'flow' | 'total_flow';
+	/** Konfigurierte fremde ioBroker-Objekt-ID */
+	oid: string;
+	/** Festgestellter Qualitätszustand */
+	quality: SensorQualityStatus;
+}
+
+/** Zusammenfassung zur Sensor- und Snapshot-Abdeckung für Diagnose- und Heizkreiskarten. */
+export interface HeatingCircuitsCoverage {
+	/** Gesamtzahl aktiver Heizkreise */
+	totalCircuits: number;
+	/** Anzahl Heizkreise mit gültigem Live-Rücklaufmesswert */
+	circuitsWithValidLiveReturn: number;
+	/** Anzahl Heizkreise mit fehlendem, gelöschtem, fehlerhaftem oder veraltetem Live-Rücklauf */
+	circuitsWithInvalidLiveReturn: number;
+	/** Anzahl Heizkreise mit gültigem Live-Rücklauf, aber fehlendem Zeitstempel (`missing_timestamp`) */
+	circuitsWithUnverifiedReturnTimestamp: number;
+	/** Anzahl Heizkreise mit konfiguriertem Raumtemperatursensor */
+	circuitsWithRoomSensorConfigured: number;
+	/** Anzahl Heizkreise mit gültigem Live-Raumtemperaturwert */
+	circuitsWithValidLiveRoom: number;
+	/** Anzahl Heizkreise mit vorliegendem stabilen Snapshot */
+	circuitsWithSnapshot: number;
+	/** Anteil der Heizkreise mit stabilem Snapshot (0..1) */
+	snapshotCoverageRatio: number;
+	/** Gesamtzahl konfigurierter Verteiler */
+	manifoldsTotal: number;
+	/** Anzahl Verteiler mit eigenem Vorlaufsensor */
+	manifoldsWithSupplySensorConfigured: number;
+	/** Anzahl Verteiler mit gültigem Live-Vorlaufsensor */
+	manifoldsWithValidLiveSupply: number;
+	/** Anzahl Verteiler mit eigenem Durchflusssensor */
+	manifoldsWithFlowSensorConfigured: number;
+	/** Anzahl Verteiler mit gültigem Live-Durchflusssensor */
+	manifoldsWithValidLiveFlow: number;
+	/** Ob ein globaler Gesamtdurchfluss-Sensor konfiguriert ist */
+	totalFlowSensorConfigured: boolean;
+	/** Qualitätszustand des globalen Gesamtdurchfluss-Sensors */
+	totalFlowSensorQuality: SensorQualityStatus;
+	/** Ausgang der letzten Snapshot-Wiederherstellung beim Start */
+	snapshotRestoreStatus: SnapshotRestoreStatus;
+	/** Anzahl beim Start konservativ verworfener/invalidierter Kreis-Snapshots */
+	snapshotInvalidatedCount: number;
+	/** Liste aller Sensoren mit abweichendem Qualitätszustand (ungültig oder fehlender Zeitstempel) */
+	sensorIssues: SensorIssueEntry[];
+}
+
+/** Fachliche Einordnung der heuristischen Durchfluss- und Abgleichsempfehlungen. */
+export interface HeatingCircuitsMethodology {
+	/** Kennzeichnet die Empfehlungen ausdrücklich als Heuristik */
+	isHeuristic: true;
+	/** Berechnungsgrundlage für Durchfluss-Richtwerte */
+	flowGuidanceBasis: 'length_proportional_heuristic';
+	/** Kennzeichnet, dass keine automatische Ventilverstellung abgeleitet wird */
+	automaticValveControl: false;
+	/** Deutscher Hinweis zur fachlichen Grenze der Heuristik */
+	disclaimerDe: string;
+	/** Englischer Hinweis zur fachlichen Grenze der Heuristik */
+	disclaimerEn: string;
+}
+
 /** Aufbereitete Kennzahlen pro Heizkreisverteiler für JSON-Summary und Widget. */
 export interface ManifoldSnapshotEntry {
 	/** Eindeutiger Kanal-Slug des Verteilers */
 	id: string;
 	/** Anzeigename des Verteilers (z. B. EG, OG) */
 	name: string;
-	/** Konfigurations-Signatur des Verteilers zur Snapshot-Validierung */
+	/** Versionierte Konfigurations-Signatur des Verteilers zur Snapshot-Validierung */
 	configSignature?: string;
 	/** Aktuelle Live-Vorlauftemperatur am Verteiler in °C (Sensor oder WP-Fallback) */
 	supplyTemp: number | null;
 	/** Eingefrorene Vorlauftemperatur am Verteiler aus dem letzten stabilen Heiztakt in °C */
 	stableSupplyTemp: number | null;
-	/** Gibt an, ob ein eigener Verteiler-Vorlaufsensor aktiv ist */
+	/** Gibt an, ob ein eigener gültiger Verteiler-Vorlaufsensor aktiv ist */
 	hasDedicatedSupplySensor: boolean;
 	/** Aktueller Temperaturabfall vom WP-Vorlauf zum Verteiler in Kelvin (negativ = Verlust) */
 	supplyDropVsWp: number | null;
@@ -70,7 +178,7 @@ export interface ManifoldSnapshotEntry {
 	stableSupplyDropVsWp: number | null;
 	/** Summe der eingetragenen Einzelkreis-Durchflüsse an diesem Verteiler in l/min */
 	calculatedFlowLpm: number;
-	/** Gemessener Live-Durchfluss dieses Verteilers in l/min (falls Sensor vorhanden) */
+	/** Gemessener Live-Durchfluss dieses Verteilers in l/min (falls Sensor vorhanden und gültig) */
 	liveFlowLpm: number | null;
 	/** Effektiver Durchfluss dieses Verteilers in l/min */
 	effectiveFlowLpm: number | null;
@@ -82,6 +190,10 @@ export interface ManifoldSnapshotEntry {
 	liveAvgReturnTemp: number | null;
 	/** Anzahl aktiver Heizkreise an diesem Verteiler */
 	circuitCount: number;
+	/** Qualitätszustand des optionalen Verteiler-Vorlaufsensors */
+	supplyQuality: SensorQualitySnapshot;
+	/** Qualitätszustand des optionalen Verteiler-Durchflusssensors */
+	flowQuality: SensorQualitySnapshot;
 }
 
 /** Aufbereiteter Einzelkreis-Eintrag für den JSON-Summary-State und das Widget. */
@@ -90,7 +202,7 @@ export interface CircuitSnapshotEntry {
 	id: string;
 	/** Anzeigename des Heizkreises */
 	name: string;
-	/** Konfigurations-Signatur des Heizkreises zur Snapshot-Validierung */
+	/** Versionierte Konfigurations-Signatur des Heizkreises zur Snapshot-Validierung */
 	configSignature?: string;
 	/** Name des zugeordneten Verteilers (leer falls keiner zugeordnet) */
 	manifold: string;
@@ -112,7 +224,7 @@ export interface CircuitSnapshotEntry {
 	hydraulicSharePct: number | null;
 	/** Konfigurierter aktueller Durchfluss in l/min */
 	currentFlowLpm: number | null;
-	/** Berechneter Durchfluss-Richtwert in l/min */
+	/** Heuristischer Durchfluss-Richtwert in l/min (längenproportional, keine Heizlastberechnung) */
 	recommendedFlowLpm: number | null;
 	/** Kalibrierte Live-Rücklauftemperatur in °C */
 	liveReturnTemp: number | null;
@@ -126,7 +238,7 @@ export interface CircuitSnapshotEntry {
 	liveRoomDeviation: number | null;
 	/** Bewertungs-Statuscode auf Basis der Live-Werte */
 	liveStatus: CircuitStatusCode;
-	/** Klartext-Empfehlung auf Basis der Live-Werte */
+	/** Heuristische Klartext-Empfehlung auf Basis der Live-Werte */
 	liveRecommendation: string;
 	/** Konfigurierte Ziel-Raumtemperatur in °C */
 	roomTarget: number | null;
@@ -142,36 +254,80 @@ export interface CircuitSnapshotEntry {
 	roomDeviation: number | null;
 	/** Ermittelter Abgleichs-Statuscode (Snapshot, sonst Live) */
 	status: CircuitStatusCode;
-	/** Klartext-Handlungsempfehlung für den Abgleich (Snapshot, sonst Live) */
+	/** Heuristische Klartext-Empfehlung für den Abgleich (Snapshot, sonst Live) */
 	recommendation: string;
+	/** Qualitätszustand des Rücklaufsensors */
+	returnQuality: SensorQualitySnapshot;
+	/** Qualitätszustand des optionalen Raumtemperatursensors */
+	roomQuality: SensorQualitySnapshot;
+	/** Kennzeichnet Empfehlung und Durchfluss-Richtwert ausdrücklich als Heuristik */
+	isHeuristic: true;
 }
 
+/** Interner gespeicherter Rohzustand einer einzelnen Sensor-Messstelle. */
+interface StoredSensorReading {
+	/** Letzter gültiger Rohwert (ohne Offset) oder null bei Ungültigkeit */
+	value: number | null;
+	/** Originaler State-Zeitstempel in ms oder null (wird niemals still durch `Date.now()` ersetzt) */
+	ts: number | null;
+	/** Letzter beim Empfang festgestellter Qualitätszustand */
+	status: SensorQualityStatus;
+	/** Letztes ioBroker-Qualitätskennzeichen `q` oder null */
+	q: number | null;
+	/** Letztes ioBroker-Bestätigungsflag `ack` oder null */
+	ack: boolean | null;
+}
+
+/** Interner Laufzeitzustand eines konfigurierten Heizkreisverteilers. */
 interface ManifoldRuntime {
+	/** Eindeutiger Kanal-Slug */
 	id: string;
+	/** Normalisierter Verteiler-Schlüssel */
 	key: string;
+	/** Versionierte Konfigurations-Signatur */
 	configSignature: string;
+	/** Normalisierte Verteiler-Konfiguration */
 	cfg: HeatingManifoldConfig;
-	rawSupply: number | null;
-	rawSupplyTs: number | null;
-	rawFlow: number | null;
-	rawFlowTs: number | null;
+	/** Aktuelle Rohmessung des Verteiler-Vorlaufs */
+	supplyReading: StoredSensorReading;
+	/** Aktuelle Rohmessung des Verteiler-Durchflusses (in l/min) */
+	flowReading: StoredSensorReading;
+	/** Eingefrorene stabile Vorlauftemperatur in °C */
 	stableSupply: number | null;
+	/** Eingefrorener stabiler Vorlaufabfall gegenüber WP in K */
 	stableSupplyDropVsWp: number | null;
 }
 
+/** Interner Laufzeitzustand eines einzelnen Heizkreises. */
 interface CircuitRuntime {
+	/** Eindeutiger Kanal-Slug */
 	id: string;
+	/** Normalisierter Schlüssel des zugeordneten Verteilers */
 	manifoldKey: string;
+	/** Anzeigename des zugeordneten Verteilers */
 	manifoldName: string;
+	/** Versionierte Konfigurations-Signatur */
 	configSignature: string;
+	/** Normalisierte Heizkreis-Konfiguration */
 	cfg: HeatingCircuitConfig;
-	rawReturn: number | null;
-	rawReturnTs: number | null;
-	rawRoom: number | null;
-	rawRoomTs: number | null;
+	/** Aktuelle Rohmessung des Rücklauffühlers */
+	returnReading: StoredSensorReading;
+	/** Aktuelle Rohmessung des optionalen Raumtemperaturfühlers */
+	roomReading: StoredSensorReading;
+	/** Eingefrorene stabile Rücklauftemperatur in °C */
 	stableReturn: number | null;
+	/** Eingefrorene stabile Spreizung in K */
 	stableSpread: number | null;
+	/** Eingefrorene stabile Raumtemperatur in °C */
 	stableRoom: number | null;
+}
+
+/** Evaluierter Live-Messwert eines Sensors inklusive dynamischer Alters- und Zukunfts-Prüfung. */
+interface EvaluatedSensorReading {
+	/** Verwertbarer Rohwert oder null */
+	value: number | null;
+	/** Strukturierter Qualitäts-Snapshot für Summary und Diagnose */
+	quality: SensorQualitySnapshot;
 }
 
 const BASE_FOLDER = 'Information.18_HeatingCircuits';
@@ -183,6 +339,20 @@ const SENSOR_MAX_DEBOUNCE_WAIT_MS = 1000;
 const DEFAULT_SNAPSHOT_MAX_AGE_DAYS = 14;
 /** Maximales zulässiges Messwertalter für Live-Fremdsensoren (30 Minuten) */
 const DEFAULT_SENSOR_MAX_AGE_MS = 30 * 60_000;
+/** Tolerierte Uhrenabweichung in die Zukunft (60 Sekunden); darüber hinaus `future_timestamp` */
+const MAX_FUTURE_TIMESTAMP_SKEW_MS = 60_000;
+const STRICT_NUMBER_REGEX = /^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/;
+
+/** Fachliche Einordnung aller Heizkreis-Empfehlungen als Heuristik. */
+const HEURISTIC_METHODOLOGY: Readonly<HeatingCircuitsMethodology> = {
+	isHeuristic: true,
+	flowGuidanceBasis: 'length_proportional_heuristic',
+	automaticValveControl: false,
+	disclaimerDe:
+		'Heuristische Richtwerte auf Basis von Kreislängen, Rücklauftemperaturen und optionalen Raumtemperaturen – keine vollständige Heizlast- oder Rohrnetzberechnung. Keine automatische Ventilverstellung ableiten; Änderungen stets manuell und schrittweise prüfen.',
+	disclaimerEn:
+		'Heuristic guidance based on loop lengths, return temperatures, and optional room temperatures — not a complete heat-load or hydraulic pipe-network calculation. Do not derive automatic valve adjustments; verify changes manually and incrementally.',
+};
 
 /** Gemeinsame Definition aller globalen States unter Information.18_HeatingCircuits */
 const GLOBAL_STATE_DEFS: ReadonlyArray<{
@@ -246,12 +416,28 @@ const RESERVED_CIRCUIT_SLUGS_LOWER = new Set<string>([
 ]);
 
 /**
+ * Erzeugt einen initialen Sensor-Speicherzustand (`unconfigured` oder `missing`).
+ *
+ * @param configured - Ob für diese Messstelle eine Sensor-OID konfiguriert ist.
+ * @returns Initialisierter `StoredSensorReading`.
+ */
+function createInitialSensorReading(configured: boolean): StoredSensorReading {
+	return {
+		value: null,
+		ts: null,
+		status: configured ? 'missing' : 'unconfigured',
+		q: null,
+		ack: null,
+	};
+}
+
+/**
  * Erzeugt einen ioBroker-kompatiblen Kanalnamen aus einer Bezeichnung.
  *
- * @param name - Klartextname
- * @param fallbackPrefix - Präfix für den Fallback
- * @param index - Fallback-Index
- * @returns Bereinigter Kanal-Slug
+ * @param name - Klartextname.
+ * @param fallbackPrefix - Präfix für den Fallback.
+ * @param index - Fallback-Index.
+ * @returns Bereinigter Kanal-Slug.
  */
 function toSlug(name: string, fallbackPrefix: string, index: number): string {
 	const cleaned = (name || `${fallbackPrefix}_${index + 1}`)
@@ -269,13 +455,13 @@ function toSlug(name: string, fallbackPrefix: string, index: number): string {
  * Ermittelt eine garantiert eindeutige Kanal-ID (bevorzugt explizite ID, sonst Slug aus Name)
  * und zählt bei Kollisionen mit anderen Kreisen oder globalen State-IDs hoch.
  *
- * @param explicitId - Optionale explizite ID aus der Konfiguration
- * @param name - Klartextname
- * @param fallbackPrefix - Präfix für den Fallback
- * @param index - Fallback-Index
- * @param usedLower - Menge bereits vergebener IDs (in Kleinbuchstaben)
- * @param reservedLower - Optionale Menge reservierter Namen (in Kleinbuchstaben)
- * @returns Eindeutiger Kanal-Slug
+ * @param explicitId - Optionale explizite ID aus der Konfiguration.
+ * @param name - Klartextname.
+ * @param fallbackPrefix - Präfix für den Fallback.
+ * @param index - Fallback-Index.
+ * @param usedLower - Menge bereits vergebener IDs (in Kleinbuchstaben).
+ * @param reservedLower - Optionale Menge reservierter Namen (in Kleinbuchstaben).
+ * @returns Eindeutiger Kanal-Slug.
  */
 function resolveUniqueSlug(
 	explicitId: string | undefined,
@@ -307,8 +493,8 @@ function resolveUniqueSlug(
 /**
  * Normalisiert Verteilernamen für den fehlertoleranten Abgleich.
  *
- * @param name - Verteilername
- * @returns Normalisierter Schlüssel in Kleinbuchstaben
+ * @param name - Verteilername.
+ * @returns Normalisierter Schlüssel in Kleinbuchstaben.
  */
 function normKey(name: string | undefined): string {
 	return (name || '').trim().toLowerCase();
@@ -317,9 +503,9 @@ function normKey(name: string | undefined): string {
 /**
  * Rundet Zahlen sicher auf eine definierte Anzahl Nachkommastellen.
  *
- * @param val - Eingabewert
- * @param digits - Nachkommastellen
- * @returns Gerundete Zahl
+ * @param val - Eingabewert.
+ * @param digits - Nachkommastellen.
+ * @returns Gerundete Zahl.
  */
 function roundTo(val: number, digits = 2): number {
 	const f = Math.pow(10, digits);
@@ -327,10 +513,10 @@ function roundTo(val: number, digits = 2): number {
 }
 
 /**
- * Wandelt einen beliebigen State-Wert typsicher in eine endliche Zahl um.
+ * Wandelt einen beliebigen State- oder Konfigurationswert strikt (ohne Resttext) in eine endliche Zahl um.
  *
- * @param val - State-Wert
- * @returns Endliche Zahl oder null
+ * @param val - Eingabewert.
+ * @returns Endliche Zahl oder null.
  */
 function toNumber(val: unknown): number | null {
 	if (typeof val === 'number') {
@@ -338,7 +524,7 @@ function toNumber(val: unknown): number | null {
 	}
 	if (typeof val === 'string') {
 		const trimmed = val.trim();
-		if (trimmed === '') {
+		if (trimmed === '' || !STRICT_NUMBER_REGEX.test(trimmed)) {
 			return null;
 		}
 		const n = Number(trimmed.replace(',', '.'));
@@ -348,29 +534,212 @@ function toNumber(val: unknown): number | null {
 }
 
 /**
- * Liefert einen gespeicherten Messwert nur dann zurück, wenn sein Zeitstempel noch innerhalb der Frischegrenze liegt.
+ * Parst und klassifiziert einen eingehenden ioBroker-Fremd-State beim Empfang.
+ * Erfasst fehlende, ungültige und zukünftige Zeitstempel ausdrücklich als Qualitätszustand,
+ * statt stillschweigend `Date.now()` als Frischebeweis zu unterstellen.
  *
- * @param val - Gespeicherter Messwert
- * @param ts - Zeitstempel des Messwerts (ms)
- * @param nowMs - Aktueller Zeitstempel (ms)
- * @param maxAgeMs - Maximal zulässiges Messwertalter (ms)
- * @returns Frischer Messwert oder null
+ * @param state - Empfangener ioBroker-State (`null` bei Löschung, `undefined` bei fehlendem State).
+ * @param nowMs - Aktueller Zeitstempel in Unix-Millisekunden.
+ * @param maxAgeMs - Maximal zulässiges Messwertalter in Millisekunden.
+ * @param divisor - Optionaler Einheiten-Divisor (z. B. `60` für `l/h` → `l/min`).
+ * @returns Klassifizierter `StoredSensorReading`.
  */
-function getFreshValue(val: number | null, ts: number | null, nowMs: number, maxAgeMs: number): number | null {
-	if (val === null) {
-		return null;
+function parseIncomingForeignState(
+	state: ioBroker.State | null | undefined,
+	nowMs: number,
+	maxAgeMs: number,
+	divisor = 1,
+): StoredSensorReading {
+	if (state === null) {
+		return { value: null, ts: null, status: 'deleted', q: null, ack: null };
 	}
-	if (ts !== null && ts > 0 && nowMs - ts > maxAgeMs) {
-		return null;
+	if (state === undefined) {
+		return { value: null, ts: null, status: 'missing', q: null, ack: null };
 	}
-	return val;
+
+	const qVal = typeof state.q === 'number' && Number.isFinite(state.q) ? state.q : null;
+	const ackVal = typeof state.ack === 'boolean' ? state.ack : null;
+
+	if (state.q !== undefined && state.q !== null && state.q !== 0) {
+		return { value: null, ts: null, status: 'bad_quality', q: qVal, ack: ackVal };
+	}
+
+	if (state.ack === false) {
+		return { value: null, ts: null, status: 'unconfirmed', q: qVal, ack: false };
+	}
+
+	if (state.val === null || state.val === undefined || state.val === '') {
+		return { value: null, ts: null, status: 'missing', q: qVal, ack: ackVal };
+	}
+
+	const rawNum = toNumber(state.val);
+	if (rawNum === null) {
+		return { value: null, ts: null, status: 'invalid_number', q: qVal, ack: ackVal };
+	}
+
+	const normalizedValue = divisor !== 1 ? roundTo(rawNum / divisor, 2) : rawNum;
+
+	if (state.ts === undefined || state.ts === null) {
+		// Fehlenden Zeitstempel ausdrücklich erfassen, niemals still durch `nowMs` ersetzen
+		return {
+			value: normalizedValue,
+			ts: null,
+			status: 'missing_timestamp',
+			q: qVal ?? 0,
+			ack: ackVal,
+		};
+	}
+
+	if (typeof state.ts !== 'number' || !Number.isFinite(state.ts) || state.ts <= 0) {
+		return {
+			value: null,
+			ts: null,
+			status: 'invalid_timestamp',
+			q: qVal ?? 0,
+			ack: ackVal,
+		};
+	}
+
+	if (state.ts - nowMs > MAX_FUTURE_TIMESTAMP_SKEW_MS) {
+		return {
+			value: null,
+			ts: state.ts,
+			status: 'future_timestamp',
+			q: qVal ?? 0,
+			ack: ackVal,
+		};
+	}
+
+	if (nowMs - state.ts > maxAgeMs) {
+		return {
+			value: null,
+			ts: state.ts,
+			status: 'stale',
+			q: qVal ?? 0,
+			ack: ackVal,
+		};
+	}
+
+	return {
+		value: normalizedValue,
+		ts: state.ts,
+		status: 'ok',
+		q: qVal ?? 0,
+		ack: ackVal,
+	};
+}
+
+/**
+ * Bewertet einen gespeicherten Sensor-Messwert zum aktuellen Auswertungszeitpunkt erneut
+ * auf Alterung (`stale`) und zukünftige Zeitstempel (`future_timestamp`).
+ *
+ * @param reading - Gespeicherter Sensorzustand.
+ * @param configured - Ob eine Sensor-OID konfiguriert ist.
+ * @param nowMs - Aktueller Zeitstempel in Unix-Millisekunden.
+ * @param maxAgeMs - Maximal zulässiges Messwertalter in Millisekunden.
+ * @returns Ausgewerteter Messwert (oder `null`) samt Qualitäts-Snapshot.
+ */
+function evaluateStoredSensorReading(
+	reading: StoredSensorReading,
+	configured: boolean,
+	nowMs: number,
+	maxAgeMs: number,
+): EvaluatedSensorReading {
+	if (!configured) {
+		return {
+			value: null,
+			quality: {
+				status: 'unconfigured',
+				usable: false,
+				freshnessVerified: false,
+				ts: null,
+				ageSec: null,
+				q: null,
+				ack: null,
+			},
+		};
+	}
+
+	if (reading.status === 'missing_timestamp' && reading.value !== null) {
+		return {
+			value: reading.value,
+			quality: {
+				status: 'missing_timestamp',
+				usable: true,
+				freshnessVerified: false,
+				ts: null,
+				ageSec: null,
+				q: reading.q,
+				ack: reading.ack,
+			},
+		};
+	}
+
+	if (reading.status === 'ok' && reading.value !== null && reading.ts !== null) {
+		const diffMs = nowMs - reading.ts;
+		if (diffMs < -MAX_FUTURE_TIMESTAMP_SKEW_MS) {
+			return {
+				value: null,
+				quality: {
+					status: 'future_timestamp',
+					usable: false,
+					freshnessVerified: false,
+					ts: reading.ts,
+					ageSec: null,
+					q: reading.q,
+					ack: reading.ack,
+				},
+			};
+		}
+		if (diffMs > maxAgeMs) {
+			return {
+				value: null,
+				quality: {
+					status: 'stale',
+					usable: false,
+					freshnessVerified: false,
+					ts: reading.ts,
+					ageSec: Math.round(diffMs / 1000),
+					q: reading.q,
+					ack: reading.ack,
+				},
+			};
+		}
+		return {
+			value: reading.value,
+			quality: {
+				status: 'ok',
+				usable: true,
+				freshnessVerified: true,
+				ts: reading.ts,
+				ageSec: Math.max(0, Math.round(diffMs / 1000)),
+				q: reading.q,
+				ack: reading.ack,
+			},
+		};
+	}
+
+	const ageSec = reading.ts !== null && nowMs >= reading.ts ? Math.round((nowMs - reading.ts) / 1000) : null;
+
+	return {
+		value: null,
+		quality: {
+			status: reading.status,
+			usable: false,
+			freshnessVerified: false,
+			ts: reading.ts,
+			ageSec,
+			q: reading.q,
+			ack: reading.ack,
+		},
+	};
 }
 
 /**
  * Prüft anhand einer Einheiten-Zeichenkette, ob ein Durchflusssensor in l/h statt l/min liefert.
  *
- * @param unit - Einheit aus `common.unit` des Fremd-Objekts
- * @returns Divisor zur Umrechnung in l/min (`60` bei l/h, sonst `1`)
+ * @param unit - Einheit aus `common.unit` des Fremd-Objekts.
+ * @returns Divisor zur Umrechnung in l/min (`60` bei l/h, sonst `1`).
  */
 function resolveFlowDivisor(unit: unknown): number {
 	if (typeof unit !== 'string') {
@@ -384,37 +753,85 @@ function resolveFlowDivisor(unit: unknown): number {
 }
 
 /**
- * Erzeugt eine deterministische Konfigurations-Signatur für einen Verteiler,
- * damit geänderte Vorlauf-Sensoren oder Offsets veraltete Snapshots sicher invalidieren.
+ * Erzeugt eine versionierte globale Konfigurations-Signatur für hydraulische und Bewertungs-Parameter.
  *
- * @param cfg - Normalisierte Verteiler-Konfiguration
- * @returns Konfigurations-Signatur
+ * @param params - Globale Bewertungs-, Rohr- und Durchflussparameter.
+ * @param params.innerDiaMm - Rohr-Innendurchmesser in mm.
+ * @param params.targetSpread - Konfigurierte Ziel-Spreizung in K.
+ * @param params.baseStabilizeMin - Basis-Stabilisierungszeit in Minuten.
+ * @param params.totalFlowDp - Optionaler Gesamtdurchfluss-Datenpunkt.
+ * @param params.configuredTotalFlowLpm - Manuell konfigurierter Gesamtdurchfluss in l/min.
+ * @returns Versionierte globale Konfigurations-Signatur.
  */
-function buildManifoldConfigSignature(cfg: HeatingManifoldConfig): string {
-	return `${cfg.supplyDp ?? ''}|${cfg.offset ?? 0}|${cfg.flowDp ?? ''}`;
+function buildGlobalConfigSignature(params: {
+	innerDiaMm: number;
+	targetSpread: number;
+	baseStabilizeMin: number;
+	totalFlowDp: string;
+	configuredTotalFlowLpm: number;
+}): string {
+	return [
+		`v${HEATING_CIRCUITS_SNAPSHOT_SCHEMA_VERSION}`,
+		params.innerDiaMm,
+		params.targetSpread,
+		params.baseStabilizeMin,
+		params.totalFlowDp,
+		params.configuredTotalFlowLpm,
+	].join('|');
 }
 
 /**
- * Erzeugt eine deterministische Konfigurations-Signatur für einen Heizkreis,
- * damit geänderte Sensoren, Offsets, Kreislängen oder Rohrparameter veraltete Snapshots invalidieren.
+ * Erzeugt eine versionierte Konfigurations-Signatur für einen Verteiler,
+ * damit geänderte Vorlauf-/Durchflusssensoren, Offsets oder Stabilisierungszeiten Snapshots invalidieren.
  *
- * @param cfg - Normalisierte Heizkreis-Konfiguration
- * @param manifold - Zugeordneter Verteiler (falls vorhanden)
- * @param innerDiaMm - Konfigurierter Rohr-Innendurchmesser in mm
- * @returns Konfigurations-Signatur
+ * @param cfg - Normalisierte Verteiler-Konfiguration.
+ * @param baseStabilizeMin - Konfigurierte Basis-Stabilisierungszeit in Minuten.
+ * @returns Versionierte Verteiler-Konfigurations-Signatur.
+ */
+function buildManifoldConfigSignature(cfg: HeatingManifoldConfig, baseStabilizeMin: number): string {
+	return [
+		`v${HEATING_CIRCUITS_SNAPSHOT_SCHEMA_VERSION}`,
+		normKey(cfg.name),
+		cfg.supplyDp ?? '',
+		cfg.offset ?? 0,
+		cfg.flowDp ?? '',
+		baseStabilizeMin,
+	].join('|');
+}
+
+/**
+ * Erzeugt eine versionierte Konfigurations-Signatur für einen Heizkreis inklusive Kalibrierung,
+ * Raumziel, Rohr-/Durchflussdaten, Verteiler-Bindung und globalen Bewertungsparametern.
+ *
+ * @param cfg - Normalisierte Heizkreis-Konfiguration.
+ * @param manifold - Zugeordneter Verteiler (falls vorhanden).
+ * @param globalSig - Versionierte globale Konfigurations-Signatur.
+ * @returns Versionierte Heizkreis-Konfigurations-Signatur.
  */
 function buildCircuitConfigSignature(
 	cfg: HeatingCircuitConfig,
 	manifold: ManifoldRuntime | undefined,
-	innerDiaMm: number,
+	globalSig: string,
 ): string {
-	const mSig = manifold ? `${manifold.key}:${manifold.cfg.supplyDp ?? ''}:${manifold.cfg.offset ?? 0}` : '';
-	return [cfg.returnDp, cfg.offset ?? 0, cfg.lengthM ?? 0, cfg.roomTempDp ?? '', mSig, innerDiaMm].join('|');
+	const mSig = manifold
+		? `${manifold.key}:${manifold.cfg.supplyDp ?? ''}:${manifold.cfg.offset ?? 0}:${manifold.cfg.flowDp ?? ''}`
+		: '';
+	return [
+		`v${HEATING_CIRCUITS_SNAPSHOT_SCHEMA_VERSION}`,
+		cfg.returnDp,
+		cfg.offset ?? 0,
+		cfg.lengthM ?? 0,
+		cfg.currentFlowLpm ?? 0,
+		cfg.roomTempDp ?? '',
+		cfg.roomTarget ?? 0,
+		mSig,
+		globalSig,
+	].join('|');
 }
 
 /**
  * Verwaltet externe Heizkreisverteiler-, Rücklauf- und Raumtemperatursensoren
- * für den hydraulischen und thermischen Abgleich inklusive Durchlaufzeit-Berechnung.
+ * für den heuristischen hydraulischen und thermischen Abgleich inklusive Durchlaufzeit-Berechnung.
  */
 export class HeatingCircuitManager {
 	private readonly adapter: LuxtronikAdapter;
@@ -429,8 +846,8 @@ export class HeatingCircuitManager {
 	private flowDivisorById = new Map<string, number>();
 
 	private totalFlowDp = '';
-	private liveTotalFlowLpm: number | null = null;
-	private liveTotalFlowTs: number | null = null;
+	private globalConfigSignature = '';
+	private totalFlowReading: StoredSensorReading = createInitialSensorReading(false);
 	private heatingStartTs: number | null = null;
 	private lastIsHeatingNow = false;
 	private isStableHeating = false;
@@ -441,6 +858,8 @@ export class HeatingCircuitManager {
 	private stableSupplyTemp: number | null = null;
 	private stableWpReturnTemp: number | null = null;
 	private stableTotalFlowLpm: number | null = null;
+	private snapshotRestoreStatus: SnapshotRestoreStatus = 'none';
+	private snapshotInvalidatedCount = 0;
 
 	/** Cache zuletzt geschriebener State-Werte zur Reduzierung unnötiger DB-Writes */
 	private lastPublishedValues = new Map<string, ioBroker.StateValue>();
@@ -458,7 +877,7 @@ export class HeatingCircuitManager {
 	/**
 	 * Erstellt eine neue Manager-Instanz.
 	 *
-	 * @param adapter - Laufende Adapter-Instanz
+	 * @param adapter - Laufende Adapter-Instanz.
 	 */
 	public constructor(adapter: LuxtronikAdapter) {
 		this.adapter = adapter;
@@ -467,10 +886,10 @@ export class HeatingCircuitManager {
 	/**
 	 * Ermittelt das maximal zulässige Messwertalter für Fremdsensoren in Millisekunden.
 	 *
-	 * @returns Maximales Alter in ms (Standard 30 Minuten)
+	 * @returns Maximales Alter in ms (Standard 30 Minuten).
 	 */
 	private getMaxSensorAgeMs(): number {
-		const cfg = this.adapter.config as Record<string, any>;
+		const cfg = this.adapter.config as unknown as Record<string, unknown>;
 		const mins = toNumber(cfg.hc_sensor_max_age_min);
 		if (mins !== null && mins > 0) {
 			return Math.round(mins * 60_000);
@@ -504,11 +923,11 @@ export class HeatingCircuitManager {
 	}
 
 	/**
-	 * Initialisiert Datenpunkte und Fremd-State-Abonnements bei aktivierter Option.
+	 * Initialisiert Datenpunkte, versionierte Konfigurations-Signaturen und Fremd-State-Abonnements.
 	 */
 	public async init(): Promise<void> {
 		this.disposed = false;
-		const cfg = this.adapter.config as Record<string, any>;
+		const cfg = this.adapter.config as unknown as Record<string, unknown>;
 		if (cfg.heating_circuits_enabled !== true) {
 			return;
 		}
@@ -534,15 +953,28 @@ export class HeatingCircuitManager {
 		this.watchedManifoldFlowIds.clear();
 		this.flowDivisorById.clear();
 		this.lastPublishedValues.clear();
-		this.liveTotalFlowLpm = null;
-		this.liveTotalFlowTs = null;
+		this.totalFlowDp = typeof cfg.hc_total_flow_dp === 'string' ? cfg.hc_total_flow_dp.trim() : '';
+		this.totalFlowReading = createInitialSensorReading(Boolean(this.totalFlowDp));
 		this.lastIsHeatingNow = false;
 		this.lastStableSnapshotTs = 0;
 		this.stableSupplyTemp = null;
 		this.stableWpReturnTemp = null;
 		this.stableTotalFlowLpm = null;
+		this.snapshotRestoreStatus = 'none';
+		this.snapshotInvalidatedCount = 0;
 
 		const innerDiaMm = Math.max(6, Math.min(32, toNumber(cfg.hc_pipe_inner_diameter_mm) ?? 12));
+		const targetSpread = toNumber(cfg.hc_target_spread) ?? 5.0;
+		const baseStabilizeMin = Math.max(1, toNumber(cfg.hc_stabilize_minutes) ?? 15);
+		const configuredTotalFlowLpm = Math.max(0, toNumber(cfg.hc_total_flow_lpm) ?? 0);
+
+		this.globalConfigSignature = buildGlobalConfigSignature({
+			innerDiaMm,
+			targetSpread,
+			baseStabilizeMin,
+			totalFlowDp: this.totalFlowDp,
+			configuredTotalFlowLpm,
+		});
 
 		// 1. Heizkreisverteiler (EG, OG, ...) initialisieren
 		const rawManifolds = Array.isArray(cfg.heating_manifolds)
@@ -573,12 +1005,10 @@ export class HeatingCircuitManager {
 			const mRuntime: ManifoldRuntime = {
 				id: slug,
 				key,
-				configSignature: buildManifoldConfigSignature(normalizedManifoldCfg),
+				configSignature: buildManifoldConfigSignature(normalizedManifoldCfg, baseStabilizeMin),
 				cfg: normalizedManifoldCfg,
-				rawSupply: null,
-				rawSupplyTs: null,
-				rawFlow: null,
-				rawFlowTs: null,
+				supplyReading: createInitialSensorReading(Boolean(normalizedManifoldCfg.supplyDp)),
+				flowReading: createInitialSensorReading(Boolean(normalizedManifoldCfg.flowDp)),
 				stableSupply: null,
 				stableSupplyDropVsWp: null,
 			};
@@ -625,12 +1055,14 @@ export class HeatingCircuitManager {
 				id: slug,
 				manifoldKey: mKey,
 				manifoldName: matchedManifold ? matchedManifold.cfg.name : rawManifoldName,
-				configSignature: buildCircuitConfigSignature(normalizedCircuitCfg, matchedManifold, innerDiaMm),
+				configSignature: buildCircuitConfigSignature(
+					normalizedCircuitCfg,
+					matchedManifold,
+					this.globalConfigSignature,
+				),
 				cfg: normalizedCircuitCfg,
-				rawReturn: null,
-				rawReturnTs: null,
-				rawRoom: null,
-				rawRoomTs: null,
+				returnReading: createInitialSensorReading(true),
+				roomReading: createInitialSensorReading(Boolean(normalizedCircuitCfg.roomTempDp)),
 				stableReturn: null,
 				stableSpread: null,
 				stableRoom: null,
@@ -651,8 +1083,6 @@ export class HeatingCircuitManager {
 		}
 
 		// 3. Alle Fremd-States abonnieren, Einheiten für Durchflusssensoren erkennen und Initialwerte laden
-		this.totalFlowDp = typeof cfg.hc_total_flow_dp === 'string' ? cfg.hc_total_flow_dp.trim() : '';
-
 		const flowSensorIds = new Set<string>(this.watchedManifoldFlowIds.keys());
 		if (this.totalFlowDp) {
 			flowSensorIds.add(this.totalFlowDp);
@@ -695,12 +1125,12 @@ export class HeatingCircuitManager {
 	}
 
 	/**
-	 * Verarbeitet eingehende Änderungen und Löschungen (`state === null`) abonnierter Fremd-States aus onStateChange().
+	 * Verarbeitet eingehende Änderungen und Löschungen (`state === null`) abonnierter Fremd-States aus `onStateChange()`.
 	 * Behält den zuletzt bekannten Heizbetrieb bei und bündelt schnelle Updates zeitlich (300 ms Debounce).
 	 *
-	 * @param id - Vollständige ioBroker-State-ID
-	 * @param state - Neuer State oder null/undefined bei Löschung
-	 * @returns true, wenn der State zu einem überwachten Heizkreis-Sensor gehörte
+	 * @param id - Vollständige ioBroker-State-ID.
+	 * @param state - Neuer State oder null/undefined bei Löschung.
+	 * @returns true, wenn der State zu einem überwachten Heizkreis-Sensor gehörte.
 	 */
 	public async handleForeignStateChange(id: string, state: ioBroker.State | null | undefined): Promise<boolean> {
 		if (this.disposed || this.circuits.length === 0) {
@@ -714,13 +1144,13 @@ export class HeatingCircuitManager {
 	}
 
 	/**
-	 * Wird im regulären Poll-Zyklus (updateData) aufgerufen, um WP-Betriebszustand
+	 * Wird im regulären Poll-Zyklus (`updateData`) aufgerufen, um WP-Betriebszustand
 	 * und Vorlauftemperatur auszuwerten und stabile Heiz-Snapshots einzufrieren.
 	 *
-	 * @param modeCode - Aktueller Betriebszustand (WP_BZ_akt, 0 = Heizen)
-	 * @param vd1Active - Verdichter 1 aktiv (VD1out)
-	 * @param supplyTemp - Aktuelle Vorlauftemperatur der WP (°C)
-	 * @param wpReturnTemp - Aktuelle Gesamt-Rücklauftemperatur der WP (°C)
+	 * @param modeCode - Aktueller Betriebszustand (`WP_BZ_akt`, `0` = Heizen).
+	 * @param vd1Active - Verdichter 1 aktiv (`VD1out`).
+	 * @param supplyTemp - Aktuelle Vorlauftemperatur der WP (°C).
+	 * @param wpReturnTemp - Aktuelle Gesamt-Rücklauftemperatur der WP (°C).
 	 */
 	public async onHeatpumpPoll(
 		modeCode: number | null,
@@ -732,8 +1162,8 @@ export class HeatingCircuitManager {
 			return;
 		}
 
-		this.lastSupplyTemp = supplyTemp;
-		this.lastWpReturnTemp = wpReturnTemp;
+		this.lastSupplyTemp = supplyTemp !== null && Number.isFinite(supplyTemp) ? supplyTemp : null;
+		this.lastWpReturnTemp = wpReturnTemp !== null && Number.isFinite(wpReturnTemp) ? wpReturnTemp : null;
 
 		const isHeatingNow = modeCode === 0 && vd1Active;
 		this.lastIsHeatingNow = isHeatingNow;
@@ -755,8 +1185,8 @@ export class HeatingCircuitManager {
 	 * Bündelt Fremd-Sensor-Updates über ein zeitliches Debounce-Fenster (300 ms, max. 1000 ms),
 	 * während Poll-Zyklen und Initialisierung sofort flushen und wartende Sensor-Aufrufe mitauflösen.
 	 *
-	 * @param immediate - Bei true wird ohne Debounce-Wartezeit sofort neu berechnet
-	 * @returns Promise, das nach Abschluss der zugehörigen Neuberechnung auflöst
+	 * @param immediate - Bei true wird ohne Debounce-Wartezeit sofort neu berechnet.
+	 * @returns Promise, das nach Abschluss der zugehörigen Neuberechnung auflöst.
 	 */
 	private scheduleRecalculate(immediate = false): Promise<void> {
 		if (this.disposed) {
@@ -839,7 +1269,7 @@ export class HeatingCircuitManager {
 	/**
 	 * Führt `recalculateAndPublish` exklusiv aus und stößt bei Bedarf exakt einen Sammel-Folgelauf an.
 	 *
-	 * @returns Promise, das nach Abschluss des aktuellen bzw. Sammel-Folgelaufs auflöst
+	 * @returns Promise, das nach Abschluss des aktuellen bzw. Sammel-Folgelaufs auflöst.
 	 */
 	private runSerializedRecalculate(): Promise<void> {
 		if (this.disposed) {
@@ -891,8 +1321,8 @@ export class HeatingCircuitManager {
 	/**
 	 * Schreibt einen Datenpunkt nur dann in die ioBroker-DB, wenn sich der Wert gegenüber dem letzten Publish geändert hat.
 	 *
-	 * @param id - Relative State-ID
-	 * @param val - Neuer State-Wert (inkl. explizitem null bei ungültigen/gelöschten Livewerten)
+	 * @param id - Relative State-ID.
+	 * @param val - Neuer State-Wert (inkl. explizitem `null` bei ungültigen/unbekannten Werten).
 	 */
 	private async publishStateIfChanged(id: string, val: ioBroker.StateValue): Promise<void> {
 		if (this.lastPublishedValues.has(id) && this.lastPublishedValues.get(id) === val) {
@@ -909,44 +1339,48 @@ export class HeatingCircuitManager {
 
 	/**
 	 * Überträgt den Wert eines abonnierten Fremd-States auf die zugehörigen Laufzeit-Objekte.
-	 * Prüft Qualitätskennzeichen (`q === 0` oder nicht gesetzt), Messwertalter (`ts`) und Löschungen (`state === null`).
+	 * Prüft Qualitätskennzeichen (`q === 0`), Bestätigung (`ack !== false`), Alter,
+	 * fehlende/ungültige/zukünftige Zeitstempel und Löschungen (`state === null`).
 	 *
-	 * @param id - Fremde State-ID
-	 * @param state - ioBroker-State oder null/undefined bei Löschung
-	 * @returns true, wenn mindestens ein Sensor zugeordnet war
+	 * @param id - Fremde State-ID.
+	 * @param state - ioBroker-State oder null/undefined bei Löschung.
+	 * @returns true, wenn mindestens ein Sensor zugeordnet war.
 	 */
 	private applyForeignValue(id: string, state: ioBroker.State | null | undefined): boolean {
 		let matched = false;
 		const nowMs = Date.now();
 		const maxAgeMs = this.getMaxSensorAgeMs();
 
-		let val: number | null = null;
-		let ts: number | null = null;
+		const baseReading = parseIncomingForeignState(state, nowMs, maxAgeMs, 1);
 
-		if (state !== null && state !== undefined) {
-			const qualityOk = state.q === undefined || state.q === 0;
-			const stateTs = typeof state.ts === 'number' && Number.isFinite(state.ts) && state.ts > 0 ? state.ts : null;
-			const isStale = stateTs !== null && nowMs - stateTs > maxAgeMs;
-
-			if (!qualityOk) {
-				this.adapter.log.debug(
-					`[HeatingCircuits] Ignoring sensor '${id}' due to bad quality flag q=${String(state.q)}.`,
-				);
-			} else if (isStale) {
-				this.adapter.log.debug(
-					`[HeatingCircuits] Ignoring stale sensor '${id}' (age ${Math.round((nowMs - stateTs) / 1000)}s > ${Math.round(maxAgeMs / 1000)}s).`,
-				);
-			} else {
-				val = toNumber(state.val);
-				ts = val !== null ? (stateTs ?? nowMs) : null;
-			}
+		if (baseReading.status === 'bad_quality') {
+			this.adapter.log.debug(
+				`[HeatingCircuits] Ignoring sensor '${id}' due to bad quality flag q=${String(state?.q)}.`,
+			);
+		} else if (baseReading.status === 'unconfirmed') {
+			this.adapter.log.debug(`[HeatingCircuits] Ignoring unconfirmed sensor '${id}' (ack=false).`);
+		} else if (baseReading.status === 'stale') {
+			this.adapter.log.debug(
+				`[HeatingCircuits] Ignoring stale sensor '${id}' (age ${baseReading.ts !== null ? Math.round((nowMs - baseReading.ts) / 1000) : '?'}s > ${Math.round(maxAgeMs / 1000)}s).`,
+			);
+		} else if (baseReading.status === 'future_timestamp') {
+			this.adapter.log.debug(
+				`[HeatingCircuits] Ignoring sensor '${id}' due to future timestamp (${String(state?.ts)}).`,
+			);
+		} else if (baseReading.status === 'invalid_timestamp') {
+			this.adapter.log.debug(
+				`[HeatingCircuits] Ignoring sensor '${id}' due to invalid timestamp (${String(state?.ts)}).`,
+			);
+		} else if (baseReading.status === 'missing_timestamp') {
+			this.adapter.log.debug(
+				`[HeatingCircuits] Sensor '${id}' reported a value without timestamp; freshness is unverified.`,
+			);
 		}
 
 		const retCircuits = this.watchedReturnIds.get(id);
 		if (retCircuits) {
 			for (const c of retCircuits) {
-				c.rawReturn = val;
-				c.rawReturnTs = ts;
+				c.returnReading = { ...baseReading };
 			}
 			matched = true;
 		}
@@ -954,8 +1388,7 @@ export class HeatingCircuitManager {
 		const roomCircuits = this.watchedRoomIds.get(id);
 		if (roomCircuits) {
 			for (const c of roomCircuits) {
-				c.rawRoom = val;
-				c.rawRoomTs = ts;
+				c.roomReading = { ...baseReading };
 			}
 			matched = true;
 		}
@@ -963,27 +1396,25 @@ export class HeatingCircuitManager {
 		const supManifolds = this.watchedManifoldSupplyIds.get(id);
 		if (supManifolds) {
 			for (const m of supManifolds) {
-				m.rawSupply = val;
-				m.rawSupplyTs = ts;
+				m.supplyReading = { ...baseReading };
 			}
 			matched = true;
 		}
 
 		const flowDivisor = this.flowDivisorById.get(id) ?? 1;
-		const normalizedFlow = val !== null ? roundTo(val / flowDivisor, 2) : null;
+		const flowReading =
+			flowDivisor === 1 ? { ...baseReading } : parseIncomingForeignState(state, nowMs, maxAgeMs, flowDivisor);
 
 		const flowManifolds = this.watchedManifoldFlowIds.get(id);
 		if (flowManifolds) {
 			for (const m of flowManifolds) {
-				m.rawFlow = normalizedFlow;
-				m.rawFlowTs = normalizedFlow !== null ? ts : null;
+				m.flowReading = { ...flowReading };
 			}
 			matched = true;
 		}
 
 		if (this.totalFlowDp && id === this.totalFlowDp) {
-			this.liveTotalFlowLpm = normalizedFlow;
-			this.liveTotalFlowTs = normalizedFlow !== null ? ts : null;
+			this.totalFlowReading = { ...flowReading };
 			matched = true;
 		}
 
@@ -991,20 +1422,25 @@ export class HeatingCircuitManager {
 	}
 
 	/**
-	 * Liefert die effektive Live-Vorlauftemperatur für einen Heizkreis (frischer Verteiler-Fühler oder WP-Vorlauf).
+	 * Liefert die effektive Live-Vorlauftemperatur für einen Heizkreis (gültiger Verteiler-Fühler oder WP-Vorlauf).
 	 *
-	 * @param c - Laufzeit-Objekt des Heizkreises
-	 * @param nowMs - Aktueller Zeitstempel (ms)
-	 * @param maxAgeMs - Maximal zulässiges Messwertalter (ms)
-	 * @returns Effektive Vorlauftemperatur in °C oder null
+	 * @param c - Laufzeit-Objekt des Heizkreises.
+	 * @param nowMs - Aktueller Zeitstempel (ms).
+	 * @param maxAgeMs - Maximal zulässiges Messwertalter (ms).
+	 * @returns Effektive Vorlauftemperatur in °C oder null.
 	 */
 	private getEffectiveSupplyForCircuit(c: CircuitRuntime, nowMs: number, maxAgeMs: number): number | null {
 		if (c.manifoldKey) {
 			const m = this.manifoldByKey.get(c.manifoldKey);
 			if (m) {
-				const freshSupply = getFreshValue(m.rawSupply, m.rawSupplyTs, nowMs, maxAgeMs);
-				if (freshSupply !== null) {
-					return roundTo(freshSupply + (m.cfg.offset ?? 0), 2);
+				const evaluated = evaluateStoredSensorReading(
+					m.supplyReading,
+					Boolean(m.cfg.supplyDp),
+					nowMs,
+					maxAgeMs,
+				);
+				if (evaluated.value !== null) {
+					return roundTo(evaluated.value + (m.cfg.offset ?? 0), 2);
 				}
 			}
 		}
@@ -1012,13 +1448,13 @@ export class HeatingCircuitManager {
 	}
 
 	/**
-	 * Berechnet alle Hydraulik-, Durchlaufzeit- und Thermik-Kennzahlen getrennt für Live und Snapshot,
-	 * setzt ungültige/gelöschte Live-States ausdrücklich auf null und behält stabile Snapshots unberührt.
+	 * Berechnet alle Hydraulik-, Durchlaufzeit-, Qualitäts- und Thermik-Kennzahlen getrennt für Live und Snapshot,
+	 * setzt ungültige/unbekannte veröffentlichte Werte konsequent auf `null` und erhält letzte stabile Messungen separat.
 	 *
-	 * @param isHeatingNow - Gibt an, ob gerade aktiver Heizbetrieb mit Verdichter läuft
+	 * @param isHeatingNow - Gibt an, ob gerade aktiver Heizbetrieb mit Verdichter läuft.
 	 */
 	private async recalculateAndPublish(isHeatingNow: boolean): Promise<void> {
-		const cfg = this.adapter.config as Record<string, any>;
+		const cfg = this.adapter.config as unknown as Record<string, unknown>;
 		const baseStabilizeMin = Math.max(1, toNumber(cfg.hc_stabilize_minutes) ?? 15);
 		const targetSpread = toNumber(cfg.hc_target_spread) ?? 5.0;
 		const innerDiaMm = Math.max(6, Math.min(32, toNumber(cfg.hc_pipe_inner_diameter_mm) ?? 12));
@@ -1033,16 +1469,28 @@ export class HeatingCircuitManager {
 		);
 		const calculatedTotalFlowLph = Math.round(calculatedTotalFlowLpm * 60);
 
+		const manifoldSupplyEvalByKey = new Map<string, EvaluatedSensorReading>();
+		const manifoldFlowEvalByKey = new Map<string, EvaluatedSensorReading>();
 		let manifoldLiveFlowSum = 0;
+
 		for (const m of this.manifolds) {
-			const freshFlow = getFreshValue(m.rawFlow, m.rawFlowTs, now, maxAgeMs);
-			if (freshFlow !== null && freshFlow > 0) {
-				manifoldLiveFlowSum += freshFlow;
+			const supEval = evaluateStoredSensorReading(m.supplyReading, Boolean(m.cfg.supplyDp), now, maxAgeMs);
+			const flowEval = evaluateStoredSensorReading(m.flowReading, Boolean(m.cfg.flowDp), now, maxAgeMs);
+			manifoldSupplyEvalByKey.set(m.key, supEval);
+			manifoldFlowEvalByKey.set(m.key, flowEval);
+			if (flowEval.value !== null && flowEval.value > 0) {
+				manifoldLiveFlowSum += flowEval.value;
 			}
 		}
 		manifoldLiveFlowSum = roundTo(manifoldLiveFlowSum, 2);
 
-		const freshTotalFlowLpm = getFreshValue(this.liveTotalFlowLpm, this.liveTotalFlowTs, now, maxAgeMs);
+		const totalFlowEval = evaluateStoredSensorReading(
+			this.totalFlowReading,
+			Boolean(this.totalFlowDp),
+			now,
+			maxAgeMs,
+		);
+		const freshTotalFlowLpm = totalFlowEval.value;
 		const configuredFlow = toNumber(cfg.hc_total_flow_lpm) ?? 0;
 		const effectiveTotalFlow =
 			freshTotalFlowLpm !== null && freshTotalFlowLpm > 0
@@ -1085,7 +1533,7 @@ export class HeatingCircuitManager {
 			}
 		}
 
-		const maxTransitRounded = maxTransitMin > 0 ? roundTo(maxTransitMin, 1) : 0;
+		const maxTransitRounded = maxTransitMin > 0 ? roundTo(maxTransitMin, 1) : null;
 		this.effectiveStabilizeMin =
 			maxTransitMin > 0
 				? Math.min(60, Math.max(baseStabilizeMin, Math.ceil(maxTransitMin) + 2))
@@ -1097,6 +1545,17 @@ export class HeatingCircuitManager {
 			this.isStableHeating = false;
 		}
 		const captureSnapshot = this.isStableHeating;
+
+		// Live-Sensoren aller Kreise einmalig konsistent für diesen Durchlauf auswerten
+		const circuitReturnEvalById = new Map<string, EvaluatedSensorReading>();
+		const circuitRoomEvalById = new Map<string, EvaluatedSensorReading>();
+		for (const c of this.circuits) {
+			circuitReturnEvalById.set(c.id, evaluateStoredSensorReading(c.returnReading, true, now, maxAgeMs));
+			circuitRoomEvalById.set(
+				c.id,
+				evaluateStoredSensorReading(c.roomReading, Boolean(c.cfg.roomTempDp), now, maxAgeMs),
+			);
+		}
 
 		if (captureSnapshot) {
 			this.lastStableSnapshotTs = now;
@@ -1110,9 +1569,9 @@ export class HeatingCircuitManager {
 				this.stableTotalFlowLpm = effectiveTotalFlow;
 			}
 			for (const m of this.manifolds) {
-				const freshManifoldSupply = getFreshValue(m.rawSupply, m.rawSupplyTs, now, maxAgeMs);
-				if (freshManifoldSupply !== null) {
-					const mSup = roundTo(freshManifoldSupply + (m.cfg.offset ?? 0), 2);
+				const supEval = manifoldSupplyEvalByKey.get(m.key);
+				if (supEval && supEval.value !== null) {
+					const mSup = roundTo(supEval.value + (m.cfg.offset ?? 0), 2);
 					m.stableSupply = mSup;
 					m.stableSupplyDropVsWp =
 						this.lastSupplyTemp !== null ? roundTo(mSup - this.lastSupplyTemp, 2) : null;
@@ -1125,15 +1584,15 @@ export class HeatingCircuitManager {
 
 		for (const c of this.circuits) {
 			const effSupply = this.getEffectiveSupplyForCircuit(c, now, maxAgeMs);
-			const freshReturn = getFreshValue(c.rawReturn, c.rawReturnTs, now, maxAgeMs);
-			const freshRoom = getFreshValue(c.rawRoom, c.rawRoomTs, now, maxAgeMs);
-			const corrRet = freshReturn !== null ? roundTo(freshReturn + (c.cfg.offset ?? 0), 2) : null;
+			const retEval = circuitReturnEvalById.get(c.id);
+			const roomEval = circuitRoomEvalById.get(c.id);
+			const corrRet = retEval && retEval.value !== null ? roundTo(retEval.value + (c.cfg.offset ?? 0), 2) : null;
 			const liveSpread = effSupply !== null && corrRet !== null ? roundTo(effSupply - corrRet, 2) : null;
 
 			if (captureSnapshot && corrRet !== null) {
 				c.stableReturn = corrRet;
 				c.stableSpread = liveSpread;
-				c.stableRoom = freshRoom !== null ? roundTo(freshRoom, 2) : null;
+				c.stableRoom = roomEval && roomEval.value !== null ? roundTo(roomEval.value, 2) : null;
 			}
 		}
 
@@ -1142,8 +1601,8 @@ export class HeatingCircuitManager {
 		const stableReturnsOnly: number[] = [];
 		const liveReturnsOnly: number[] = [];
 		for (const c of this.circuits) {
-			const freshReturn = getFreshValue(c.rawReturn, c.rawReturnTs, now, maxAgeMs);
-			const liveCorr = freshReturn !== null ? roundTo(freshReturn + (c.cfg.offset ?? 0), 2) : null;
+			const retEval = circuitReturnEvalById.get(c.id);
+			const liveCorr = retEval && retEval.value !== null ? roundTo(retEval.value + (c.cfg.offset ?? 0), 2) : null;
 			if (liveCorr !== null) {
 				liveReturnsOnly.push(liveCorr);
 			}
@@ -1159,7 +1618,7 @@ export class HeatingCircuitManager {
 		const avgReturn =
 			refReturns.length > 0 ? roundTo(refReturns.reduce((a, b) => a + b, 0) / refReturns.length, 2) : null;
 		const maxReturnSpread =
-			refReturns.length >= 2 ? roundTo(Math.max(...refReturns) - Math.min(...refReturns), 2) : 0;
+			refReturns.length >= 2 ? roundTo(Math.max(...refReturns) - Math.min(...refReturns), 2) : null;
 
 		const stableAvgReturn =
 			stableReturnsOnly.length > 0
@@ -1175,18 +1634,81 @@ export class HeatingCircuitManager {
 				? roundTo(liveReturnsOnly.reduce((a, b) => a + b, 0) / liveReturnsOnly.length, 2)
 				: null;
 		const liveMaxReturnSpread =
-			liveReturnsOnly.length >= 2 ? roundTo(Math.max(...liveReturnsOnly) - Math.min(...liveReturnsOnly), 2) : 0;
+			liveReturnsOnly.length >= 2
+				? roundTo(Math.max(...liveReturnsOnly) - Math.min(...liveReturnsOnly), 2)
+				: null;
 
 		const summary: CircuitSnapshotEntry[] = [];
 		const writes: Promise<unknown>[] = [];
+		const sensorIssues: SensorIssueEntry[] = [];
+
+		if (this.totalFlowDp && totalFlowEval.quality.status !== 'ok') {
+			sensorIssues.push({
+				scope: 'global',
+				id: 'total_flow',
+				name: 'Total flow sensor',
+				sensor: 'total_flow',
+				oid: this.totalFlowDp,
+				quality: totalFlowEval.quality.status,
+			});
+		}
+
+		let circuitsWithValidLiveReturn = 0;
+		let circuitsWithInvalidLiveReturn = 0;
+		let circuitsWithUnverifiedReturnTimestamp = 0;
+		let circuitsWithRoomSensorConfigured = 0;
+		let circuitsWithValidLiveRoom = 0;
 
 		for (const c of this.circuits) {
 			const effSupply = this.getEffectiveSupplyForCircuit(c, now, maxAgeMs);
-			const freshReturn = getFreshValue(c.rawReturn, c.rawReturnTs, now, maxAgeMs);
-			const freshRoom = getFreshValue(c.rawRoom, c.rawRoomTs, now, maxAgeMs);
-			const liveReturn = freshReturn !== null ? roundTo(freshReturn + (c.cfg.offset ?? 0), 2) : null;
+			const retEval = circuitReturnEvalById.get(c.id)!;
+			const roomEval = circuitRoomEvalById.get(c.id)!;
+
+			if (retEval.value !== null) {
+				circuitsWithValidLiveReturn++;
+				if (retEval.quality.status === 'missing_timestamp') {
+					circuitsWithUnverifiedReturnTimestamp++;
+					sensorIssues.push({
+						scope: 'circuit',
+						id: c.id,
+						name: c.cfg.name || c.id,
+						sensor: 'return',
+						oid: c.cfg.returnDp,
+						quality: retEval.quality.status,
+					});
+				}
+			} else {
+				circuitsWithInvalidLiveReturn++;
+				sensorIssues.push({
+					scope: 'circuit',
+					id: c.id,
+					name: c.cfg.name || c.id,
+					sensor: 'return',
+					oid: c.cfg.returnDp,
+					quality: retEval.quality.status,
+				});
+			}
+
+			if (c.cfg.roomTempDp) {
+				circuitsWithRoomSensorConfigured++;
+				if (roomEval.value !== null) {
+					circuitsWithValidLiveRoom++;
+				}
+				if (roomEval.quality.status !== 'ok') {
+					sensorIssues.push({
+						scope: 'circuit',
+						id: c.id,
+						name: c.cfg.name || c.id,
+						sensor: 'room',
+						oid: c.cfg.roomTempDp,
+						quality: roomEval.quality.status,
+					});
+				}
+			}
+
+			const liveReturn = retEval.value !== null ? roundTo(retEval.value + (c.cfg.offset ?? 0), 2) : null;
 			const liveSpread = effSupply !== null && liveReturn !== null ? roundTo(effSupply - liveReturn, 2) : null;
-			const liveRoom = freshRoom !== null ? roundTo(freshRoom, 2) : null;
+			const liveRoom = roomEval.value !== null ? roundTo(roomEval.value, 2) : null;
 			const roomTarget = c.cfg.roomTarget && c.cfg.roomTarget > 0 ? c.cfg.roomTarget : null;
 
 			const evalReturn = c.stableReturn !== null ? c.stableReturn : liveReturn;
@@ -1268,40 +1790,30 @@ export class HeatingCircuitManager {
 				roomDeviation: roomDev,
 				status,
 				recommendation,
+				returnQuality: retEval.quality,
+				roomQuality: roomEval.quality,
+				isHeuristic: true,
 			};
 			summary.push(entry);
 
 			const base = `${BASE_FOLDER}.${c.id}`;
-			// Live-States bei ungültigen/gelöschten Sensoren ausdrücklich auf null zurücksetzen
+			// Live- und abgeleitete States bei Ungültigkeit konsequent auf null (unbekannt) setzen
 			writes.push(this.publishStateIfChanged(`${base}.return_temp`, liveReturn));
 			writes.push(this.publishStateIfChanged(`${base}.spread`, liveSpread));
 			writes.push(this.publishStateIfChanged(`${base}.room_temp`, liveRoom));
 			writes.push(this.publishStateIfChanged(`${base}.room_deviation`, roomDev));
 			writes.push(this.publishStateIfChanged(`${base}.deviation_to_avg`, devToAvg));
 
-			// Letzte stabile Snapshots getrennt von Live-Ausfällen behalten
-			if (c.stableReturn !== null) {
-				writes.push(this.publishStateIfChanged(`${base}.stable_return_temp`, c.stableReturn));
-			}
-			if (c.stableSpread !== null) {
-				writes.push(this.publishStateIfChanged(`${base}.stable_spread`, c.stableSpread));
-			}
-			if (sharePct !== null) {
-				writes.push(this.publishStateIfChanged(`${base}.hydraulic_share_pct`, sharePct));
-			}
-			if (recFlow !== null) {
-				writes.push(this.publishStateIfChanged(`${base}.recommended_flow_lpm`, recFlow));
-			}
-			if (waterVolumeL !== null) {
-				writes.push(this.publishStateIfChanged(`${base}.water_volume_l`, waterVolumeL));
-			}
-			if (transitTimeMin !== null) {
-				writes.push(this.publishStateIfChanged(`${base}.transit_time_min`, transitTimeMin));
-			}
-			if (flowVelocityMs !== null) {
-				writes.push(this.publishStateIfChanged(`${base}.flow_velocity_ms`, flowVelocityMs));
-			}
-			writes.push(this.publishStateIfChanged(`${base}.expected_arrival_ts`, expectedArrivalTs ?? 0));
+			// Letzte stabile Messung getrennt erhalten; bei fehlendem/invalidiertem Snapshot ebenfalls sauber null
+			writes.push(this.publishStateIfChanged(`${base}.stable_return_temp`, c.stableReturn));
+			writes.push(this.publishStateIfChanged(`${base}.stable_spread`, c.stableSpread));
+
+			writes.push(this.publishStateIfChanged(`${base}.hydraulic_share_pct`, sharePct));
+			writes.push(this.publishStateIfChanged(`${base}.recommended_flow_lpm`, recFlow));
+			writes.push(this.publishStateIfChanged(`${base}.water_volume_l`, waterVolumeL));
+			writes.push(this.publishStateIfChanged(`${base}.transit_time_min`, transitTimeMin));
+			writes.push(this.publishStateIfChanged(`${base}.flow_velocity_ms`, flowVelocityMs));
+			writes.push(this.publishStateIfChanged(`${base}.expected_arrival_ts`, expectedArrivalTs));
 			writes.push(this.publishStateIfChanged(`${base}.status`, status));
 			writes.push(this.publishStateIfChanged(`${base}.recommendation`, recommendation));
 		}
@@ -1309,6 +1821,21 @@ export class HeatingCircuitManager {
 		const manifoldSummaries: ManifoldSnapshotEntry[] = [];
 		const seenManifoldKeys = new Set<string>();
 		const usedSummaryManifoldIdsLower = new Set<string>(this.manifolds.map(m => m.id.toLowerCase()));
+
+		let manifoldsWithSupplySensorConfigured = 0;
+		let manifoldsWithValidLiveSupply = 0;
+		let manifoldsWithFlowSensorConfigured = 0;
+		let manifoldsWithValidLiveFlow = 0;
+
+		const unconfiguredQuality = (): SensorQualitySnapshot => ({
+			status: 'unconfigured',
+			usable: false,
+			freshnessVerified: false,
+			ts: null,
+			ageSec: null,
+			q: null,
+			ack: null,
+		});
 
 		const buildManifoldEntry = (
 			id: string,
@@ -1336,39 +1863,62 @@ export class HeatingCircuitManager {
 			const mLiveAvgRet =
 				liveRetVals.length > 0 ? roundTo(liveRetVals.reduce((a, b) => a + b, 0) / liveRetVals.length, 2) : null;
 
-			const freshManifoldSupply = mRuntime
-				? getFreshValue(mRuntime.rawSupply, mRuntime.rawSupplyTs, now, maxAgeMs)
-				: null;
-			const hasDedicated = freshManifoldSupply !== null;
+			const supEval = mRuntime ? manifoldSupplyEvalByKey.get(mRuntime.key) : undefined;
+			const flowEval = mRuntime ? manifoldFlowEvalByKey.get(mRuntime.key) : undefined;
+
+			if (mRuntime?.cfg.supplyDp) {
+				manifoldsWithSupplySensorConfigured++;
+				if (supEval && supEval.value !== null) {
+					manifoldsWithValidLiveSupply++;
+				}
+				if (supEval && supEval.quality.status !== 'ok') {
+					sensorIssues.push({
+						scope: 'manifold',
+						id: mRuntime.id,
+						name: mRuntime.cfg.name,
+						sensor: 'supply',
+						oid: mRuntime.cfg.supplyDp,
+						quality: supEval.quality.status,
+					});
+				}
+			}
+
+			if (mRuntime?.cfg.flowDp) {
+				manifoldsWithFlowSensorConfigured++;
+				if (flowEval && flowEval.value !== null && flowEval.value > 0) {
+					manifoldsWithValidLiveFlow++;
+				}
+				if (flowEval && flowEval.quality.status !== 'ok') {
+					sensorIssues.push({
+						scope: 'manifold',
+						id: mRuntime.id,
+						name: mRuntime.cfg.name,
+						sensor: 'flow',
+						oid: mRuntime.cfg.flowDp,
+						quality: flowEval.quality.status,
+					});
+				}
+			}
+
+			const hasDedicated = Boolean(supEval && supEval.value !== null);
 			const mSupply =
-				mRuntime && freshManifoldSupply !== null
-					? roundTo(freshManifoldSupply + (mRuntime.cfg.offset ?? 0), 2)
+				mRuntime && supEval && supEval.value !== null
+					? roundTo(supEval.value + (mRuntime.cfg.offset ?? 0), 2)
 					: this.lastSupplyTemp;
 			const supplyDrop =
 				hasDedicated && mSupply !== null && this.lastSupplyTemp !== null
 					? roundTo(mSupply - this.lastSupplyTemp, 2)
 					: null;
 
-			// Falls noch kein expliziter Verteiler-Snapshot gespeichert ist (z. B. Upgrade aus Altversion),
-			// lässt sich der Snapshot-Vorlauf exakt aus stableReturnTemp + stableSpread rekonstruieren.
-			const inferredStableSupply = (() => {
-				const pairs = groupCircuits
-					.filter(e => e.stableReturnTemp !== null && e.stableSpread !== null)
-					.map(e => (e.stableReturnTemp as number) + (e.stableSpread as number));
-				return pairs.length > 0 ? roundTo(pairs.reduce((a, b) => a + b, 0) / pairs.length, 2) : null;
-			})();
-			const mStableSupply = mRuntime?.stableSupply ?? this.stableSupplyTemp ?? inferredStableSupply;
+			const mStableSupply = mRuntime?.stableSupply ?? (stableRetVals.length > 0 ? this.stableSupplyTemp : null);
 			const mStableDrop =
 				mRuntime?.stableSupplyDropVsWp ??
 				(hasDedicated && mStableSupply !== null && this.stableSupplyTemp !== null
 					? roundTo(mStableSupply - this.stableSupplyTemp, 2)
 					: null);
 
-			const freshManifoldFlow = mRuntime
-				? getFreshValue(mRuntime.rawFlow, mRuntime.rawFlowTs, now, maxAgeMs)
-				: null;
 			const mLiveFlow =
-				freshManifoldFlow !== null && freshManifoldFlow > 0 ? roundTo(freshManifoldFlow, 2) : null;
+				flowEval && flowEval.value !== null && flowEval.value > 0 ? roundTo(flowEval.value, 2) : null;
 			const mEffFlow = mLiveFlow ?? (calcFlow > 0 ? calcFlow : null);
 
 			return {
@@ -1387,6 +1937,8 @@ export class HeatingCircuitManager {
 				stableAvgReturnTemp: mStableAvgRet,
 				liveAvgReturnTemp: mLiveAvgRet,
 				circuitCount: groupCircuits.length,
+				supplyQuality: supEval?.quality ?? unconfiguredQuality(),
+				flowQuality: flowEval?.quality ?? unconfiguredQuality(),
 			};
 		};
 
@@ -1414,41 +1966,58 @@ export class HeatingCircuitManager {
 		const elapsedMin =
 			this.heatingStartTs !== null ? roundTo(Math.max(0, (now - this.heatingStartTs) / 60_000), 1) : 0;
 
+		const hasSnapshot = stableReturnsOnly.length > 0;
+		const publishedSnapshotTs = hasSnapshot && this.lastStableSnapshotTs > 0 ? this.lastStableSnapshotTs : null;
+
 		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.is_stable_heating`, this.isStableHeating));
 		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.calculated_total_flow_lpm`, calculatedTotalFlowLpm));
 		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.calculated_total_flow_lph`, calculatedTotalFlowLph));
 		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.max_transit_time_min`, maxTransitRounded));
 		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.effective_stabilize_min`, this.effectiveStabilizeMin));
-		if (this.lastStableSnapshotTs > 0) {
-			writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.last_stable_snapshot`, this.lastStableSnapshotTs));
-		}
+		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.last_stable_snapshot`, publishedSnapshotTs));
 		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.avg_circuit_return`, avgReturn));
 		writes.push(this.publishStateIfChanged(`${BASE_FOLDER}.max_return_spread`, maxReturnSpread));
 
-		const hasSnapshot = stableReturnsOnly.length > 0;
-		const effectiveStableSupply =
-			this.stableSupplyTemp ??
-			(() => {
-				const pairs = summary
-					.filter(e => e.stableReturnTemp !== null && e.stableSpread !== null)
-					.map(e => (e.stableReturnTemp as number) + (e.stableSpread as number));
-				return pairs.length > 0 ? roundTo(pairs.reduce((a, b) => a + b, 0) / pairs.length, 2) : null;
-			})();
+		const effectiveStableSupply = hasSnapshot ? this.stableSupplyTemp : null;
+		const effectiveStableTotalFlow = hasSnapshot ? (this.stableTotalFlowLpm ?? effectiveTotalFlow) : null;
 
-		const effectiveStableTotalFlow = this.stableTotalFlowLpm ?? effectiveTotalFlow;
+		const coverage: HeatingCircuitsCoverage = {
+			totalCircuits: this.circuits.length,
+			circuitsWithValidLiveReturn,
+			circuitsWithInvalidLiveReturn,
+			circuitsWithUnverifiedReturnTimestamp,
+			circuitsWithRoomSensorConfigured,
+			circuitsWithValidLiveRoom,
+			circuitsWithSnapshot: stableReturnsOnly.length,
+			snapshotCoverageRatio:
+				this.circuits.length > 0 ? roundTo(stableReturnsOnly.length / this.circuits.length, 3) : 0,
+			manifoldsTotal: this.manifolds.length,
+			manifoldsWithSupplySensorConfigured,
+			manifoldsWithValidLiveSupply,
+			manifoldsWithFlowSensorConfigured,
+			manifoldsWithValidLiveFlow,
+			totalFlowSensorConfigured: Boolean(this.totalFlowDp),
+			totalFlowSensorQuality: totalFlowEval.quality.status,
+			snapshotRestoreStatus: this.snapshotRestoreStatus,
+			snapshotInvalidatedCount: this.snapshotInvalidatedCount,
+			sensorIssues,
+		};
 
 		const payload = {
+			schemaVersion: HEATING_CIRCUITS_SNAPSHOT_SCHEMA_VERSION,
+			globalConfigSignature: this.globalConfigSignature,
+			updatedAt: now,
 			hasSnapshot,
 			isStableHeating: this.isStableHeating,
 			heatingStartTs: this.heatingStartTs,
 			heatingElapsedMin: elapsedMin,
 			effectiveStabilizeMin: this.effectiveStabilizeMin,
 			maxTransitTimeMin: maxTransitRounded,
-			lastStableSnapshotTs: this.lastStableSnapshotTs,
+			lastStableSnapshotTs: publishedSnapshotTs ?? 0,
 			supplyTemp: this.lastSupplyTemp,
 			wpReturnTemp: this.lastWpReturnTemp,
 			stableSupplyTemp: effectiveStableSupply,
-			stableWpReturnTemp: this.stableWpReturnTemp,
+			stableWpReturnTemp: hasSnapshot ? this.stableWpReturnTemp : null,
 			avgCircuitReturn: avgReturn,
 			maxReturnSpread,
 			stableAvgCircuitReturn: stableAvgReturn,
@@ -1462,8 +2031,11 @@ export class HeatingCircuitManager {
 			stableTotalFlowLpm: effectiveStableTotalFlow,
 			stableTotalFlowLph: effectiveStableTotalFlow !== null ? Math.round(effectiveStableTotalFlow * 60) : null,
 			totalFlowSource,
+			totalFlowQuality: totalFlowEval.quality,
 			calculatedTotalFlowLpm,
 			calculatedTotalFlowLph,
+			methodology: HEURISTIC_METHODOLOGY,
+			coverage,
 			manifolds: manifoldSummaries,
 			circuits: summary,
 		};
@@ -1473,14 +2045,15 @@ export class HeatingCircuitManager {
 	}
 
 	/**
-	 * Bewertet einen einzelnen Heizkreis (Thermik vor Hydraulik).
+	 * Bewertet einen einzelnen Heizkreis heuristisch (Thermik vor Hydraulik).
+	 * Empfehlungen dienen als manuelle Orientierungshilfe und ersetzen keine Heizlast-/Hydraulikberechnung.
 	 *
-	 * @param devToAvg - Abweichung der Rücklauftemperatur zum Mittelwert (K)
-	 * @param spread - Spreizung ΔT des Kreises (K)
-	 * @param roomDev - Abweichung der Raumtemperatur zur Zieltemperatur (K)
-	 * @param targetSpread - Konfigurierte Ziel-Spreizung (K)
-	 * @param hasValidHydraulicBasis - True, wenn ein stabiler Snapshot oder aktiver stabiler Heiztakt vorliegt
-	 * @returns Statuscode und Klartext-Empfehlung
+	 * @param devToAvg - Abweichung der Rücklauftemperatur zum Mittelwert (K).
+	 * @param spread - Spreizung ΔT des Kreises (K).
+	 * @param roomDev - Abweichung der Raumtemperatur zur Zieltemperatur (K).
+	 * @param targetSpread - Konfigurierte Ziel-Spreizung (K).
+	 * @param hasValidHydraulicBasis - True, wenn ein stabiler Snapshot oder aktiver stabiler Heiztakt vorliegt.
+	 * @returns Statuscode und heuristische Klartext-Empfehlung.
 	 */
 	private evaluateCircuit(
 		devToAvg: number | null,
@@ -1490,7 +2063,7 @@ export class HeatingCircuitManager {
 		hasValidHydraulicBasis: boolean,
 	): { status: CircuitStatusCode; recommendation: string } {
 		if (devToAvg === null && roomDev === null) {
-			return { status: 'no_data', recommendation: 'Warte auf Messwerte' };
+			return { status: 'no_data', recommendation: 'Warte auf gültige Messwerte' };
 		}
 
 		if (!hasValidHydraulicBasis) {
@@ -1498,11 +2071,14 @@ export class HeatingCircuitManager {
 				if (roomDev >= 0.5) {
 					return {
 						status: 'throttle_room_warm',
-						recommendation: 'Raum zu warm (Hydraulik wartet auf Heiztakt)',
+						recommendation: 'Hinweis (Heuristik): Raum zu warm (Hydraulik wartet auf Heiztakt)',
 					};
 				}
 				if (roomDev <= -0.5) {
-					return { status: 'open_room_cold', recommendation: 'Raum zu kalt (Hydraulik wartet auf Heiztakt)' };
+					return {
+						status: 'open_room_cold',
+						recommendation: 'Hinweis (Heuristik): Raum zu kalt (Hydraulik wartet auf Heiztakt)',
+					};
 				}
 				return { status: 'waiting_cycle', recommendation: 'Raum im Ziel – Hydraulik wartet auf Heiztakt' };
 			}
@@ -1512,26 +2088,36 @@ export class HeatingCircuitManager {
 		if (roomDev !== null) {
 			if (roomDev >= 0.5) {
 				if (devToAvg !== null && devToAvg >= 0.5) {
-					return { status: 'throttle_room_warm', recommendation: 'Raum zu warm & RL hoch → drosseln' };
+					return {
+						status: 'throttle_room_warm',
+						recommendation: 'Hinweis (Heuristik): Raum zu warm & RL hoch → schrittweise drosseln prüfen',
+					};
 				}
-				return { status: 'throttle_room_warm', recommendation: 'Raum zu warm → leicht drosseln' };
+				return {
+					status: 'throttle_room_warm',
+					recommendation: 'Hinweis (Heuristik): Raum zu warm → leichtes Drosseln prüfen',
+				};
 			}
 			if (roomDev <= -0.5) {
 				if (devToAvg !== null && devToAvg <= -0.5) {
-					return { status: 'open_room_cold', recommendation: 'Raum zu kalt & RL tief → öffnen' };
+					return {
+						status: 'open_room_cold',
+						recommendation: 'Hinweis (Heuristik): Raum zu kalt & RL tief → schrittweise öffnen prüfen',
+					};
 				}
 				return {
 					status: 'check_curve_cold',
-					recommendation: 'Raum zu kalt trotz gutem RL → Heizkurve prüfen',
+					recommendation: 'Hinweis (Heuristik): Raum zu kalt trotz gutem RL → Heizkurve prüfen',
 				};
 			}
 			if (devToAvg !== null && (devToAvg >= 1.5 || (devToAvg >= 0.8 && spread !== null && spread <= 2.0))) {
 				return {
 					status: 'warn_shortcircuit',
-					recommendation: 'Raum OK, aber Kurzschluss-Verdacht → leicht drosseln',
+					recommendation:
+						'Hinweis (Heuristik): Raum OK, aber Kurzschluss-Verdacht → leichtes Drosseln prüfen',
 				};
 			}
-			return { status: 'ok', recommendation: 'Thermisch im Ziel' };
+			return { status: 'ok', recommendation: 'Thermisch im Ziel (Heuristik)' };
 		}
 
 		const lowSpreadLimit = Math.max(0.5, Math.min(2.0, targetSpread - 2.0));
@@ -1539,24 +2125,32 @@ export class HeatingCircuitManager {
 			devToAvg !== null &&
 			(devToAvg >= 1.0 || (devToAvg >= 0.5 && spread !== null && spread <= lowSpreadLimit))
 		) {
-			return { status: 'throttle_shortcircuit', recommendation: 'Kurzschluss / RL zu warm → drosseln' };
+			return {
+				status: 'throttle_shortcircuit',
+				recommendation: 'Hinweis (Heuristik): Kurzschluss / RL zu warm → Drosseln prüfen',
+			};
 		}
 		if (
 			devToAvg !== null &&
 			(devToAvg <= -1.0 || (devToAvg <= -0.5 && spread !== null && spread >= targetSpread + 2.0))
 		) {
-			return { status: 'open_undersupplied', recommendation: 'Unterversorgt / RL zu kalt → öffnen' };
+			return {
+				status: 'open_undersupplied',
+				recommendation: 'Hinweis (Heuristik): Unterversorgt / RL zu kalt → Öffnen prüfen',
+			};
 		}
-		return { status: 'ok', recommendation: 'Hydraulisch ausgeglichen' };
+		return { status: 'ok', recommendation: 'Hydraulisch ausgeglichen (Heuristik)' };
 	}
 
 	/**
 	 * Stellt den zuletzt gespeicherten stabilen Snapshot inkl. Kopf- und Verteilerdaten nach einem Neustart
-	 * wieder her, sofern Alter und Konfigurations-Signatur (Sensoren, Offsets, Kreislängen) noch passen.
+	 * nur dann wieder her, wenn Schema-Version (`v2`), Alter sowie globale und elementbezogene
+	 * Konfigurations-Signaturen (Sensoren, Offsets, Raumziele, Rohrdaten, Bewertungsparameter) übereinstimmen.
+	 * Altformate ohne Version oder Signatur werden konservativ verworfen.
 	 */
 	private async restorePreviousSnapshots(): Promise<void> {
 		try {
-			const cfg = this.adapter.config as Record<string, any>;
+			const cfg = this.adapter.config as unknown as Record<string, unknown>;
 			const maxAgeDays = Math.max(1, toNumber(cfg.hc_snapshot_max_age_days) ?? DEFAULT_SNAPSHOT_MAX_AGE_DAYS);
 			const maxAgeMs = maxAgeDays * 86_400_000;
 
@@ -1565,120 +2159,160 @@ export class HeatingCircuitManager {
 				this.adapter.getStateAsync(`${BASE_FOLDER}.circuits_summary_json`),
 			]);
 
-			const ts = toNumber(tsState?.val);
-			if (ts && ts > 0) {
-				this.lastStableSnapshotTs = ts;
-			}
-
-			let parsedSummary: Record<string, any> | null = null;
-			if (typeof summaryState?.val === 'string' && summaryState.val.trim() !== '') {
-				try {
-					const parsed = JSON.parse(summaryState.val) as Record<string, any>;
-					if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-						parsedSummary = parsed;
-						const prevTs = toNumber(parsed.lastStableSnapshotTs);
-						if (prevTs && prevTs > 0 && this.lastStableSnapshotTs <= 0) {
-							this.lastStableSnapshotTs = prevTs;
-						}
-					}
-				} catch {
-					// Ungültiges Alt-JSON ignorieren, Fallback über Einzelstates unten
+			const tsFromState = toNumber(tsState?.val);
+			if (typeof summaryState?.val !== 'string' || summaryState.val.trim() === '') {
+				this.snapshotRestoreStatus = tsFromState && tsFromState > 0 ? 'legacy_discarded' : 'none';
+				if (this.snapshotRestoreStatus === 'legacy_discarded') {
+					this.adapter.log.info(
+						'[HeatingCircuits] Unsigned legacy snapshot state found without versioned summary; discarding conservatively until next stable heating cycle.',
+					);
 				}
-			}
-
-			// Altersprüfung: zu alte Snapshots nach langer Sommer-/Stillstandspause verwerfen
-			if (this.lastStableSnapshotTs > 0 && Date.now() - this.lastStableSnapshotTs > maxAgeMs) {
-				this.adapter.log.info(
-					`[HeatingCircuits] Discarding stale snapshot older than ${maxAgeDays} day(s); waiting for next stable heating cycle.`,
-				);
-				this.lastStableSnapshotTs = 0;
 				return;
 			}
 
-			const invalidatedCircuitIds = new Set<string>();
-
-			if (parsedSummary) {
-				this.stableSupplyTemp = toNumber(parsedSummary.stableSupplyTemp);
-				this.stableWpReturnTemp = toNumber(parsedSummary.stableWpReturnTemp);
-				this.stableTotalFlowLpm = toNumber(parsedSummary.stableTotalFlowLpm);
-
-				if (Array.isArray(parsedSummary.manifolds)) {
-					for (const pm of parsedSummary.manifolds) {
-						const mKey = normKey(pm?.name);
-						const mRuntime = mKey ? this.manifoldByKey.get(mKey) : undefined;
-						if (!mRuntime) {
-							continue;
-						}
-						if (
-							typeof pm.configSignature === 'string' &&
-							pm.configSignature !== '' &&
-							pm.configSignature !== mRuntime.configSignature
-						) {
-							this.adapter.log.info(
-								`[HeatingCircuits] Manifold '${mRuntime.cfg.name}' configuration changed; invalidating previous manifold snapshot.`,
-							);
-							continue;
-						}
-						mRuntime.stableSupply = toNumber(pm.stableSupplyTemp);
-						mRuntime.stableSupplyDropVsWp = toNumber(pm.stableSupplyDropVsWp);
-					}
+			let parsedSummary: Record<string, unknown> | null = null;
+			try {
+				const parsed: unknown = JSON.parse(summaryState.val);
+				if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+					parsedSummary = parsed as Record<string, unknown>;
 				}
+			} catch {
+				this.snapshotRestoreStatus = 'legacy_discarded';
+				this.adapter.log.info(
+					'[HeatingCircuits] Corrupted previous snapshot JSON; discarding conservatively until next stable heating cycle.',
+				);
+				return;
+			}
 
-				if (Array.isArray(parsedSummary.circuits)) {
-					const byId = new Map<string, Record<string, any>>();
-					for (const pc of parsedSummary.circuits) {
-						if (pc && typeof pc.id === 'string') {
+			if (!parsedSummary) {
+				this.snapshotRestoreStatus = 'none';
+				return;
+			}
+
+			// Versioniertes Schema strikt prüfen; Altformate ohne Signatur konservativ verwerfen
+			const schemaVersion = toNumber(parsedSummary.schemaVersion);
+			if (schemaVersion !== HEATING_CIRCUITS_SNAPSHOT_SCHEMA_VERSION) {
+				this.snapshotRestoreStatus = 'legacy_discarded';
+				this.snapshotInvalidatedCount = this.circuits.length;
+				this.adapter.log.info(
+					`[HeatingCircuits] Snapshot schema mismatch (found ${String(parsedSummary.schemaVersion)}, expected v${HEATING_CIRCUITS_SNAPSHOT_SCHEMA_VERSION}); discarding legacy snapshot conservatively.`,
+				);
+				return;
+			}
+
+			const prevTs = toNumber(parsedSummary.lastStableSnapshotTs) ?? tsFromState ?? 0;
+			if (!prevTs || prevTs <= 0) {
+				this.snapshotRestoreStatus = 'none';
+				return;
+			}
+
+			const now = Date.now();
+			if (prevTs - now > MAX_FUTURE_TIMESTAMP_SKEW_MS || now - prevTs > maxAgeMs) {
+				this.snapshotRestoreStatus = 'expired';
+				this.snapshotInvalidatedCount = this.circuits.length;
+				this.adapter.log.info(
+					`[HeatingCircuits] Discarding expired or future-dated snapshot (limit: ${maxAgeDays} day(s)); waiting for next stable heating cycle.`,
+				);
+				return;
+			}
+
+			const prevGlobalSig =
+				typeof parsedSummary.globalConfigSignature === 'string' ? parsedSummary.globalConfigSignature : '';
+			if (!prevGlobalSig || prevGlobalSig !== this.globalConfigSignature) {
+				this.snapshotRestoreStatus = 'invalidated';
+				this.snapshotInvalidatedCount = this.circuits.length;
+				this.adapter.log.info(
+					'[HeatingCircuits] Global hydraulic/evaluation configuration changed (pipe diameter, target spread, stabilize time, or flow config); invalidating previous snapshot.',
+				);
+				return;
+			}
+
+			let restoredManifolds = 0;
+			if (Array.isArray(parsedSummary.manifolds)) {
+				for (const rawManifold of parsedSummary.manifolds) {
+					if (!rawManifold || typeof rawManifold !== 'object') {
+						continue;
+					}
+					const pm = rawManifold as Record<string, unknown>;
+					const mKey = normKey(typeof pm.name === 'string' ? pm.name : undefined);
+					const mRuntime = mKey ? this.manifoldByKey.get(mKey) : undefined;
+					if (!mRuntime) {
+						continue;
+					}
+					if (typeof pm.configSignature !== 'string' || pm.configSignature !== mRuntime.configSignature) {
+						this.adapter.log.info(
+							`[HeatingCircuits] Manifold '${mRuntime.cfg.name}' configuration changed or unsigned; invalidating previous manifold snapshot.`,
+						);
+						continue;
+					}
+					mRuntime.stableSupply = toNumber(pm.stableSupplyTemp);
+					mRuntime.stableSupplyDropVsWp = toNumber(pm.stableSupplyDropVsWp);
+					restoredManifolds++;
+				}
+			}
+
+			let restoredCircuits = 0;
+			let invalidatedCircuits = 0;
+			if (Array.isArray(parsedSummary.circuits)) {
+				const byId = new Map<string, Record<string, unknown>>();
+				for (const rawCircuit of parsedSummary.circuits) {
+					if (rawCircuit && typeof rawCircuit === 'object') {
+						const pc = rawCircuit as Record<string, unknown>;
+						if (typeof pc.id === 'string') {
 							byId.set(pc.id, pc);
 						}
 					}
-					for (const c of this.circuits) {
-						const pc = byId.get(c.id);
-						if (!pc) {
-							continue;
-						}
-						if (
-							typeof pc.configSignature === 'string' &&
-							pc.configSignature !== '' &&
-							pc.configSignature !== c.configSignature
-						) {
-							invalidatedCircuitIds.add(c.id);
-							this.adapter.log.info(
-								`[HeatingCircuits] Circuit '${c.cfg.name || c.id}' configuration changed (sensor/offset/length); invalidating previous snapshot.`,
-							);
-							continue;
-						}
-						c.stableReturn = toNumber(pc.stableReturnTemp);
+				}
+
+				for (const c of this.circuits) {
+					const pc = byId.get(c.id);
+					if (!pc) {
+						continue;
+					}
+					if (typeof pc.configSignature !== 'string' || pc.configSignature !== c.configSignature) {
+						invalidatedCircuits++;
+						this.adapter.log.info(
+							`[HeatingCircuits] Circuit '${c.cfg.name || c.id}' configuration changed or unsigned (sensor/offset/target/pipe/flow); invalidating previous snapshot.`,
+						);
+						continue;
+					}
+					const stableRet = toNumber(pc.stableReturnTemp);
+					if (stableRet !== null) {
+						c.stableReturn = stableRet;
 						c.stableSpread = toNumber(pc.stableSpread);
 						c.stableRoom = toNumber(pc.stableRoomTemp);
+						restoredCircuits++;
 					}
 				}
 			}
 
-			await Promise.all(
-				this.circuits.map(async c => {
-					if (invalidatedCircuitIds.has(c.id) || (c.stableReturn !== null && c.stableSpread !== null)) {
-						return;
-					}
-					const base = `${BASE_FOLDER}.${c.id}`;
-					const [sr, ss] = await Promise.all([
-						this.adapter.getStateAsync(`${base}.stable_return_temp`),
-						this.adapter.getStateAsync(`${base}.stable_spread`),
-					]);
-					if (c.stableReturn === null) {
-						c.stableReturn = toNumber(sr?.val);
-					}
-					if (c.stableSpread === null) {
-						c.stableSpread = toNumber(ss?.val);
-					}
-				}),
-			);
+			this.snapshotInvalidatedCount = invalidatedCircuits;
+
+			if (restoredCircuits > 0) {
+				this.lastStableSnapshotTs = prevTs;
+				this.stableSupplyTemp = toNumber(parsedSummary.stableSupplyTemp);
+				this.stableWpReturnTemp = toNumber(parsedSummary.stableWpReturnTemp);
+				this.stableTotalFlowLpm = toNumber(parsedSummary.stableTotalFlowLpm);
+				this.snapshotRestoreStatus =
+					invalidatedCircuits > 0 || restoredCircuits < this.circuits.length ? 'partial' : 'restored';
+				this.adapter.log.debug(
+					`[HeatingCircuits] Restored v${HEATING_CIRCUITS_SNAPSHOT_SCHEMA_VERSION} snapshot (${restoredCircuits}/${this.circuits.length} circuits, ${restoredManifolds} manifolds).`,
+				);
+			} else {
+				this.lastStableSnapshotTs = 0;
+				this.stableSupplyTemp = null;
+				this.stableWpReturnTemp = null;
+				this.stableTotalFlowLpm = null;
+				this.snapshotRestoreStatus = invalidatedCircuits > 0 ? 'invalidated' : 'none';
+			}
 		} catch {
 			// Ignorieren beim allerersten Start
+			this.snapshotRestoreStatus = 'none';
 		}
 	}
 
 	/**
-	 * Legt die globalen Datenpunkte unter Information.18_HeatingCircuits an.
+	 * Legt die globalen Datenpunkte unter `Information.18_HeatingCircuits` an.
 	 */
 	private async ensureGlobalObjects(): Promise<void> {
 		await this.adapter.setObjectNotExistsAsync(BASE_FOLDER, {
@@ -1701,7 +2335,7 @@ export class HeatingCircuitManager {
 	/**
 	 * Legt die Datenpunkte für einen konfigurierten Heizkreisverteiler an.
 	 *
-	 * @param m - Laufzeit-Objekt des Verteilers
+	 * @param m - Laufzeit-Objekt des Verteilers.
 	 */
 	private async ensureManifoldObjects(m: ManifoldRuntime): Promise<void> {
 		const root = `${BASE_FOLDER}.Manifolds`;
@@ -1763,7 +2397,7 @@ export class HeatingCircuitManager {
 	/**
 	 * Legt alle Datenpunkte für einen einzelnen Heizkreis an.
 	 *
-	 * @param c - Laufzeit-Objekt des Heizkreises
+	 * @param c - Laufzeit-Objekt des Heizkreises.
 	 */
 	private async ensureCircuitObjects(c: CircuitRuntime): Promise<void> {
 		const base = `${BASE_FOLDER}.${c.id}`;
@@ -1812,13 +2446,19 @@ export class HeatingCircuitManager {
 				unit: 'K',
 			},
 			{ id: 'hydraulic_share_pct', name: 'Hydraulic length share', type: 'number', role: 'value', unit: '%' },
-			{ id: 'recommended_flow_lpm', name: 'Recommended flow rate', type: 'number', role: 'value', unit: 'l/min' },
+			{
+				id: 'recommended_flow_lpm',
+				name: 'Heuristic flow guidance',
+				type: 'number',
+				role: 'value',
+				unit: 'l/min',
+			},
 			{ id: 'water_volume_l', name: 'Circuit water volume', type: 'number', role: 'value', unit: 'l' },
 			{ id: 'transit_time_min', name: 'Estimated loop transit time', type: 'number', role: 'value', unit: 'min' },
 			{ id: 'flow_velocity_ms', name: 'Estimated flow velocity', type: 'number', role: 'value', unit: 'm/s' },
 			{ id: 'expected_arrival_ts', name: 'Expected thermal front arrival', type: 'number', role: 'value.time' },
 			{ id: 'status', name: 'Balancing status code', type: 'string', role: 'text' },
-			{ id: 'recommendation', name: 'Balancing recommendation', type: 'string', role: 'text' },
+			{ id: 'recommendation', name: 'Heuristic balancing recommendation', type: 'string', role: 'text' },
 		];
 
 		await Promise.all(

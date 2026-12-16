@@ -165,6 +165,12 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Standardized `eventKind`, `source`, `channel`, and `confirmationState` fields
     - Deep-cloned entries and `metrics` to prevent nested mutation
 
+* `heatingCircuitManager.ts`
+    - Tracked missing, invalid, and future sensor timestamps explicitly instead of assuming freshness
+    - Versioned snapshots (`schemaVersion: 2`) with full calibration/target/pipe/evaluation signatures and conservative legacy discard
+    - Published `null` consistently on invalid live/derived states while preserving stable snapshots separately
+    - Added heuristic methodology disclaimer and sensor/snapshot coverage summary
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
