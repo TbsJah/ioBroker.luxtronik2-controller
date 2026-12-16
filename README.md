@@ -109,6 +109,12 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- Hardened forced hot water (`Zwangswarmwasser`) and forced heating (`Zwangsheizen`) in `src/actionHandlers.ts` with strict sensor validation (`readValidatedNumberState`): rejects bad quality (`q !== 0`, e.g. `0x40`), unconfirmed (`ack=false`), stale, or malformed numeric states and blocks forced heating on unknown operating states instead of assuming idle
+- Deferred storing forced hot water override targets/metadata until after a successful write and added structured `ActionExecutionResult` return values (`applied`, `blocked`, `skipped`, `simulated`, `error`)
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
