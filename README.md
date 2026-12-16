@@ -151,6 +151,13 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Added persistent pending booking journal (`pending_tx_json`) for crash/rollback recovery
     - Exposed JAZ measurement start (`lifetime_jaz_since`) and kept Cooling/EER strictly separated
 
+* `costManager.ts`
+    - Rejected unconfirmed (`ack=false`) tariffs/meters and added tariff unit mismatch detection
+    - Added persistent booking recovery journal (`cost_pending_tx_json`) for crash/rollback recovery
+    - Marked grid-balance PV coverage explicitly as modeled alongside `pvShareStatus`
+    - Adapted external tariff max-age limits to source profiles (hourly vs. daily/static)
+    - Exposed period coverage, fallback price, and negative dynamic price flags in `cost_summary_json`
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
