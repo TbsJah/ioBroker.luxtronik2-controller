@@ -188,6 +188,12 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Synced `HISTORY_RULES` with live power/COP states and exported `HISTORY_ANALYSIS_POLICY`
     - Published structured per-state status report (`history_config_status_json`) with retention gap detection
 
+* `hupManager.ts`
+    - Validated pump type, spread, and voltage states for quality (`q`), `ack`, and freshness
+    - Added central bounds/step validation (`validateHupBounds`, step cap `<= 2.0 V`)
+    - Added heating-cycle stability guard across mode transitions
+    - Handled failed writes without advancing cooldown and published `hup_status_json` diagnostics
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
