@@ -171,6 +171,17 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Published `null` consistently on invalid live/derived states while preserving stable snapshots separately
     - Added heuristic methodology disclaimer and sensor/snapshot coverage summary
 
+* `help.test.ts`
+    - Cross-checked `ADAPTER_COMMANDS` bidirectionally against `src/main.ts` `onMessage()` handlers
+    - Added parameter, return, and write/read-only side-effect contract assertions per command
+    - Verified documentation of diagnostic, quality, and recovery states in `ADAPTER_HELP`
+
+* `help.ts`
+    - Added missing `runDtaBackup` (`write: true`) to `ADAPTER_COMMANDS` and `ADAPTER_HELP`
+    - Derived command list and help text from structured `ADAPTER_COMMAND_SPECS`
+    - Documented parameters, return contracts, side effects, and operating mode constraints
+    - Separated hardware-affecting actions from read-only diagnostic/preview actions and listed quality/diagnostic JSON states
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
