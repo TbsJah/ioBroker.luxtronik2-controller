@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.9.1 (2026-12-17)
 
 - Clarified `Information.08_OperatingState.heatpump_state_string` to state the active operating mode (e.g. "Heizbetrieb seit ...") instead of implying total compressor runtime across mode changes
 - Added `Information.08_OperatingState.compressor_runtime_current` and `compressor_runtime_string` to track continuous compressor runtime across mode transitions (Heating / DHW / Defrost) with day formatting
@@ -397,12 +396,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Added exponential-backoff availability recovery and consistent disconnect handling in `src/modbusManager.ts` & `src/main.ts` so Modbus recovers automatically after an offline startup and updates `isAvailable` cleanly on read/write connection failures
 - Fixed `runDtaBackup` message routing with callbacks and enforced numeric string normalization & bounds checks in `syncConfigValue()` in `src/main.ts`
 - Hardened sensor quality, freshness, deletion, and slug collision handling across `src/heatingCircuitManager.ts`, `src/copManager.ts`, `src/costManager.ts`, and `src/main.ts`: rejected bad-quality (`q !== 0`) and stale sensors/tariffs, forwarded foreign `state = null` deletions to invalidate live heating-circuit values while preserving stable snapshots, reserved all global heating-circuit state IDs, and expanded the regression test suite (`src/main.test.ts`) to 71 tests
-
-### 2.7.1 (2026-12-15)
-
-- Hardened ZIP run-generation tracking and original backup sourcing in `src/zipManager.ts`: bound shutoff timers and stop retries to monotonic run generations so stale timer callbacks cannot cancel newer ZIP extensions, and prioritized hardware raw parameters (or confirmed `ack: true` states only) over unconfirmed user values when saving `originalZipConfig`
-- Upgraded alarm delivery reliability in `src/notificationManager.ts`: added Telegram delivery confirmation via `sendToAsync`/callback with timeout and response validation (distinguishing confirmed, unconfirmed, and failed deliveries), replaced single pending alarm slots with bounded FIFO per-channel delivery queues for errors and outages so newer alarms never displace older retries, and applied the 60-minute flow outage cooldown immediately on the first confirmed channel delivery
-- Expanded the Mocha regression test suite (`src/main.test.ts`) with targeted tests for ZIP run generations, unconfirmed backup values, Telegram error/timeout confirmation, FIFO alarm queues, and partial-delivery flow cooldowns
 
 ## 🙌 Acknowledgements & History
 

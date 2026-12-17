@@ -23,6 +23,12 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.7.1 (2026-12-15)
+
+- Hardened ZIP run-generation tracking and original backup sourcing in `src/zipManager.ts`: bound shutoff timers and stop retries to monotonic run generations so stale timer callbacks cannot cancel newer ZIP extensions, and prioritized hardware raw parameters (or confirmed `ack: true` states only) over unconfirmed user values when saving `originalZipConfig`
+- Upgraded alarm delivery reliability in `src/notificationManager.ts`: added Telegram delivery confirmation via `sendToAsync`/callback with timeout and response validation (distinguishing confirmed, unconfirmed, and failed deliveries), replaced single pending alarm slots with bounded FIFO per-channel delivery queues for errors and outages so newer alarms never displace older retries, and applied the 60-minute flow outage cooldown immediately on the first confirmed channel delivery
+- Expanded the Mocha regression test suite (`src/main.test.ts`) with targeted tests for ZIP run generations, unconfirmed backup values, Telegram error/timeout confirmation, FIFO alarm queues, and partial-delivery flow cooldowns
+
 ## 2.7.0 (2026-12-15)
 
 - Fixed live power calculation, external sensor quality checks, and cycle handling in `src/copManager.ts`: removed the `< 30` kW heuristic so small Watt values (`20 W`) stay in Watts, validated quality flags (`q`) and timestamp age on external power sensors, decoupled optional sensor errors from cost processing, prevented `0 W` during active operation from blocking meter fallbacks, averaged coarse meter impulses over real impulse time windows, and reset derived power state across compressor/mode changes
