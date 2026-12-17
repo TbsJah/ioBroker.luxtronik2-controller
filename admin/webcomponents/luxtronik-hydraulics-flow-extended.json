@@ -8,7 +8,7 @@
 	},
 	"size": {
 		"width": 940,
-		"height": 710
+		"height": 720
 	},
 	"settings": {
 		"type": "panel",
@@ -23,29 +23,59 @@
 			},
 			"title": {
 				"type": "text",
-				"default": "Wärmepumpe · Hydraulik & Energiefluss",
+				"default": "Wärmepumpe · Service-Hydraulik",
 				"label": {
 					"en": "Title",
 					"de": "Titel"
 				}
 			},
-			"cardBackground": {
+			"cardTheme": {
 				"type": "select",
-				"default": "dark-slate",
+				"default": "auto",
 				"options": [
 					{
-						"label": { "en": "Dark Slate (Blueprint)", "de": "Dark Slate (Hydraulik-Look)" },
-						"value": "dark-slate"
+						"label": { "en": "Auto (Host / System)", "de": "Automatisch (Dashboard / System)" },
+						"value": "auto"
 					},
+					{ "label": { "en": "Light (V2)", "de": "Hell (V2)" }, "value": "light" },
+					{ "label": { "en": "Dark (V2)", "de": "Dunkel (V2)" }, "value": "dark" },
 					{
 						"label": { "en": "Transparent (Host Theme)", "de": "Transparent (Dashboard-Theme)" },
 						"value": "transparent"
-					},
-					{ "label": { "en": "Deep Carbon", "de": "Deep Carbon (Dunkel)" }, "value": "carbon" }
+					}
 				],
 				"label": {
-					"en": "Card style",
+					"en": "Card design",
 					"de": "Karten-Design"
+				}
+			},
+			"accentColor": {
+				"type": "select",
+				"default": "emerald",
+				"options": [
+					{ "label": { "en": "Emerald (Operation)", "de": "Smaragdgrün (Betrieb)" }, "value": "emerald" },
+					{ "label": { "en": "Slate (Service)", "de": "Schiefer (Service)" }, "value": "slate" },
+					{
+						"label": { "en": "Blue (Hot Water / Energy)", "de": "Blau (Warmwasser / Energie)" },
+						"value": "blue"
+					},
+					{ "label": { "en": "Amber (Cycles / Schedule)", "de": "Amber (Takte / Zeit)" }, "value": "amber" },
+					{
+						"label": { "en": "Violet (Circuits / Curve)", "de": "Violett (Heizkreise / Kurve)" },
+						"value": "violet"
+					}
+				],
+				"label": {
+					"en": "Accent color",
+					"de": "Akzentfarbe"
+				}
+			},
+			"compact": {
+				"type": "checkbox",
+				"default": false,
+				"label": {
+					"en": "Compact card layout",
+					"de": "Kompakte Kartenansicht erzwingen"
 				}
 			},
 			"showHeader": {
@@ -62,6 +92,14 @@
 				"label": {
 					"en": "Show quick action bar (DHW, ZIP, Heating, Cooling)",
 					"de": "Schnellaktions-Leiste anzeigen (Aufheizen, ZIP, Heizen, Kühlen)"
+				}
+			},
+			"confirmActions": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Ask for confirmation before executing actions",
+					"de": "Sicherheitsdialog vor Aktionen anzeigen"
 				}
 			},
 			"actionWarmwater": {
@@ -195,7 +233,7 @@
 				"type": "checkbox",
 				"default": true,
 				"label": {
-					"en": "Show heating circuit 2 in diagram (auto-hides if only 1 manifold & empty)",
+					"en": "Show heating circuit 2 in diagram",
 					"de": "Heizkreis 2 im Hydraulik-Schema anzeigen"
 				}
 			},
@@ -281,16 +319,54 @@
 				"type": "text",
 				"default": "",
 				"label": {
-					"en": "Optional: Live WP electrical power datapoint (W or kW)",
-					"de": "Optional: Externe WP-Leistung elektrisch (W oder kW, volle OID)"
+					"en": "Optional: Live WP electrical power datapoint (full OID)",
+					"de": "Optional: Externe WP-Leistung elektrisch (volle OID)"
+				}
+			},
+			"elecPowerUnit": {
+				"type": "select",
+				"default": "auto",
+				"options": [
+					{
+						"label": {
+							"en": "Auto (from object unit, fallback W)",
+							"de": "Automatisch (Objekteinheit, sonst W)"
+						},
+						"value": "auto"
+					},
+					{ "label": { "en": "Watt (W)", "de": "Watt (W)" }, "value": "W" },
+					{ "label": { "en": "Kilowatt (kW)", "de": "Kilowatt (kW)" }, "value": "kW" }
+				],
+				"label": {
+					"en": "Unit for external electrical power datapoint",
+					"de": "Einheit für externe WP-Leistung elektrisch"
 				}
 			},
 			"thermalPowerDp": {
 				"type": "text",
 				"default": "",
 				"label": {
-					"en": "Optional: Live WP thermal power datapoint (W or kW)",
-					"de": "Optional: Externe WP-Leistung thermisch (W oder kW, volle OID)"
+					"en": "Optional: Live WP thermal power datapoint (full OID)",
+					"de": "Optional: Externe WP-Leistung thermisch (volle OID)"
+				}
+			},
+			"thermalPowerUnit": {
+				"type": "select",
+				"default": "auto",
+				"options": [
+					{
+						"label": {
+							"en": "Auto (from object unit, fallback W)",
+							"de": "Automatisch (Objekteinheit, sonst W)"
+						},
+						"value": "auto"
+					},
+					{ "label": { "en": "Watt (W)", "de": "Watt (W)" }, "value": "W" },
+					{ "label": { "en": "Kilowatt (kW)", "de": "Kilowatt (kW)" }, "value": "kW" }
+				],
+				"label": {
+					"en": "Unit for external thermal power datapoint",
+					"de": "Einheit für externe WP-Leistung thermisch"
 				}
 			},
 			"systemPressureDp": {
@@ -345,8 +421,8 @@
 				"type": "checkbox",
 				"default": true,
 				"label": {
-					"en": "Animate flow lines & fans",
-					"de": "Flusslinien, Pumpen & Ventilator animieren"
+					"en": "Animate flow lines & fans during confirmed operation",
+					"de": "Flusslinien, Pumpen & Ventilator bei belegtem Betrieb animieren"
 				}
 			},
 			"animationSpeed": {
@@ -371,7 +447,7 @@
 			},
 			"colorSupply": {
 				"type": "color",
-				"default": "#f97316",
+				"default": "#e19541",
 				"label": {
 					"en": "Supply pipe color (Vorlauf)",
 					"de": "Farbe Vorlauf"
@@ -379,7 +455,7 @@
 			},
 			"colorReturn": {
 				"type": "color",
-				"default": "#3b82f6",
+				"default": "#468cd4",
 				"label": {
 					"en": "Return pipe color (Rücklauf)",
 					"de": "Farbe Rücklauf"
@@ -387,7 +463,7 @@
 			},
 			"colorDefrost": {
 				"type": "color",
-				"default": "#38bdf8",
+				"default": "#55b7c7",
 				"label": {
 					"en": "Defrost flow color",
 					"de": "Farbe Abtauen"
@@ -395,7 +471,7 @@
 			},
 			"colorCooling": {
 				"type": "color",
-				"default": "#06b6d4",
+				"default": "#2b9ea8",
 				"label": {
 					"en": "Cooling flow color",
 					"de": "Farbe Kühlen"
@@ -403,7 +479,7 @@
 			},
 			"colorZip": {
 				"type": "color",
-				"default": "#a855f7",
+				"default": "#8a71d3",
 				"label": {
 					"en": "Circulation loop color (ZIP)",
 					"de": "Farbe Zirkulation (ZIP)"
