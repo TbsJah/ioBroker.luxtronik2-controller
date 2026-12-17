@@ -23,6 +23,14 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.7.3 (2026-12-15)
+
+- Fixed CodeQL security scanning alerts:
+    - Hardened HTML tag stripping in `src/updateManager.ts` (`js/incomplete-multi-character-sanitization`) by repeating tag removal until stable before decoding HTML entities
+    - Added explicit read-only default `permissions` (`contents: read`) to `.github/workflows/test-and-release.yml` (`actions/missing-workflow-permissions`) while retaining write permissions solely for the `deploy` job
+
+- Removed `@iobroker/dev-server` from `devDependencies` and updated `package-lock.json` to resolve transitive development security alerts (`xmldom`, `form-data`, `serialize-javascript`, `request` chain)
+
 ## 2.7.2 (2026-12-15)
 
 - Hardened ZIP rollback recovery and display formatting in `src/zipManager.ts`: evaluated rollback results on partial activation failures (preserving `originalZipConfig`, keeping `Virtual_ZIP_Status = true`, and scheduling bounded retries) and formatted restored raw timer values into proper `HH:MM:SS` strings via `formatTimerSecondsToTime()`

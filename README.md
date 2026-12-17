@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.9.3 (2026-12-17)
 
 - `mapping/info.ts`
     - Added required virtual states `compressor_runtime_current` and `compressor_runtime_string` under `Information.08_OperatingState`
@@ -394,14 +393,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 
 * `main.test.ts`
     - Added permanent regression tests for B01, B02, B03, and W01 alongside strict factor parsing, DB delete error safety, `common.custom` preservation, Notification Center deadlines/backoff, TCP shutdown abort, web path validation, and `generateConfig` idempotency
-
-### 2.7.3 (2026-12-15)
-
-- Fixed CodeQL security scanning alerts:
-    - Hardened HTML tag stripping in `src/updateManager.ts` (`js/incomplete-multi-character-sanitization`) by repeating tag removal until stable before decoding HTML entities
-    - Added explicit read-only default `permissions` (`contents: read`) to `.github/workflows/test-and-release.yml` (`actions/missing-workflow-permissions`) while retaining write permissions solely for the `deploy` job
-
-- Removed `@iobroker/dev-server` from `devDependencies` and updated `package-lock.json` to resolve transitive development security alerts (`xmldom`, `form-data`, `serialize-javascript`, `request` chain)
 
 ## 🙌 Acknowledgements & History
 
