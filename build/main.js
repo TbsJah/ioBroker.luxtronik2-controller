@@ -384,10 +384,9 @@ class Luxtronik2Controller extends utils.Adapter {
     if (config.zip_control_mode === void 0) {
       let migratedMode = "controller";
       const actors = Array.isArray(config.actors) ? config.actors : [];
-      const validActors = actors.filter((entry) => {
-        const rec = entry;
-        return typeof (rec == null ? void 0 : rec.zip_external_relay_id) === "string" && rec.zip_external_relay_id.trim() !== "";
-      });
+      const validActors = actors.filter(
+        (entry) => typeof (entry == null ? void 0 : entry.zip_external_relay_id) === "string" && entry.zip_external_relay_id.trim() !== ""
+      );
       if (validActors.length > 0) {
         migratedMode = "actor";
       } else if (config.modbus_active === true && config.sync_modbus_coil_7 === true) {
@@ -1383,10 +1382,9 @@ class Luxtronik2Controller extends utils.Adapter {
           if (config.zip_optimierung_aktiv === true) {
             const mode = getConfigString(config.zip_control_mode, "controller");
             const actors = Array.isArray(config.actors) ? config.actors : [];
-            const validActors = actors.filter((entry) => {
-              const rec = entry;
-              return typeof (rec == null ? void 0 : rec.zip_external_relay_id) === "string" && rec.zip_external_relay_id.trim() !== "";
-            });
+            const validActors = actors.filter(
+              (entry) => typeof (entry == null ? void 0 : entry.zip_external_relay_id) === "string" && entry.zip_external_relay_id.trim() !== ""
+            );
             const canRunWearFree = mode === "actor" && validActors.length > 0 || mode === "modbus" && Boolean((_a = this.modbusManager) == null ? void 0 : _a.isAvailable);
             if (canRunWearFree) {
               if (this.isDebugLogActive) {

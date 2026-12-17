@@ -119,12 +119,15 @@ function readMainSource(): string {
  * @returns Methodenrumpf von `onMessage()` inkl. umschließender geschweifter Klammern.
  */
 function extractOnMessageBody(source: string): string {
-	const headerMatch = source.match(/(?:private|protected|public)?\s*(?:async\s+)?onMessage\s*\([^)]*\)[^{]*\{/);
-	if (!headerMatch || headerMatch.index === undefined) {
+	const startIdx = source.indexOf('private async onMessage(');
+	if (startIdx === -1) {
 		throw new Error('Could not find onMessage() handler in src/main.ts');
 	}
+	const openBraceIndex = source.indexOf('{', startIdx);
+	if (openBraceIndex === -1) {
+		throw new Error('Could not find opening brace of onMessage() in src/main.ts');
+	}
 
-	const openBraceIndex = headerMatch.index + headerMatch[0].length - 1;
 	let depth = 0;
 	for (let i = openBraceIndex; i < source.length; i++) {
 		const ch = source[i];

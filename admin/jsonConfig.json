@@ -35,8 +35,8 @@
 						"de": "Konfiguration & Sensoren prüfen"
 					},
 					"help": {
-						"en": "Checks foreign sensors (existence, type, unit, freshness), threshold logic, custom naming collisions, and native EEPROM writes.",
-						"de": "Prüft Fremd-Sensoren (Existenz, Typ, Einheit, Frische), Schwellwerte, Custom-Kollisionen und native EEPROM-Schreibzugriffe."
+						"en": "Checks foreign sensors (existence, type, unit, quality flag q=0, freshness), threshold logic, custom naming collisions, and native TCP writes (published to config_validation_json).",
+						"de": "Prüft Fremd-Sensoren (Existenz, Typ, Einheit, Qualitätsflag q=0, Frische), Schwellwerte, Custom-Kollisionen und native TCP-Schreibzugriffe (Ausgabe auch in config_validation_json)."
 					},
 					"xs": 12,
 					"sm": 12,
@@ -256,8 +256,8 @@
 						"modbusInfo": {
 							"type": "staticText",
 							"text": {
-								"en": "<b>Hybrid Mode: Modbus TCP</b><br>Use Modbus TCP to write volatile parameters (like target temperatures or SmartGrid) directly into the RAM without causing wear to the EEPROM flash memory. Sensor data is still reliably read via the native port 8889.",
-								"de": "<b>Hybrid-Modus: Modbus TCP</b><br>Nutze Modbus TCP, um flüchtige Parameter (wie PV-Sollwerte oder SmartGrid) direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher der Anlage zu verschleißen. Sensordaten werden weiterhin detailliert über den nativen Port 8889 gelesen."
+								"en": "<b>Hybrid Mode: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Use Modbus TCP to write volatile setpoints directly into RAM without wearing EEPROM flash memory. Sensor data continues to be read via native port 8889. <b>Safety:</b> Modbus-only actions (e.g. <code>error_reset</code> Coil 0) never fall back to native TCP; multi-register SHI writes roll back automatically on partial errors and report recovery status in <code>Information.12_SystemInfo.modbus_status_json</code>.",
+								"de": "<b>Hybrid-Modus: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Nutze Modbus TCP, um flüchtige Sollwerte direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher zu belasten. Sensordaten werden weiterhin über den nativen Port 8889 gelesen. <b>Sicherheit:</b> Reine Modbus-Aktionen (z. B. <code>error_reset</code> Coil 0) fallen niemals auf natives TCP zurück; mehrstufige SHI-Writes führen bei Teilfehlern automatisch ein Rollback aus und melden den Recovery-Status in <code>Information.12_SystemInfo.modbus_status_json</code>."
 							},
 							"style": {
 								"marginBottom": "20px",
@@ -302,6 +302,8 @@
 								"de": "Modbus Port"
 							},
 							"default": 502,
+							"min": 1,
+							"max": 65535,
 							"disabled": "!data.modbus_active",
 							"hidden": "!data.expert_mode",
 							"xs": 12,
@@ -341,8 +343,8 @@
 						"sync_modbus_holding_0": {
 							"type": "checkbox",
 							"label": {
-								"en": "Outside temperature (Holding 0)",
-								"de": "Außentemperatur (Holding 0)"
+								"en": "Outside temperature (Holding 0 · SHI 10108)",
+								"de": "Außentemperatur (Holding 0 · SHI 10108)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -356,8 +358,8 @@
 						"sync_modbus_holding_7": {
 							"type": "checkbox",
 							"label": {
-								"en": "Operating mode heating (Holding 7)",
-								"de": "Operating mode heating (Holding 7)"
+								"en": "Operating mode heating (Holding 7 · Legacy)",
+								"de": "Operating mode heating (Holding 7 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -371,8 +373,8 @@
 						"sync_modbus_holding_8": {
 							"type": "checkbox",
 							"label": {
-								"en": "Operating mode hot water (Holding 8)",
-								"de": "Operating mode hot water (Holding 8)"
+								"en": "Operating mode hot water (Holding 8 · Legacy)",
+								"de": "Operating mode hot water (Holding 8 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -386,8 +388,8 @@
 						"sync_modbus_holding_15": {
 							"type": "checkbox",
 							"label": {
-								"en": "Heating curve end point (Return) (Holding 15)",
-								"de": "Heizen Endpunkt (Holding 15)"
+								"en": "Heating curve end point (Return) (Holding 15 · Legacy)",
+								"de": "Heizen Endpunkt (Holding 15 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -401,8 +403,8 @@
 						"sync_modbus_holding_16": {
 							"type": "checkbox",
 							"label": {
-								"en": "Heating curve parallel offset (Holding 16)",
-								"de": "Heizen Fusspunkt (Holding 16)"
+								"en": "Heating curve parallel offset (Holding 16 · Legacy)",
+								"de": "Heizen Fusspunkt (Holding 16 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -416,8 +418,8 @@
 						"sync_modbus_holding_23": {
 							"type": "checkbox",
 							"label": {
-								"en": "Heating target temp offset (Holding 23)",
-								"de": "Heizen Parallelverschiebung (Holding 23)"
+								"en": "Heating target temp offset (Holding 23 · SHI 10002)",
+								"de": "Heizen Parallelverschiebung (Holding 23 · SHI 10002)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -431,8 +433,8 @@
 						"sync_modbus_holding_2": {
 							"type": "checkbox",
 							"label": {
-								"en": "Fixed return temperature target (Holding 2)",
-								"de": "Feste Rücklaufsolltemperatur (Einst. 17) (Holding 2)"
+								"en": "Fixed return temperature target (Holding 2 · SHI 10001)",
+								"de": "Feste Rücklaufsolltemperatur (Einst. 17) (Holding 2 · SHI 10001)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -446,8 +448,8 @@
 						"sync_modbus_holding_1": {
 							"type": "checkbox",
 							"label": {
-								"en": "Target temp room thermostat (Holding 10060)",
-								"de": "Zieltemperatur Raumthermostat (Holding 10060)"
+								"en": "Target temp room thermostat (Holding 10060 · SHI only)",
+								"de": "Zieltemperatur Raumthermostat (Holding 10060 · SHI only)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -461,8 +463,8 @@
 						"sync_modbus_holding_5": {
 							"type": "checkbox",
 							"label": {
-								"en": "Hot water target (Wunschwert) (Holding 5)",
-								"de": "Hot water target (Wunschwert) (Holding 5)"
+								"en": "Hot water target (Wunschwert) (Holding 5 · SHI 10006)",
+								"de": "Hot water target (Wunschwert) (Holding 5 · SHI 10006)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -504,8 +506,8 @@
 						"sync_modbus_coil_5": {
 							"type": "checkbox",
 							"label": {
-								"en": "Hot water charging pump BUP (Coil 5)",
-								"de": "Hot water charging pump BUP (Coil 5)"
+								"en": "Hot water charging pump BUP (Coil 5 · SHI 10355)",
+								"de": "Hot water charging pump BUP (Coil 5 · SHI 10355)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -519,8 +521,8 @@
 						"sync_modbus_coil_2": {
 							"type": "checkbox",
 							"label": {
-								"en": "Heating circulation pump HUP (Coil 2)",
-								"de": "Heating circulation pump HUP (Coil 2)"
+								"en": "Heating circulation pump HUP (Coil 2 · SHI 10354)",
+								"de": "Heating circulation pump HUP (Coil 2 · SHI 10354)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -534,8 +536,8 @@
 						"sync_modbus_coil_3": {
 							"type": "checkbox",
 							"label": {
-								"en": "Fan VEN (Coil 3)",
-								"de": "Fan VEN (Coil 3)"
+								"en": "Fan VEN (Coil 3 · Legacy)",
+								"de": "Fan VEN (Coil 3 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -549,8 +551,8 @@
 						"sync_modbus_coil_7": {
 							"type": "checkbox",
 							"label": {
-								"en": "Circulation pump ZIP (Coil 7)",
-								"de": "Circulation pump ZIP (Coil 7)"
+								"en": "Circulation pump ZIP (Coil 7 · SHI 10070)",
+								"de": "Circulation pump ZIP (Coil 7 · SHI 10070)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -564,8 +566,8 @@
 						"sync_modbus_coil_4": {
 							"type": "checkbox",
 							"label": {
-								"en": "Auxiliary circulation pump ZUP (Coil 4)",
-								"de": "Auxiliary circulation pump ZUP (Coil 4)"
+								"en": "Auxiliary circulation pump ZUP (Coil 4 · Legacy)",
+								"de": "Auxiliary circulation pump ZUP (Coil 4 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -579,8 +581,8 @@
 						"sync_modbus_coil_6": {
 							"type": "checkbox",
 							"label": {
-								"en": "Ventil.-BOSUP (Coil 6)",
-								"de": "Ventil.-BOSUP (Coil 6)"
+								"en": "Ventil.-BOSUP (Coil 6 · SHI 10350)",
+								"de": "Ventil.-BOSUP (Coil 6 · SHI 10350)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -594,8 +596,8 @@
 						"sync_modbus_coil_8": {
 							"type": "checkbox",
 							"label": {
-								"en": "FUP 1 (Coil 8)",
-								"de": "FUP 1 (Coil 8)"
+								"en": "FUP 1 (Coil 8 · SHI 10351)",
+								"de": "FUP 1 (Coil 8 · SHI 10351)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -609,8 +611,8 @@
 						"sync_modbus_coil_9": {
 							"type": "checkbox",
 							"label": {
-								"en": "FUP 3 (Coil 9)",
-								"de": "FUP 3 (Coil 9)"
+								"en": "FUP 3 (Coil 9 · SHI 10353)",
+								"de": "FUP 3 (Coil 9 · SHI 10353)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -624,8 +626,8 @@
 						"sync_modbus_coil_10": {
 							"type": "checkbox",
 							"label": {
-								"en": "Solarpump SLP (Coil 10)",
-								"de": "Solarpump SLP (Coil 10)"
+								"en": "Solarpump SLP (Coil 10 · Legacy)",
+								"de": "Solarpump SLP (Coil 10 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -639,8 +641,8 @@
 						"sync_modbus_coil_11": {
 							"type": "checkbox",
 							"label": {
-								"en": "SUP (Coil 11)",
-								"de": "SUP (Coil 11)"
+								"en": "SUP (Coil 11 · Legacy)",
+								"de": "SUP (Coil 11 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -654,8 +656,8 @@
 						"sync_modbus_coil_12": {
 							"type": "checkbox",
 							"label": {
-								"en": "VSK (Coil 12)",
-								"de": "VSK (Coil 12)"
+								"en": "VSK (Coil 12 · Legacy)",
+								"de": "VSK (Coil 12 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -669,8 +671,8 @@
 						"sync_modbus_coil_13": {
 							"type": "checkbox",
 							"label": {
-								"en": "FRH (Coil 13)",
-								"de": "FRH (Coil 13)"
+								"en": "FRH (Coil 13 · Legacy)",
+								"de": "FRH (Coil 13 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -684,8 +686,8 @@
 						"sync_modbus_coil_1": {
 							"type": "checkbox",
 							"label": {
-								"en": "Watchdog Modbus (Coil 1)",
-								"de": "Watchdog Modbus (Coil 1)"
+								"en": "Watchdog Modbus (Coil 1 · Legacy)",
+								"de": "Watchdog Modbus (Coil 1 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -699,8 +701,8 @@
 						"sync_modbus_coil_0": {
 							"type": "checkbox",
 							"label": {
-								"en": "Reset Error (Modbus Legacy Coil 0 only) (Coil 0)",
-								"de": "Fehler zurücksetzen (nur Modbus Legacy Coil 0) (Coil 0)"
+								"en": "Reset Error (Modbus Legacy Coil 0 only) (Coil 0 · Legacy)",
+								"de": "Fehler zurücksetzen (nur Modbus Legacy Coil 0) (Coil 0 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -1899,6 +1901,24 @@
 							"lg": 12,
 							"xl": 12
 						},
+						"pv_quality_recovery_info": {
+							"type": "staticText",
+							"text": {
+								"en": "<b>Telemetry Quality & Recovery:</b> PV surplus control evaluates a modeled power balance (grid + battery + optional WP compensation) strictly in W/kW. Sensors with bad ioBroker quality (<code>q !== 0</code>), missing timestamps, deletion (<code>null</code>), or age above <code>pv_sensor_max_age_sec</code> cancel pending start timers immediately. Partial activations and failed setpoint reverts are exposed in <code>Information.17_PV_Surplus.pv_status_json</code> (<code>phase: \"recovery_required\"</code>).",
+								"de": "<b>Sensorqualität & Recovery:</b> Die PV-Überschusssteuerung berechnet eine modellierte Leistungsbilanz (Netz + Batterie + optionale WP-Kompensation) in W/kW. Sensoren mit Fehlerqualität (<code>q !== 0</code>), fehlendem Zeitstempel, Löschung (<code>null</code>) oder Veralterung über <code>pv_sensor_max_age_sec</code> brechen laufende Starttimer sofort ab. Teil-Aktivierungen und fehlgeschlagene Rücknahmen erscheinen in <code>Information.17_PV_Surplus.pv_status_json</code> (<code>phase: \"recovery_required\"</code>)."
+							},
+							"hidden": "!data.pv_active",
+							"style": {
+								"marginTop": "8px",
+								"marginBottom": "12px",
+								"fontSize": "13px"
+							},
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
 						"divider_pv_production": {
 							"type": "divider",
 							"color": "primary",
@@ -1990,8 +2010,8 @@
 								"de": "PV-Sensoren & Konfiguration prüfen"
 							},
 							"help": {
-								"en": "Checks foreign sensors (existence, type, unit, freshness), threshold logic, custom naming collisions, and native EEPROM writes.",
-								"de": "Prüft Fremd-Sensoren (Existenz, Typ, Einheit, Frische), Schwellwerte, Custom-Kollisionen und native EEPROM-Schreibzugriffe."
+								"en": "Checks foreign sensors (existence, type, unit, quality flag q=0, freshness), threshold logic, custom naming collisions, and native TCP writes (published to config_validation_json).",
+								"de": "Prüft Fremd-Sensoren (Existenz, Typ, Einheit, Qualitätsflag q=0, Frische), Schwellwerte, Custom-Kollisionen und native TCP-Schreibzugriffe (Ausgabe auch in config_validation_json)."
 							},
 							"xs": 12,
 							"sm": 6,
@@ -2096,8 +2116,8 @@
 						"infoCop": {
 							"type": "staticText",
 							"text": {
-								"en": "Calculate the Coefficient of Performance (COP / JAZ) of your heat pump over various timeframes (24h, 7d, 1m, 1y). You can use the internal heat pump meters or link accurate external smart meters (e.g. Shelly 3EM).",
-								"de": "Berechne die Arbeitszahl (COP / JAZ) deiner Wärmepumpe über verschiedene Zeiträume (Heute, 7 Tage, Monat, Jahr). Du kannst dafür die internen Schätzwerte der Anlage nutzen oder hochpräzise externe Zähler (z.B. Shelly 3EM) verlinken."
+								"en": "Calculate the Coefficient of Performance (COP / JAZ) over various timeframes (today, 7d, month, year) and live efficiency. Live power outputs (<code>live_thermal_power</code>, <code>live_electrical_power</code>) are strictly published in <b>Watts (W)</b>; telemetry method, freshness, and quality diagnostics are exposed in <code>Information.16_Efficiency.Live.live_quality_json</code> and <code>lifetime_jaz_since</code>.",
+								"de": "Berechne die Arbeitszahl (COP / JAZ) über verschiedene Zeiträume (Heute, 7 Tage, Monat, Jahr) sowie die Live-Effizienz. Live-Leistungswerte (<code>live_thermal_power</code>, <code>live_electrical_power</code>) werden durchgängig in <b>Watt (W)</b> geführt; Messmethode, Alter und Qualitätsdiagnose erscheinen in <code>Information.16_Efficiency.Live.live_quality_json</code> sowie <code>lifetime_jaz_since</code>."
 							},
 							"style": {
 								"marginBottom": "20px",
@@ -2154,6 +2174,7 @@
 								"en": "Data source for power consumption",
 								"de": "Datenquelle für Stromverbrauch"
 							},
+							"default": "internal",
 							"disabled": "!data.cop_calculation_active",
 							"options": [
 								{
@@ -2207,6 +2228,7 @@
 								"en": "Data source for thermal generation",
 								"de": "Datenquelle für Wärmeerzeugung"
 							},
+							"default": "internal",
 							"disabled": "!data.cop_calculation_active",
 							"options": [
 								{
@@ -2334,8 +2356,8 @@
 								"de": "Fix- / Fallback-Strompreis (€/kWh)"
 							},
 							"help": {
-								"en": "Also used as fallback if the dynamic tariff sensor is temporarily unavailable.",
-								"de": "Dient bei dynamischem Tarif gleichzeitig als Fallback, falls der Preis-Datenpunkt ausfällt."
+								"en": "Also used as fallback if the dynamic tariff sensor is unavailable or reports bad quality (q !== 0).",
+								"de": "Dient bei dynamischem Tarif gleichzeitig als Fallback, falls der Preis-Datenpunkt ausfällt oder Fehlerqualität (q !== 0) meldet."
 							},
 							"default": 0.32,
 							"min": 0,
@@ -2439,8 +2461,8 @@
 						"infoHeatingCircuits": {
 							"type": "staticText",
 							"text": {
-								"en": "Optional hydraulic and thermal balancing assistant. Configure optional manifolds (e.g. Ground Floor / Upper Floor) with dedicated supply sensors, assign return sensors per circuit, and enter circuit lengths, flow rates, and optional room sensors. Snapshots are automatically captured during stable heating cycles.",
-								"de": "Optionaler Assistent für den hydraulischen und thermischen Abgleich. Konfiguriere optionale Heizkreisverteiler (z. B. EG / OG) mit eigenen Vorlaufsensoren, weise Rücklaufsensoren je Heizkreis zu und hinterlege Kreislängen, Durchflüsse sowie optionale Raumsensoren. Snapshots werden während stabiler Heiztakte automatisch erfasst."
+								"en": "Optional hydraulic and thermal balancing assistant. Configure optional manifolds (e.g. Ground Floor / Upper Floor) with dedicated supply sensors, assign return sensors per circuit, and enter circuit lengths, flow rates, and optional room sensors. External sensors are checked for quality (<code>q === 0</code>) and deletion; validated snapshots are captured during stable heating cycles and exposed via <code>circuits_summary_json</code>.",
+								"de": "Optionaler Assistent für den hydraulischen und thermischen Abgleich. Konfiguriere optionale Heizkreisverteiler (z. B. EG / OG) mit eigenen Vorlaufsensoren, weise Rücklaufsensoren je Heizkreis zu und hinterlege Kreislängen, Durchflüsse sowie optionale Raumsensoren. Fremdsensoren werden auf Qualität (<code>q === 0</code>) und Löschung geprüft; validierte Snapshots werden während stabiler Heiztakte in <code>circuits_summary_json</code> erfasst."
 							},
 							"style": {
 								"marginBottom": "16px",
@@ -3156,8 +3178,8 @@
 						"info_text": {
 							"type": "staticText",
 							"text": {
-								"en": "Select which datapoints should be created and updated in ioBroker. System-critical datapoints (greyed out) are always created automatically.",
-								"de": "Wähle hier aus, welche Datenpunkte in ioBroker erzeugt und aktualisiert werden sollen. Systemkritische Datenpunkte (ausgegraut) werden automatisch immer erzeugt."
+								"en": "Select which datapoints should be created and updated in ioBroker. System-critical datapoints (greyed out) are always created automatically. Action execution confirmations are published to <code>Actions.action_last_result_json</code>; manager diagnostics live under <code>Information.12_SystemInfo.*_status_json</code>.",
+								"de": "Wähle hier aus, welche Datenpunkte in ioBroker erzeugt und aktualisiert werden sollen. Systemkritische Datenpunkte (ausgegraut) werden automatisch immer erzeugt. Aktionsbestätigungen werden in <code>Actions.action_last_result_json</code> veröffentlicht; Manager-Diagnosen liegen unter <code>Information.12_SystemInfo.*_status_json</code>."
 							},
 							"xs": 12,
 							"sm": 12,
@@ -12977,8 +12999,8 @@
 						"backupInfo": {
 							"type": "staticText",
 							"text": {
-								"en": "You can download the heat pump's internal logs (.dta) via the adapter or directly from its web interface.<br><br>💡 <b>Tip:</b> For graphical analysis on your PC, you can use <a href='https://dtaluchs.de/' target='_blank' rel='noopener noreferrer'>DTA-Luchs</a> or <a href='https://sourceforge.net/projects/opendta/' target='_blank' rel='noopener noreferrer'>OpenDTA</a>.<br><br>• <b>Save DTA via Adapter now (Recommended):</b> Downloads the DTA file server-side (automatic fallback <code>/NewProc</code> → <code>/procdta</code> → <code>/proclog</code>) to <code>0_userdata.0/luxtronik_backups</code> — avoids browser security warnings (e.g. Microsoft Edge blocking HTTP downloads).<br>• <b>Live DTA (/NewProc):</b> Direct browser download (case-sensitive).<br>• <b>Existing DTA (/procdta):</b> Direct browser download of the last auto-saved log (not available on all firmwares).",
-								"de": "Du kannst die internen Diagnose-Logs (.dta) deiner Wärmepumpe über den Adapter oder direkt über deren Weboberfläche herunterladen.<br><br>💡 <b>Tipp:</b> Zur grafischen Auswertung eignen sich <a href='https://dtaluchs.de/' target='_blank' rel='noopener noreferrer'>DTA-Luchs</a> oder <a href='https://sourceforge.net/projects/opendta/' target='_blank' rel='noopener noreferrer'>OpenDTA</a>.<br><br>• <b>DTA jetzt über Adapter sichern (Empfohlen):</b> Lädt die Datei serverseitig herunter (automatischer Fallback <code>/NewProc</code> → <code>/procdta</code> → <code>/proclog</code>) und speichert sie in <code>0_userdata.0/luxtronik_backups</code> – umgeht Browser-Warnungen (z. B. Edge-Meldung „kann nicht sicher heruntergeladen werden“).<br>• <b>Live DTA (/NewProc):</b> Direkter Browser-Download (Groß-/Kleinschreibung beachten).<br>• <b>Vorhandene DTA (/procdta):</b> Direkter Browser-Download des zuletzt gespeicherten Logs (je nach Firmware ggf. nicht vorhanden)."
+								"en": "You can download the heat pump's internal logs (.dta) via the adapter or directly from its web interface.<br><br>💡 <b>Tip:</b> For graphical analysis on your PC, you can use <a href='https://dtaluchs.de/' target='_blank' rel='noopener noreferrer'>DTA-Luchs</a> or <a href='https://sourceforge.net/projects/opendta/' target='_blank' rel='noopener noreferrer'>OpenDTA</a>.<br><br>• <b>Save DTA via Adapter now (Recommended):</b> Downloads the DTA file server-side (automatic fallback <code>/NewProc</code> → <code>/procdta</code> → <code>/proclog</code>) to <code>0_userdata.0/luxtronik_backups</code> — avoids browser security warnings and records status/errors in <code>Information.12_SystemInfo.dta_backup_status_json</code>.<br>• <b>Live DTA (/NewProc):</b> Direct browser download (case-sensitive).<br>• <b>Existing DTA (/procdta):</b> Direct browser download of the last auto-saved log (not available on all firmwares).",
+								"de": "Du kannst die internen Diagnose-Logs (.dta) deiner Wärmepumpe über den Adapter oder direkt über deren Weboberfläche herunterladen.<br><br>💡 <b>Tipp:</b> Zur grafischen Auswertung eignen sich <a href='https://dtaluchs.de/' target='_blank' rel='noopener noreferrer'>DTA-Luchs</a> oder <a href='https://sourceforge.net/projects/opendta/' target='_blank' rel='noopener noreferrer'>OpenDTA</a>.<br><br>• <b>DTA jetzt über Adapter sichern (Empfohlen):</b> Lädt die Datei serverseitig herunter (automatischer Fallback <code>/NewProc</code> → <code>/procdta</code> → <code>/proclog</code>) und speichert sie in <code>0_userdata.0/luxtronik_backups</code> – umgeht Browser-Warnungen und protokolliert Status/Fehler in <code>Information.12_SystemInfo.dta_backup_status_json</code>.<br>• <b>Live DTA (/NewProc):</b> Direkter Browser-Download (Groß-/Kleinschreibung beachten).<br>• <b>Vorhandene DTA (/procdta):</b> Direkter Browser-Download des zuletzt gespeicherten Logs (je nach Firmware ggf. nicht vorhanden)."
 							},
 							"style": {
 								"marginBottom": "20px",

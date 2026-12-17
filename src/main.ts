@@ -512,10 +512,9 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			let migratedMode = 'controller';
 
 			const actors = Array.isArray(config.actors) ? config.actors : [];
-			const validActors = actors.filter(entry => {
-				const rec = entry as Record<string, unknown> | null | undefined;
-				return typeof rec?.zip_external_relay_id === 'string' && rec.zip_external_relay_id.trim() !== '';
-			});
+			const validActors = actors.filter(
+				entry => typeof entry?.zip_external_relay_id === 'string' && entry.zip_external_relay_id.trim() !== '',
+			);
 
 			if (validActors.length > 0) {
 				migratedMode = 'actor';
@@ -1675,13 +1674,11 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					if (config.zip_optimierung_aktiv === true) {
 						const mode = getConfigString(config.zip_control_mode, 'controller');
 						const actors = Array.isArray(config.actors) ? config.actors : [];
-						const validActors = actors.filter(entry => {
-							const rec = entry as Record<string, unknown> | null | undefined;
-							return (
-								typeof rec?.zip_external_relay_id === 'string' &&
-								rec.zip_external_relay_id.trim() !== ''
-							);
-						});
+						const validActors = actors.filter(
+							entry =>
+								typeof entry?.zip_external_relay_id === 'string' &&
+								entry.zip_external_relay_id.trim() !== '',
+						);
 
 						const canRunWearFree =
 							(mode === 'actor' && validActors.length > 0) ||

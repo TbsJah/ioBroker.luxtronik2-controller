@@ -295,6 +295,15 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Separated hardware communication failures from downstream DB/manager errors in `updateData()` so manager exceptions do not trigger false offline states
     - Added full shutdown locking and pending TCP/Modbus cancellation on `onUnload()`, plus `Actions.action_last_result_json` status reporting
 
+* `lib/adapter-config.d.ts` & `scripts/generateConfig.ts`
+    - Explicitly typed all adapter configuration sections (PV, COP/Cost, Heating Circuits, Modbus, Notifications, Backup, Updates, History, Custom, Simulation), separated `RawUiAdapterConfig`, and documented deprecated legacy keys
+    - Enforced strict pre-write abort in `generateConfig.ts` on mapping or UI-default consistency errors, added `--check`/`--dry-run` mode, and switched to atomic idempotent file replacement
+    - Hardened legacy 14-to-6-tab migration against partial tabs while preserving unknown user-added tabs and panels
+    - Updated Admin UI help texts with telemetry quality, W01 Watt unit, Modbus-only safety, and recovery state diagnostics
+
+* `main.test.ts`
+    - Added permanent regression tests for B01, B02, B03, and W01 alongside strict factor parsing, DB delete error safety, `common.custom` preservation, Notification Center deadlines/backoff, TCP shutdown abort, web path validation, and `generateConfig` idempotency
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:

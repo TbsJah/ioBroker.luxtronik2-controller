@@ -1167,11 +1167,10 @@ export class ModbusManager {
 							}
 
 							if (register === 2) {
-								const [prev10065, prev10000, prev10001] = await Promise.all([
-									this.tryReadHoldingWireValue(client, 10065),
-									this.tryReadHoldingWireValue(client, 10000),
-									this.tryReadHoldingWireValue(client, 10001),
-								]);
+								// Bei register === 2:
+								const prev10065 = await this.tryReadHoldingWireValue(client, 10065);
+								const prev10000 = await this.tryReadHoldingWireValue(client, 10000);
+								const prev10001 = await this.tryReadHoldingWireValue(client, 10001);
 
 								// B03-Fix: Zielwert (10001) VOR Aktivierung des SHI-Modus (10000=1) schreiben!
 								await this.executeShiTransaction(client, 'SHI heating return setpoint (register 2)', [
@@ -1204,11 +1203,10 @@ export class ModbusManager {
 									);
 								}
 							} else if (register === 23) {
-								const [prev10065, prev10000, prev10002] = await Promise.all([
-									this.tryReadHoldingWireValue(client, 10065),
-									this.tryReadHoldingWireValue(client, 10000),
-									this.tryReadHoldingWireValue(client, 10002),
-								]);
+								// Bei register === 23:
+								const prev10065 = await this.tryReadHoldingWireValue(client, 10065);
+								const prev10000 = await this.tryReadHoldingWireValue(client, 10000);
+								const prev10002 = await this.tryReadHoldingWireValue(client, 10002);
 
 								if (rounded === 0) {
 									// Deaktivierung: zuerst Mode abschalten oder Offset auf 0 -> Mode=0, dann Offset=0
@@ -1277,10 +1275,9 @@ export class ModbusManager {
 								const config = this.adapter.config as Record<string, unknown>;
 								const parsedBaseWw = parseConfigNumber(config.sync_warmwater_target_temperature, 54);
 								const baseWwRaw = Number.isFinite(parsedBaseWw) ? Math.round(parsedBaseWw * 10) : NaN;
-								const [prev10005, prev10006] = await Promise.all([
-									this.tryReadHoldingWireValue(client, 10005),
-									this.tryReadHoldingWireValue(client, 10006),
-								]);
+								// Bei register === 5:
+								const prev10005 = await this.tryReadHoldingWireValue(client, 10005);
+								const prev10006 = await this.tryReadHoldingWireValue(client, 10006);
 
 								if (Number.isFinite(baseWwRaw) && rounded === baseWwRaw) {
 									await this.executeShiTransaction(
