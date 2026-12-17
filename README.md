@@ -229,6 +229,17 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Added per-channel dispatch deadlines so hanging channels cannot block verified confirmations
     - Improved `Content-Disposition` filename/version parsing and published `firmware_check_status_json` diagnostics
 
+* `types.ts`
+    - Replaced `any` / `Record<string, any>` boundaries with typed `LuxtronikAdapterConfig` and `ioBroker.StateValue`
+    - Added shared contracts for operation outcomes, channels, recovery, sensor samples, and raw controller snapshots
+    - Added narrow manager port interfaces decoupled from the full `LuxtronikAdapter`
+
+* `svgGenerator.ts`
+    - Clamped extreme setpoints (`5–90 °C`) and bounded Y-axis grid lines (`HEAT_CURVE_CONVENTIONS`)
+    - Labeled the preview explicitly as a simplified linear reference curve and handled equal/inverted endpoints
+    - Added optional parallel offset curve, heating limit indicator, and live return target/actual markers
+    - Added Light/Dark/Auto theme support with shape- and text-coded legend (no color-only encoding)
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
