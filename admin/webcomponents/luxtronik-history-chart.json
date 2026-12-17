@@ -8,7 +8,7 @@
 	},
 	"size": {
 		"width": 920,
-		"height": 420
+		"height": 460
 	},
 	"settings": {
 		"type": "panel",
@@ -23,18 +23,67 @@
 			},
 			"title": {
 				"type": "text",
-				"default": "Übersicht",
+				"default": "Temperatur- & Modusverlauf",
 				"label": {
 					"en": "Title",
 					"de": "Titel"
+				}
+			},
+			"cardTheme": {
+				"type": "select",
+				"default": "auto",
+				"options": [
+					{
+						"label": { "en": "Auto (Host / System)", "de": "Automatisch (Dashboard / System)" },
+						"value": "auto"
+					},
+					{ "label": { "en": "Light (V2)", "de": "Hell (V2)" }, "value": "light" },
+					{ "label": { "en": "Dark (V2)", "de": "Dunkel (V2)" }, "value": "dark" },
+					{
+						"label": { "en": "Transparent (Host Theme)", "de": "Transparent (Dashboard-Theme)" },
+						"value": "transparent"
+					}
+				],
+				"label": {
+					"en": "Card design",
+					"de": "Karten-Design"
+				}
+			},
+			"accentColor": {
+				"type": "select",
+				"default": "blue",
+				"options": [
+					{
+						"label": { "en": "Blue (Hot Water / Energy)", "de": "Blau (Warmwasser / Energie)" },
+						"value": "blue"
+					},
+					{ "label": { "en": "Emerald (Operation)", "de": "Smaragdgrün (Betrieb)" }, "value": "emerald" },
+					{ "label": { "en": "Amber (Cycles / Schedule)", "de": "Amber (Takte / Zeit)" }, "value": "amber" },
+					{
+						"label": { "en": "Violet (Circuits / Curve)", "de": "Violett (Heizkreise / Kurve)" },
+						"value": "violet"
+					},
+					{ "label": { "en": "Slate (Service)", "de": "Schiefer (Service)" }, "value": "slate" }
+				],
+				"label": {
+					"en": "Accent color",
+					"de": "Akzentfarbe"
+				}
+			},
+			"compact": {
+				"type": "checkbox",
+				"default": false,
+				"label": {
+					"en": "Compact card layout",
+					"de": "Kompakte Kartenansicht erzwingen"
 				}
 			},
 			"historyInstance": {
 				"type": "text",
 				"default": "",
 				"label": {
-					"en": "History adapter (empty = system default)",
-					"de": "History-Adapter (leer = System-Standard)"
+					"en": "History adapter (empty = auto / system default)",
+					"de": "History-Adapter (leer = automatisch / System-Standard)"
 				}
 			},
 			"defaultHours": {
@@ -55,7 +104,6 @@
 					"de": "Sichtbare Kurven/Bänder (Keys: supplyTemp, returnTemp, returnTarget, wwTemp, outsideTemp, hupVoltage, bm_hz, bm_ww, bm_ab, bm_kl, bm_zip; leer = alle)"
 				}
 			},
-
 			"colorSupply": {
 				"type": "color",
 				"default": "#3b82f6",
@@ -69,7 +117,6 @@
 				"step": 0.05,
 				"label": { "en": "Supply temp opacity (0.05–1)", "de": "Vorlauf Transparenz (0.05–1)" }
 			},
-
 			"colorReturn": {
 				"type": "color",
 				"default": "#22c55e",
@@ -83,7 +130,6 @@
 				"step": 0.05,
 				"label": { "en": "Return temp opacity (0.05–1)", "de": "Rücklauf Transparenz (0.05–1)" }
 			},
-
 			"colorReturnTarget": {
 				"type": "color",
 				"default": "#c98b93",
@@ -97,7 +143,6 @@
 				"step": 0.05,
 				"label": { "en": "Return target opacity (0.05–1)", "de": "Rücklauf Soll Transparenz (0.05–1)" }
 			},
-
 			"colorWw": {
 				"type": "color",
 				"default": "#ef4444",
@@ -119,7 +164,6 @@
 				"step": 0.02,
 				"label": { "en": "DHW area fill opacity (0–0.8)", "de": "Warmwasser Flächentransparenz (0–0.8)" }
 			},
-
 			"colorOutside": {
 				"type": "color",
 				"default": "#06b6d4",
@@ -133,7 +177,6 @@
 				"step": 0.05,
 				"label": { "en": "Outside temp opacity (0.05–1)", "de": "Außentemperatur Transparenz (0.05–1)" }
 			},
-
 			"colorHup": {
 				"type": "color",
 				"default": "#94a3b8",
@@ -147,7 +190,6 @@
 				"step": 0.05,
 				"label": { "en": "HUP opacity (0.05–1)", "de": "HUP Transparenz (0.05–1)" }
 			},
-
 			"colorBandHeating": {
 				"type": "color",
 				"default": "#eab308",
@@ -161,7 +203,6 @@
 				"step": 0.02,
 				"label": { "en": "Heating band opacity (0–0.9)", "de": "BM Heizen Transparenz (0–0.9)" }
 			},
-
 			"colorBandWw": {
 				"type": "color",
 				"default": "#818cf8",
@@ -175,7 +216,6 @@
 				"step": 0.02,
 				"label": { "en": "DHW band opacity (0–0.9)", "de": "BM Warmwasser Transparenz (0–0.9)" }
 			},
-
 			"colorBandDefrost": {
 				"type": "color",
 				"default": "#60a5fa",
@@ -189,7 +229,6 @@
 				"step": 0.02,
 				"label": { "en": "Defrost band opacity (0–0.9)", "de": "BM Abtauen Transparenz (0–0.9)" }
 			},
-
 			"colorBandCooling": {
 				"type": "color",
 				"default": "#38bdf8",
@@ -203,7 +242,6 @@
 				"step": 0.02,
 				"label": { "en": "Cooling band opacity (0–0.9)", "de": "BM Kühlen Transparenz (0–0.9)" }
 			},
-
 			"colorBandZip": {
 				"type": "color",
 				"default": "#14b8a6",
