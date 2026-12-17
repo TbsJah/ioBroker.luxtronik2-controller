@@ -114,7 +114,7 @@ export interface StateDefinition {
 	/** Steuert die interne Formatierung von rohen Sekunden zu `HH:MM:SS` */
 	isDurationFormat?: boolean;
 	/** Optionaler Standardwert für den Datenpunkt */
-	def?: ioBroker.StateValue;
+	def?: string | number | boolean | null;
 	/** Optionaler Minimalwert (vor Skalierung in Anzeigeeinheit) */
 	min?: number;
 	/** Optionaler Maximalwert (vor Skalierung in Anzeigeeinheit) */

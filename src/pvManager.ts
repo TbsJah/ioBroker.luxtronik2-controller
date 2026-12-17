@@ -14,14 +14,31 @@ const MIN_REAL_SURPLUS_FOR_START_W = 100;
 const DEFAULT_SENSOR_MAX_AGE_MS = 5 * 60 * 1000;
 /** Obergrenze für das Intervall des periodischen Frische-/Nacht-Watchdogs (60 Sekunden) */
 const MAX_WATCHDOG_INTERVAL_MS = 60 * 1000;
+/** Maximal zulässiger Zeitstempel-Vorlauf gegenüber der Systemuhr (60 Sekunden) */
+const MAX_FUTURE_TIMESTAMP_SKEW_MS = 60 * 1000;
 /** Zulässiger Warmwasser-Sollwertbereich (°C) */
 const MIN_WW_TARGET_C = 30;
 const MAX_WW_TARGET_C = 70;
 
-/** Status der Sonnenuntergangs- bzw. Nachtsperre */
+/** Status der Sonnenuntergangs- bzw. Nachtsperre. */
 export type SunBlockStatus = 'none' | 'cutoff' | 'night';
 
-/** Mögliche Zustandsphasen des PV-Cockpits */
+/** Qualitätsklassifikation eines einzelnen PV-Sensors. */
+export type PvSensorQuality =
+	| 'unconfigured'
+	| 'missing'
+	| 'deleted'
+	| 'bad_quality'
+	| 'missing_timestamp'
+	| 'future_timestamp'
+	| 'invalid_number'
+	| 'stale'
+	| 'ok';
+
+/** Detailstatus eines einzelnen angewendeten PV-Ziels (WW oder Heizung). */
+export type PvTargetApplyState = 'inactive' | 'applied' | 'apply_failed' | 'revert_failed';
+
+/** Mögliche Zustandsphasen des PV-Cockpits. */
 export type PvCockpitPhase =
 	| 'disabled'
 	| 'idle'
@@ -31,9 +48,46 @@ export type PvCockpitPhase =
 	| 'waiting_cycle'
 	| 'blocked_night'
 	| 'blocked_cutoff'
-	| 'blocked_stale';
+	| 'blocked_stale'
+	| 'recovery_required';
 
-/** Strukturierter Live-Status für das Web Component `<luxtronik-pv-cockpit>` */
+/** Strukturierter Einzelstatus eines konfigurierten oder optionalen PV-Sensors. */
+export interface PvSensorDetail {
+	/** Ob ein Datenpunkt für diesen Sensor konfiguriert ist */
+	configured: boolean;
+	/** Konfigurierte Fremd-OID (oder null, falls unkonfiguriert) */
+	source: string | null;
+	/** Zuletzt gültiger skalierter Messwert in Watt (oder null bei Ungültigkeit/Löschung) */
+	valueW: number | null;
+	/** Ob der zuletzt empfangene Wert technisch gültig war (Qualität `q === 0`, gültiger Zeitstempel & Zahl) */
+	valid: boolean;
+	/** Ob der Wert gültig UND innerhalb von `maxAgeSec` frisch ist (niemals true bei veralteten Sensoren) */
+	fresh: boolean;
+	/** Festgestellte Sensorqualität */
+	quality: PvSensorQuality;
+	/** Messwertalter in Sekunden (oder null ohne gültigen Zeitstempel) */
+	ageSec: number | null;
+	/** Empfangenes ioBroker-Qualitätskennzeichen `q` (oder null) */
+	q: number | null;
+	/** Originaler `state.ts`-Zeitstempel in Unix-ms (oder null) */
+	stateTs: number | null;
+}
+
+/** Recovery-Informationen bei fehlgeschlagener Rücknahme oder unvollständigem Boost. */
+export interface PvRecoveryInfo {
+	/** True, wenn mindestens eine Rücksetzung auf Basiswerte gescheitert ist */
+	required: boolean;
+	/** True, wenn ein Boost nur teilweise angewendet werden konnte (z. B. WW ok, Heizung fehlgeschlagen) */
+	partialBoost: boolean;
+	/** Betroffene Ziel-Parameter mit fehlgeschlagenem Schreib- oder Rücknahmevorgang */
+	failedTargets: string[];
+	/** Zeitpunkt des ersten offenen Fehlers in Unix-ms oder null */
+	since: number | null;
+	/** Letzte Fehlermeldung oder null */
+	lastError: string | null;
+}
+
+/** Strukturierter Live-Status für das Web Component `<luxtronik-pv-cockpit>`. */
 export interface PvStatusSnapshot {
 	/** Gibt an, ob die PV-Überschusssteuerung aktiviert und betriebsbereit konfiguriert ist */
 	enabled: boolean;
@@ -43,80 +97,157 @@ export interface PvStatusSnapshot {
 	explanation: string;
 	/** Zeitstempel der letzten Statusaktualisierung in Millisekunden */
 	updatedAt: number;
-	/** Leistungsbilanz und Überschussberechnungen in Watt */
+	/** Modellierte Leistungsbilanz und Überschussberechnungen in Watt */
 	surplus: {
+		/** Skalierte Netzeinspeisung in Watt */
 		gridNetW: number;
+		/** Skalierter separater Netzbezug in Watt */
 		gridImportW: number;
+		/** Netto-Netzsaldo (`gridNetW - gridImportW`) in Watt */
 		netGridW: number;
+		/** Skalierte Batterieladeleistung (positiv) bzw. -entladung (negativ) in Watt */
 		batteryNetW: number;
+		/** Skalierte separate Batterieentladung in Watt */
 		batteryDischargeW: number;
+		/** Netto-Batteriesaldo in Watt */
 		netBatteryW: number;
+		/** Berücksichtigte WP-Kompensationsleistung in Watt */
 		wpPowerW: number;
+		/** Optionale PV-Erzeugungsleistung in Watt (reine Anzeige) oder null */
 		pvProductionW: number | null;
+		/** Reiner Netz-/Batterie-Überschuss ohne WP-Kompensation in Watt */
 		realSurplusW: number;
+		/** Modellierter Gesamtüberschuss inkl. optionaler WP-Kompensation in Watt */
 		totalSurplusW: number;
+		/** Expliziter Hinweis zur Bedeutung der modellierten Leistungsbilanz */
+		balanceNote: string;
 	};
 	/** Konfigurierte Schwellenwerte und Verzögerungszeiten */
 	thresholds: {
+		/** Einschaltschwelle in Watt */
 		startW: number;
+		/** Ausschaltschwelle in Watt */
 		stopW: number;
+		/** Mindest-Nettoüberschuss ohne WP-Kompensation in Watt */
 		minRealStartW: number;
+		/** Einschaltverzögerung in Minuten */
 		delayStartMin: number;
+		/** Ausschaltverzögerung in Minuten */
 		delayStopMin: number;
 	};
 	/** Laufende Timer für Ein- und Ausschaltverzögerung */
 	timers: {
+		/** Verbleibende Einschaltverzögerung in Sekunden */
 		startRemainingSec: number;
+		/** Verbleibende Ausschaltverzögerung in Sekunden */
 		stopRemainingSec: number;
+		/** Endzeitpunkt des Start-Timers in Unix-ms oder null */
 		startEndsAt: number | null;
+		/** Endzeitpunkt des Stop-Timers in Unix-ms oder null */
 		stopEndsAt: number | null;
 	};
 	/** Status und Sollwertanhebungen für Warmwasser und Heizung */
 	boost: {
+		/** True, solange mindestens ein PV-Boost-Ziel aktiv oder in Rücknahme ist */
 		active: boolean;
+		/** True, wenn auf das Ende der Verdichter-Mindestlaufzeit gewartet wird */
 		waitingForCycleEnd: boolean;
+		/** Konfigurierte Priorität (`both`, `ww`, `hz`) */
 		priority: string;
+		/** True, wenn Warmwasser-Boost bestätigt angewendet wurde */
 		wwApplied: boolean;
+		/** True, wenn Heizungs-Boost bestätigt angewendet wurde */
 		hzApplied: boolean;
+		/** Feingranularer Anwendungs-/Rücknahmestatus für Warmwasser */
+		wwState: PvTargetApplyState;
+		/** Feingranularer Anwendungs-/Rücknahmestatus für Heizung */
+		hzState: PvTargetApplyState;
+		/** True, wenn bei aktiver Regelung ein Ziel angewendet wurde und das andere fehlschlug */
+		partialActivation: boolean;
+		/** Basis-Warmwasser-Sollwert in °C */
 		baseWwC: number;
+		/** Konfigurierte Warmwasser-Anhebung in K */
 		boostWwK: number;
+		/** Ziel-Warmwasser-Sollwert im Boost in °C */
 		targetWwC: number;
+		/** Basis-Heizungs-Offset in K */
 		baseHzK: number;
+		/** Konfigurierte Heizungs-Anhebung in K */
 		boostHzK: number;
+		/** Ziel-Heizungs-Offset im Boost in K */
 		targetHzK: number;
 	};
-	/** Gültigkeit und Alter der konfigurierten Sensordaten */
+	/** Gültigkeit, Qualität, Quelle und Alter aller konfigurierten Sensordaten */
 	sensors: {
+		/** True nur, wenn alle Pflichtsensoren gültig und frisch sind */
 		mandatoryFresh: boolean;
+		/** Zusammenfassender Grund bei ungültigen oder veralteten Sensoren */
 		staleReason: string;
+		/** Maximales Messwertalter in Sekunden */
 		maxAgeSec: number;
+		/** True nur, wenn Netzsensor(en) gültig und frisch sind */
 		gridFresh: boolean;
+		/** Alter des primären Netzsensors in Sekunden oder null */
 		gridAgeSec: number | null;
+		/** Ob Batteriesensorik konfiguriert ist */
 		batteryConfigured: boolean;
+		/** True nur, wenn konfigurierte Batteriesensoren gültig und frisch sind */
 		batteryFresh: boolean;
+		/** Ob WP-Leistungskompensation konfiguriert ist */
 		wpConfigured: boolean;
+		/** True nur, wenn der WP-Leistungssensor gültig und frisch ist */
 		wpFresh: boolean;
+		/** Ob optionaler PV-Erzeugungssensor konfiguriert ist */
 		productionConfigured: boolean;
+		/** True nur, wenn der PV-Erzeugungssensor gültig und frisch ist */
 		productionFresh: boolean;
+		/** Detaillierter Einzelstatus pro Sensor (Messwert, Alter, Quelle, Qualität) */
+		details: {
+			/** Primärer Netzsensor (`pv_feed_in_dp`) */
+			gridNet: PvSensorDetail;
+			/** Optionaler separater Netzbezugssensor (`pv_grid_import_dp`) */
+			gridImport: PvSensorDetail;
+			/** Optionaler Batteriesensor (`pv_battery_dp`) */
+			batteryNet: PvSensorDetail;
+			/** Optionaler separater Batterieentladesensor (`pv_battery_discharge_dp`) */
+			batteryDischarge: PvSensorDetail;
+			/** Optionaler WP-Leistungssensor (`pv_wp_power_dp`) */
+			wpPower: PvSensorDetail;
+			/** Optionaler PV-Erzeugungssensor (`pv_production_dp`, nur Anzeige) */
+			pvProduction: PvSensorDetail;
+		};
 	};
+	/** Offener Recovery- oder Teilfehlerzustand */
+	recovery: PvRecoveryInfo;
 	/** Dämmerungs- und Sonnenstandsinformationen */
 	sun: {
+		/** Ob Sonnenuntergangs-/Nachtsperre aktiv ist */
 		cutoffEnabled: boolean;
+		/** Puffer vor Sonnenuntergang in Minuten */
 		bufferMin: number;
+		/** Aktueller Sonnenstands-Sperrstatus */
 		status: SunBlockStatus;
+		/** Heutiger Sonnenaufgang in Unix-ms oder null */
 		sunriseTs: number | null;
+		/** Heutiger Sonnenuntergang in Unix-ms oder null */
 		sunsetTs: number | null;
+		/** Cutoff-Zeitpunkt vor Sonnenuntergang in Unix-ms oder null */
 		cutoffTs: number | null;
 	};
 }
 
-interface SensorSample {
+interface InternalSensorSample {
 	value: number;
 	valid: boolean;
-	/** Zeitstempel des ioBroker-States (state.ts) oder Empfangszeitpunkt, falls state.ts fehlt */
+	quality: Exclude<PvSensorQuality, 'unconfigured' | 'stale'>;
+	/** Originaler `state.ts`-Zeitstempel in Unix-ms (0 = fehlend/ungültig) */
 	ts: number;
-	/** Zeitpunkt der letzten lokalen Aktualisierung im Adapter */
+	/** Empfangszeitpunkt im Adapter in Unix-ms */
 	receivedAt: number;
+	/** Empfangenes ioBroker-Qualitätsflag `q` oder null */
+	q: number | null;
+	/** Zuletzt empfangene Quell-OID */
+	source: string | null;
 }
 
 interface DeferredPromise {
@@ -154,6 +285,7 @@ interface SurplusComputation {
 	wpFresh: boolean;
 	productionConfigured: boolean;
 	productionFresh: boolean;
+	details: PvStatusSnapshot['sensors']['details'];
 }
 
 interface PvInstanceState {
@@ -166,16 +298,23 @@ interface PvInstanceState {
 	pvWaitingForCycleEnd: boolean;
 	activeBoostWwApplied: boolean;
 	activeBoostHzApplied: boolean;
+	wwTargetState: PvTargetApplyState;
+	hzTargetState: PvTargetApplyState;
+	recoveryRequired: boolean;
+	recoverySince: number | null;
+	lastError: string | null;
+	shuttingDown: boolean;
 	isEvaluatingPv: boolean;
+	inFlightEvalPromise: Promise<void> | null;
 	deactivatingPromise: Promise<void> | null;
 	pendingEvalDeferred: DeferredPromise | null;
 	pendingForceReapply: boolean;
-	gridNetSample: SensorSample;
-	gridImportSample: SensorSample;
-	batteryNetSample: SensorSample;
-	batteryDischargeSample: SensorSample;
-	wpPowerSample: SensorSample;
-	pvProductionSample: SensorSample;
+	gridNetSample: InternalSensorSample;
+	gridImportSample: InternalSensorSample;
+	batteryNetSample: InternalSensorSample;
+	batteryDischargeSample: InternalSensorSample;
+	wpPowerSample: InternalSensorSample;
+	pvProductionSample: InternalSensorSample;
 	originalWw: number | null;
 	originalHz: number | null;
 	systemLatitude: number | null;
@@ -188,8 +327,16 @@ interface PvInstanceState {
 /** Instanz-isolierter PV-Zustand (Compact-Modus-sicher, kein geteilter Modulzustand zwischen Instanzen) */
 const pvStates = new WeakMap<LuxtronikAdapter, PvInstanceState>();
 
-function createEmptySample(): SensorSample {
-	return { value: 0, valid: false, ts: 0, receivedAt: 0 };
+function createEmptySample(): InternalSensorSample {
+	return {
+		value: 0,
+		valid: false,
+		quality: 'missing',
+		ts: 0,
+		receivedAt: 0,
+		q: null,
+		source: null,
+	};
 }
 
 function createDeferred(): DeferredPromise {
@@ -199,8 +346,6 @@ function createDeferred(): DeferredPromise {
 		resolve = res;
 		reject = rej;
 	});
-	// Verhindert Node-UnhandledRejection-Warnungen, falls ein Fire-and-Forget-Aufrufer nicht auf das Promise wartet;
-	// Aufrufer, die `await deferred.promise` nutzen, erhalten den Fehler weiterhin vollständig.
 	promise.catch(() => undefined);
 	return { promise, resolve, reject };
 }
@@ -216,7 +361,14 @@ function createInitialPvState(): PvInstanceState {
 		pvWaitingForCycleEnd: false,
 		activeBoostWwApplied: false,
 		activeBoostHzApplied: false,
+		wwTargetState: 'inactive',
+		hzTargetState: 'inactive',
+		recoveryRequired: false,
+		recoverySince: null,
+		lastError: null,
+		shuttingDown: false,
 		isEvaluatingPv: false,
+		inFlightEvalPromise: null,
 		deactivatingPromise: null,
 		pendingEvalDeferred: null,
 		pendingForceReapply: false,
@@ -276,7 +428,17 @@ export function isPvWaitingForCycleEnd(adapter: LuxtronikAdapter): boolean {
 // =========================================================
 
 /**
- * Hilfsfunktion zum sicheren Parsen von Zahlen (fängt deutsche Kommas wie "1,5" ab).
+ * Liest einen optionalen Konfigurationsstring sicher und getrimmt aus `unknown`.
+ *
+ * @param val - Roher Konfigurationswert.
+ * @returns Getrimmter String oder leerer String.
+ */
+function asTrimmedString(val: unknown): string {
+	return typeof val === 'string' ? val.trim() : '';
+}
+
+/**
+ * Hilfsfunktion zum sicheren Parsen von Zahlen (fängt deutsche Kommas wie `"1,5"` ab).
  *
  * @param val - Der zu parsende Konfigurationswert.
  * @param fallback - Fallback-Wert bei ungültiger Eingabe.
@@ -287,8 +449,11 @@ function parseConfigFloat(val: unknown, fallback = 0): number {
 		return val;
 	}
 	if (typeof val === 'string' && val.trim() !== '') {
-		const parsed = parseFloat(val.trim().replace(',', '.'));
-		return Number.isFinite(parsed) ? parsed : fallback;
+		const trimmed = val.trim();
+		if (/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(trimmed)) {
+			const parsed = Number(trimmed.replace(',', '.'));
+			return Number.isFinite(parsed) ? parsed : fallback;
+		}
 	}
 	return fallback;
 }
@@ -313,7 +478,7 @@ function readFiniteStateNumber(state: ioBroker.State | null | undefined): number
  * @param config - Adapter-Konfiguration.
  * @returns Höchstalter in ms.
  */
-function getSensorMaxAgeMs(config: Record<string, any>): number {
+function getSensorMaxAgeMs(config: Record<string, unknown>): number {
 	const configuredSec = parseConfigFloat(config.pv_sensor_max_age_sec, NaN);
 	if (Number.isFinite(configuredSec) && configuredSec >= 5) {
 		return configuredSec * 1000;
@@ -322,34 +487,113 @@ function getSensorMaxAgeMs(config: Record<string, any>): number {
 }
 
 /**
- * Berechnet das effektive Alter eines Messwerts in Sekunden (oder null, falls noch nie empfangen).
+ * Berechnet das effektive Alter eines Messwerts in Sekunden (oder null ohne gültigen Zeitstempel).
  *
  * @param sample - Der gespeicherte Sensor-Sample.
  * @param now - Aktueller Zeitstempel (ms).
  * @returns Alter in Sekunden oder null.
  */
-function getSampleAgeSec(sample: SensorSample, now: number): number | null {
-	if (!sample.valid || sample.receivedAt <= 0) {
+function getSampleAgeSec(sample: InternalSensorSample, now: number): number | null {
+	if (sample.ts <= 0) {
 		return null;
 	}
-	const effectiveTs = sample.ts > 0 ? Math.min(sample.ts, sample.receivedAt) : sample.receivedAt;
+	const effectiveTs = sample.receivedAt > 0 ? Math.min(sample.ts, sample.receivedAt) : sample.ts;
 	return Math.max(0, Math.round((now - effectiveTs) / 1000));
 }
 
 /**
- * Prüft, ob ein Messwert gültig und innerhalb des erlaubten Altersfensters liegt.
+ * Prüft, ob ein Messwert gültig ist, einen gültigen Zeitstempel besitzt und innerhalb des Altersfensters liegt.
  *
  * @param sample - Der gespeicherte Sensor-Sample.
  * @param now - Aktueller Zeitstempel (ms).
  * @param maxAgeMs - Maximal zulässiges Alter (ms).
  * @returns true, wenn der Messwert gültig und frisch ist.
  */
-function isSampleFresh(sample: SensorSample, now: number, maxAgeMs: number): boolean {
-	if (!sample.valid || sample.receivedAt <= 0) {
+function isSampleFresh(sample: InternalSensorSample, now: number, maxAgeMs: number): boolean {
+	if (!sample.valid || sample.ts <= 0 || sample.receivedAt <= 0) {
 		return false;
 	}
-	const effectiveTs = sample.ts > 0 ? Math.min(sample.ts, sample.receivedAt) : sample.receivedAt;
+	const effectiveTs = Math.min(sample.ts, sample.receivedAt);
 	return now - effectiveTs <= maxAgeMs;
+}
+
+/**
+ * Erzeugt den strukturierten Einzelstatus (`PvSensorDetail`) für einen Sensor (inkl. Alter, Quelle und Qualität).
+ * Meldet veraltete Sensoren konsequent als `fresh: false` und `quality: 'stale'`.
+ *
+ * @param configured - Ob der Sensor konfiguriert ist.
+ * @param configuredOid - Konfigurierte Fremd-OID.
+ * @param sample - Interner Sensor-Cache-Eintrag.
+ * @param now - Referenzzeitpunkt in Unix-ms.
+ * @param maxAgeMs - Maximal zulässiges Alter in ms.
+ * @returns Strukturierter `PvSensorDetail`.
+ */
+function buildSensorDetail(
+	configured: boolean,
+	configuredOid: string,
+	sample: InternalSensorSample,
+	now: number,
+	maxAgeMs: number,
+): PvSensorDetail {
+	if (!configured) {
+		return {
+			configured: false,
+			source: null,
+			valueW: null,
+			valid: false,
+			fresh: false,
+			quality: 'unconfigured',
+			ageSec: null,
+			q: null,
+			stateTs: null,
+		};
+	}
+
+	const ageSec = getSampleAgeSec(sample, now);
+	const fresh = isSampleFresh(sample, now, maxAgeMs);
+	let quality: PvSensorQuality = sample.quality;
+	if (sample.valid && !fresh) {
+		quality = 'stale';
+	}
+
+	return {
+		configured: true,
+		source: sample.source || configuredOid || null,
+		valueW: sample.valid ? Math.round(sample.value) : null,
+		valid: sample.valid,
+		fresh,
+		quality,
+		ageSec,
+		q: sample.q,
+		stateTs: sample.ts > 0 ? sample.ts : null,
+	};
+}
+
+/**
+ * Formatiert einen prägnanten Grund für einen ungültigen oder veralteten Sensor.
+ *
+ * @param label - Sensorbezeichnung (z. B. `'grid feed-in'`).
+ * @param detail - Ausgewerteter `PvSensorDetail`.
+ * @param maxAgeSec - Maximales Messwertalter in Sekunden.
+ * @returns Lesbare Begründung.
+ */
+function describeSensorIssue(label: string, detail: PvSensorDetail, maxAgeSec: number): string {
+	switch (detail.quality) {
+		case 'deleted':
+			return `${label} state was deleted`;
+		case 'bad_quality':
+			return `${label} has bad ioBroker quality (q=${detail.q !== null ? `0x${detail.q.toString(16)}` : 'invalid'})`;
+		case 'missing_timestamp':
+			return `${label} is missing a valid timestamp`;
+		case 'future_timestamp':
+			return `${label} timestamp is in the future`;
+		case 'invalid_number':
+			return `${label} value is not a valid number`;
+		case 'stale':
+			return `${label} is stale (${detail.ageSec ?? '?'}s > ${maxAgeSec}s)`;
+		default:
+			return `${label} is unavailable`;
+	}
 }
 
 /**
@@ -365,7 +609,7 @@ function formatWattsText(watts: number, isDe: boolean): string {
 }
 
 /**
- * Formatiert Sekunden als MM:SS für Klartext-Erklärungen.
+ * Formatiert Sekunden als `MM:SS` für Klartext-Erklärungen.
  *
  * @param sec - Restzeit in Sekunden.
  * @returns Formatierter Zeit-String.
@@ -378,11 +622,11 @@ function formatDurationMmSs(sec: number): string {
 }
 
 /**
- * Formatiert einen Unix-Zeitstempel als lokale HH:MM-Uhrzeit.
+ * Formatiert einen Unix-Zeitstempel als lokale `HH:MM`-Uhrzeit.
  *
  * @param ts - Zeitstempel in ms.
- * @param isDe - true für de-DE Formatierung.
- * @returns Formatierte Uhrzeit oder '–'.
+ * @param isDe - true für `de-DE`-Formatierung.
+ * @returns Formatierte Uhrzeit oder `'–'`.
  */
 function formatClockTime(ts: number | null, isDe: boolean): string {
 	if (!ts) {
@@ -402,7 +646,11 @@ function formatClockTime(ts: number | null, isDe: boolean): string {
  */
 function clearStartTimer(adapter: LuxtronikAdapter, state: PvInstanceState): void {
 	if (state.pvStartTimer) {
-		adapter.clearTimeout(state.pvStartTimer);
+		try {
+			adapter.clearTimeout(state.pvStartTimer);
+		} catch {
+			// Adapter bereits im Shutdown
+		}
 		state.pvStartTimer = undefined;
 	}
 	state.pvStartTimerEndsAt = null;
@@ -416,7 +664,11 @@ function clearStartTimer(adapter: LuxtronikAdapter, state: PvInstanceState): voi
  */
 function clearStopTimer(adapter: LuxtronikAdapter, state: PvInstanceState): void {
 	if (state.pvStopTimer) {
-		adapter.clearTimeout(state.pvStopTimer);
+		try {
+			adapter.clearTimeout(state.pvStopTimer);
+		} catch {
+			// Adapter bereits im Shutdown
+		}
 		state.pvStopTimer = undefined;
 	}
 	state.pvStopTimerEndsAt = null;
@@ -430,20 +682,27 @@ function clearStopTimer(adapter: LuxtronikAdapter, state: PvInstanceState): void
 function stopFreshnessWatchdog(adapter: LuxtronikAdapter): void {
 	const state = getPvState(adapter);
 	if (state.pvWatchdogInterval) {
-		adapter.clearInterval(state.pvWatchdogInterval);
+		try {
+			adapter.clearInterval(state.pvWatchdogInterval);
+		} catch {
+			// Adapter bereits im Shutdown
+		}
 		state.pvWatchdogInterval = undefined;
 	}
 }
 
 /**
  * Startet oder stoppt den periodischen Frische-/Nacht-Watchdog bedarfsgerecht je Instanz.
- * Solange ein Boost oder Start-/Stop-Timer aktiv ist, prüft der Watchdog regelmäßig
- * Sensor-Frische und Nachtsperre — auch wenn sämtliche Sensorereignisse ausbleiben.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  */
 function syncFreshnessWatchdog(adapter: LuxtronikAdapter): void {
 	const state = getPvState(adapter);
+	if (state.shuttingDown) {
+		stopFreshnessWatchdog(adapter);
+		return;
+	}
+
 	const needsWatchdog =
 		state.pvIsBoostActive ||
 		state.pvWaitingForCycleEnd ||
@@ -452,10 +711,10 @@ function syncFreshnessWatchdog(adapter: LuxtronikAdapter): void {
 
 	if (needsWatchdog) {
 		if (!state.pvWatchdogInterval) {
-			const maxAgeMs = getSensorMaxAgeMs(adapter.config as Record<string, any>);
+			const maxAgeMs = getSensorMaxAgeMs(adapter.config);
 			const intervalMs = Math.min(MAX_WATCHDOG_INTERVAL_MS, Math.max(1000, Math.floor(maxAgeMs / 2)));
 			state.pvWatchdogInterval = adapter.setInterval(() => {
-				if (!adapter.config.pv_active) {
+				if (!adapter.config.pv_active || state.shuttingDown) {
 					stopFreshnessWatchdog(adapter);
 					return;
 				}
@@ -468,7 +727,7 @@ function syncFreshnessWatchdog(adapter: LuxtronikAdapter): void {
 }
 
 /**
- * Liefert das lokale Datum als YYYY-MM-DD String.
+ * Liefert das lokale Datum als `YYYY-MM-DD`-String.
  *
  * @param date - Zu formatierendes Datum.
  * @returns Lokaler Datums-Schlüssel.
@@ -535,10 +794,7 @@ function calculateSunEventTimestamp(date: Date, lat: number, lon: number, isSunr
 }
 
 /**
- * Ermittelt Sonnenstands-Details und den Sperrstatus für die PV-Steuerung:
- * - 'night': Zwischen Sonnenuntergang und Sonnenaufgang (inkl. 00:00..Sonnenaufgang) -> blockiert Starts & löst Notaus aus.
- * - 'cutoff': Im Pufferfenster vor Sonnenuntergang -> blockiert neue Boost-Starts, laufender Boost darf sauber auslaufen.
- * - 'none': Regulärer Tagesbetrieb.
+ * Ermittelt Sonnenstands-Details und den Sperrstatus für die PV-Steuerung.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  * @param logTransition - Schreibt bei Tageswechsel einen Hinweis ins Log.
@@ -596,94 +852,122 @@ function getSunBlockDetails(adapter: LuxtronikAdapter, logTransition = true): Su
 }
 
 /**
- * Berechnet den realen Netto-Überschuss (ohne WP) und den Gesamt-Überschuss (inkl. WP-Kompensation)
- * unter Berücksichtigung von Sensor-Gültigkeit und Messwert-Frische für diese Instanz.
+ * Berechnet den realen Netto-Überschuss (ohne WP) und den modellierten Gesamt-Überschuss (inkl. WP-Kompensation)
+ * unter strikter Berücksichtigung von Qualität (`q`), Löschung, Zeitstempeln und Messwert-Frische.
  *
  * @param state - Der PV-Instanzzustand.
  * @param config - Adapter-Konfiguration.
  * @param now - Aktueller Zeitstempel (ms).
- * @returns Vollständige Leistungs- und Frische-Bilanz.
+ * @returns Vollständige Leistungs- und Sensorqualitäts-Bilanz.
  */
-function computeSurplus(state: PvInstanceState, config: Record<string, any>, now = Date.now()): SurplusComputation {
+function computeSurplus(state: PvInstanceState, config: Record<string, unknown>, now = Date.now()): SurplusComputation {
 	const maxAgeMs = getSensorMaxAgeMs(config);
+	const maxAgeSec = Math.round(maxAgeMs / 1000);
 
-	const hasGridImportDp = Boolean(config.pv_grid_import_dp?.trim());
-	const hasBatteryDp = Boolean(config.pv_battery_active && config.pv_battery_dp?.trim());
-	const hasBatteryDischargeDp = Boolean(config.pv_battery_active && config.pv_battery_discharge_dp?.trim());
-	const hasWpPowerDp = Boolean(config.pv_wp_power_active && config.pv_wp_power_dp?.trim());
-	const hasProductionDp = Boolean(config.pv_production_dp?.trim());
+	const gridNetOid = asTrimmedString(config.pv_feed_in_dp);
+	const gridImportOid = asTrimmedString(config.pv_grid_import_dp);
+	const batteryActive = config.pv_battery_active === true;
+	const batteryNetOid = batteryActive ? asTrimmedString(config.pv_battery_dp) : '';
+	const batteryDischargeOid = batteryActive ? asTrimmedString(config.pv_battery_discharge_dp) : '';
+	const wpActive = config.pv_wp_power_active === true;
+	const wpPowerOid = wpActive ? asTrimmedString(config.pv_wp_power_dp) : '';
+	const productionOid = asTrimmedString(config.pv_production_dp);
 
-	const gridFresh = isSampleFresh(state.gridNetSample, now, maxAgeMs);
-	const gridAgeSec = getSampleAgeSec(state.gridNetSample, now);
+	const hasGridNetDp = gridNetOid !== '';
+	const hasGridImportDp = gridImportOid !== '';
+	const hasBatteryDp = batteryNetOid !== '';
+	const hasBatteryDischargeDp = batteryDischargeOid !== '';
+	const hasWpPowerDp = wpPowerOid !== '';
+	const hasProductionDp = productionOid !== '';
+
+	const gridNetDetail = buildSensorDetail(hasGridNetDp, gridNetOid, state.gridNetSample, now, maxAgeMs);
+	const gridImportDetail = buildSensorDetail(hasGridImportDp, gridImportOid, state.gridImportSample, now, maxAgeMs);
+	const batteryNetDetail = buildSensorDetail(hasBatteryDp, batteryNetOid, state.batteryNetSample, now, maxAgeMs);
+	const batteryDischargeDetail = buildSensorDetail(
+		hasBatteryDischargeDp,
+		batteryDischargeOid,
+		state.batteryDischargeSample,
+		now,
+		maxAgeMs,
+	);
+	const wpPowerDetail = buildSensorDetail(hasWpPowerDp, wpPowerOid, state.wpPowerSample, now, maxAgeMs);
+	const pvProductionDetail = buildSensorDetail(
+		hasProductionDp,
+		productionOid,
+		state.pvProductionSample,
+		now,
+		maxAgeMs,
+	);
+
+	// Stale Hilfssensoren werden NIEMALS als `fresh: true` gemeldet!
+	const gridFresh = hasGridNetDp && gridNetDetail.fresh && (!hasGridImportDp || gridImportDetail.fresh);
+	const batteryConfigured = hasBatteryDp || hasBatteryDischargeDp;
 	const batteryFresh =
-		!hasBatteryDp ||
-		(state.batteryNetSample.valid &&
-			(state.batteryNetSample.value <= 0 || isSampleFresh(state.batteryNetSample, now, maxAgeMs)));
-	const wpFresh =
-		!hasWpPowerDp ||
-		(state.wpPowerSample.valid &&
-			(state.wpPowerSample.value <= 0 || isSampleFresh(state.wpPowerSample, now, maxAgeMs)));
-	const productionFresh =
-		!hasProductionDp ||
-		(state.pvProductionSample.valid &&
-			(state.pvProductionSample.value <= 0 || isSampleFresh(state.pvProductionSample, now, maxAgeMs)));
+		!batteryConfigured ||
+		((!hasBatteryDp || batteryNetDetail.fresh) && (!hasBatteryDischargeDp || batteryDischargeDetail.fresh));
+	const wpFresh = !hasWpPowerDp || wpPowerDetail.fresh;
+	const productionFresh = !hasProductionDp || pvProductionDetail.fresh;
 
 	let mandatoryFresh = true;
-	let staleReason = '';
+	const issueReasons: string[] = [];
 
-	if (!gridFresh) {
+	if (!hasGridNetDp || !gridNetDetail.fresh) {
 		mandatoryFresh = false;
-		staleReason = state.gridNetSample.valid
-			? `grid feed-in value is stale (> ${Math.round(maxAgeMs / 1000)}s old)`
-			: 'grid feed-in value is unavailable/invalid';
-	} else if (hasGridImportDp && !state.gridImportSample.valid) {
+		issueReasons.push(describeSensorIssue('grid feed-in', gridNetDetail, maxAgeSec));
+	}
+	if (hasGridImportDp && !gridImportDetail.fresh) {
 		mandatoryFresh = false;
-		staleReason = 'grid import value is unavailable/invalid';
-	} else if (hasBatteryDp && !state.batteryNetSample.valid) {
+		issueReasons.push(describeSensorIssue('grid import', gridImportDetail, maxAgeSec));
+	}
+	if (hasBatteryDp && !batteryNetDetail.valid) {
 		mandatoryFresh = false;
-		staleReason = 'battery power value is unavailable/invalid';
-	} else if (hasBatteryDischargeDp && !state.batteryDischargeSample.valid) {
+		issueReasons.push(describeSensorIssue('battery power', batteryNetDetail, maxAgeSec));
+	}
+	if (hasBatteryDischargeDp && !batteryDischargeDetail.valid) {
 		mandatoryFresh = false;
-		staleReason = 'battery discharge value is unavailable/invalid';
-	} else if (hasWpPowerDp && !state.wpPowerSample.valid) {
+		issueReasons.push(describeSensorIssue('battery discharge', batteryDischargeDetail, maxAgeSec));
+	}
+	if (hasWpPowerDp && !wpPowerDetail.valid) {
 		mandatoryFresh = false;
-		staleReason = 'WP power value is unavailable/invalid';
+		issueReasons.push(describeSensorIssue('WP power', wpPowerDetail, maxAgeSec));
 	}
 
-	const gridNetW = gridFresh ? state.gridNetSample.value : 0;
-	const gridImportW = hasGridImportDp && state.gridImportSample.valid ? state.gridImportSample.value : 0;
+	const gridNetW = gridNetDetail.fresh ? state.gridNetSample.value : 0;
+	const gridImportW = hasGridImportDp && gridImportDetail.fresh ? state.gridImportSample.value : 0;
 
 	let batteryNetW = 0;
-	if (hasBatteryDp && state.batteryNetSample.valid) {
-		if (state.batteryNetSample.value > 0 && !isSampleFresh(state.batteryNetSample, now, maxAgeMs)) {
-			batteryNetW = 0;
-			if (!staleReason) {
-				staleReason = 'battery charge surplus value is stale';
-			}
+	if (hasBatteryDp && batteryNetDetail.valid) {
+		if (!batteryNetDetail.fresh) {
+			// Veraltete positive Ladeleistung nicht als frischen Überschuss werten; negative Entladung konservativ behalten
+			batteryNetW = state.batteryNetSample.value < 0 ? state.batteryNetSample.value : 0;
+			issueReasons.push(describeSensorIssue('battery power', batteryNetDetail, maxAgeSec));
 		} else {
 			batteryNetW = state.batteryNetSample.value;
 		}
 	}
-	const batteryDischargeW =
-		hasBatteryDischargeDp && state.batteryDischargeSample.valid ? state.batteryDischargeSample.value : 0;
+
+	let batteryDischargeW = 0;
+	if (hasBatteryDischargeDp && batteryDischargeDetail.valid) {
+		batteryDischargeW = state.batteryDischargeSample.value;
+		if (!batteryDischargeDetail.fresh) {
+			issueReasons.push(describeSensorIssue('battery discharge', batteryDischargeDetail, maxAgeSec));
+		}
+	}
 
 	let effectiveWpW = 0;
-	if (hasWpPowerDp && state.wpPowerSample.valid) {
-		if (state.wpPowerSample.value > 0 && !isSampleFresh(state.wpPowerSample, now, maxAgeMs)) {
+	if (hasWpPowerDp && wpPowerDetail.valid) {
+		if (!wpPowerDetail.fresh) {
+			// Veraltete WP-Leistung darf keinen Überschuss vortäuschen
 			effectiveWpW = 0;
-			if (!staleReason) {
-				staleReason = 'WP power compensation value is stale';
-			}
+			issueReasons.push(describeSensorIssue('WP power compensation', wpPowerDetail, maxAgeSec));
 		} else {
 			effectiveWpW = state.wpPowerSample.value;
 		}
 	}
 
-	// Reine optionale Anzeige-Telemetrie (beeinflusst die Überschussbilanz NICHT)
+	// Reine Anzeige-Telemetrie (beeinflusst die Überschussbilanz NICHT)
 	const pvProductionW =
-		hasProductionDp && state.pvProductionSample.valid
-			? Math.round(Math.max(0, state.pvProductionSample.value))
-			: null;
+		hasProductionDp && pvProductionDetail.fresh ? Math.round(Math.max(0, state.pvProductionSample.value)) : null;
 
 	const netGridW = Math.round(gridNetW - gridImportW);
 	const netBatteryW = Math.round(batteryNetW - batteryDischargeW);
@@ -702,15 +986,23 @@ function computeSurplus(state: PvInstanceState, config: Record<string, any>, now
 		realSurplusW,
 		totalSurplusW,
 		mandatoryFresh,
-		staleReason,
+		staleReason: issueReasons.join('; '),
 		gridFresh,
-		gridAgeSec,
-		batteryConfigured: hasBatteryDp || hasBatteryDischargeDp,
+		gridAgeSec: gridNetDetail.ageSec,
+		batteryConfigured,
 		batteryFresh,
 		wpConfigured: hasWpPowerDp,
 		wpFresh,
 		productionConfigured: hasProductionDp,
 		productionFresh,
+		details: {
+			gridNet: gridNetDetail,
+			gridImport: gridImportDetail,
+			batteryNet: batteryNetDetail,
+			batteryDischarge: batteryDischargeDetail,
+			wpPower: wpPowerDetail,
+			pvProduction: pvProductionDetail,
+		},
 	};
 }
 
@@ -724,28 +1016,46 @@ function computeSurplus(state: PvInstanceState, config: Record<string, any>, now
  * @returns true, wenn ein neuer Boost-Start plausibel ist.
  */
 function hasSufficientRealSurplusForStart(
-	config: Record<string, any>,
+	config: Record<string, unknown>,
 	realSurplusW: number,
 	effectiveWpW: number,
 ): boolean {
-	if (!config.pv_wp_power_active || effectiveWpW <= 0) {
+	if (config.pv_wp_power_active !== true || effectiveWpW <= 0) {
 		return true;
 	}
 	return realSurplusW >= MIN_REAL_SURPLUS_FOR_START_W;
 }
 
 /**
- * Erstellt den vollständigen, strukturierten PV-Cockpit-Snapshot inkl. Klartext-Erklärung.
+ * Liefert die Liste der aktuell fehlgeschlagenen Ziel-Parameter aus dem Instanzzustand.
+ *
+ * @param state - Der PV-Instanzzustand.
+ * @returns Array der betroffenen Parameter-Keys.
+ */
+function collectFailedTargets(state: PvInstanceState): string[] {
+	const failed: string[] = [];
+	if (state.wwTargetState === 'apply_failed' || state.wwTargetState === 'revert_failed') {
+		failed.push('temperature_hot_water_target');
+	}
+	if (state.hzTargetState === 'apply_failed' || state.hzTargetState === 'revert_failed') {
+		failed.push('heating_temperature');
+	}
+	return failed;
+}
+
+/**
+ * Erstellt den vollständigen, strukturierten PV-Cockpit-Snapshot inkl. Sensor-Details, Recovery-Status
+ * und transparenter Klartext-Erklärung der modellierten Leistungsbilanz.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
- * @returns Aktueller PV-Status-Snapshot.
+ * @returns Aktueller `PvStatusSnapshot`.
  */
 export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot {
-	const config = adapter.config as Record<string, any>;
+	const config = adapter.config;
 	const state = getPvState(adapter);
 	const now = Date.now();
 	const isDe = config.language === 'de';
-	const enabled = Boolean(config.pv_active && config.pv_feed_in_dp && String(config.pv_feed_in_dp).trim() !== '');
+	const enabled = Boolean(config.pv_active === true && asTrimmedString(config.pv_feed_in_dp) !== '');
 
 	const surplus = computeSurplus(state, config, now);
 	const sun = getSunBlockDetails(adapter, false);
@@ -763,7 +1073,7 @@ export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot
 	const baseHzK = state.originalHz ?? parseConfigFloat(config.sync_heating_temperature, 0);
 	const boostHzK = Math.max(0, parseConfigFloat(config.pv_boost_hz, 0));
 	const isShiHeatingOffset = Boolean(
-		config.modbus_active &&
+		config.modbus_active === true &&
 		adapter.modbusManager?.isAvailable &&
 		adapter.modbusManager.protocolVersion === 'shi' &&
 		config.sync_modbus_holding_23 === true,
@@ -780,6 +1090,33 @@ export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot
 			? Math.max(0, Math.round((state.pvStopTimerEndsAt - now) / 1000))
 			: 0;
 
+	const failedTargets = collectFailedTargets(state);
+	const partialActivation =
+		state.pvIsBoostActive &&
+		(state.activeBoostWwApplied || state.activeBoostHzApplied) &&
+		(state.wwTargetState === 'apply_failed' || state.hzTargetState === 'apply_failed');
+
+	const balanceParts: string[] = [
+		isDe ? `Netz ${formatWattsText(surplus.netGridW, true)}` : `Grid ${formatWattsText(surplus.netGridW, false)}`,
+	];
+	if (surplus.batteryConfigured) {
+		balanceParts.push(
+			isDe
+				? `Batterie ${formatWattsText(surplus.netBatteryW, true)}`
+				: `Battery ${formatWattsText(surplus.netBatteryW, false)}`,
+		);
+	}
+	if (surplus.wpConfigured) {
+		balanceParts.push(
+			isDe
+				? `WP-Kompensation ${formatWattsText(surplus.effectiveWpW, true)}`
+				: `WP compensation ${formatWattsText(surplus.effectiveWpW, false)}`,
+		);
+	}
+	const balanceNote = isDe
+		? `Modellierte Leistungsbilanz (${balanceParts.join(' + ')} = ${formatWattsText(surplus.totalSurplusW, true)}); stellt keine exakte physische Stromherkunft dar.`
+		: `Modeled power balance (${balanceParts.join(' + ')} = ${formatWattsText(surplus.totalSurplusW, false)}); does not represent exact physical electricity origin.`;
+
 	let phase: PvCockpitPhase = 'idle';
 	let explanation = '';
 
@@ -788,6 +1125,11 @@ export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot
 		explanation = isDe
 			? 'PV-Überschusssteuerung ist deaktiviert oder ohne Netz-Datenpunkt konfiguriert.'
 			: 'PV surplus management is disabled or missing a grid feed-in datapoint.';
+	} else if (state.recoveryRequired) {
+		phase = 'recovery_required';
+		explanation = isDe
+			? `Rücknahme unvollständig (${failedTargets.join(', ') || 'Ziel unbekannt'}): Bitte Regler-Sollwerte prüfen (${state.lastError ?? 'Schreibfehler'}).`
+			: `Revert incomplete (${failedTargets.join(', ') || 'unknown target'}): Please verify controller setpoints (${state.lastError ?? 'write error'}).`;
 	} else if (sun.status === 'night') {
 		phase = 'blocked_night';
 		const sunriseStr = formatClockTime(sun.sunriseTs, isDe);
@@ -825,15 +1167,20 @@ export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot
 				);
 			}
 			const detailStr = activeParts.length > 0 ? ` (${activeParts.join(', ')})` : '';
+			const partialNote = partialActivation
+				? isDe
+					? ` [Teilweise aktiv – fehlgeschlagen: ${failedTargets.join(', ')}]`
+					: ` [Partially active – failed: ${failedTargets.join(', ')}]`
+				: '';
 			explanation = isDe
-				? `PV-Boost aktiv bei ${formatWattsText(surplus.totalSurplusW, true)} Überschuss${detailStr}.`
-				: `PV boost active at ${formatWattsText(surplus.totalSurplusW, false)} surplus${detailStr}.`;
+				? `PV-Boost aktiv bei ${formatWattsText(surplus.totalSurplusW, true)} modelliertem Überschuss${detailStr}${partialNote}.`
+				: `PV boost active at ${formatWattsText(surplus.totalSurplusW, false)} modeled surplus${detailStr}${partialNote}.`;
 		}
 	} else if (!surplus.mandatoryFresh) {
 		phase = 'blocked_stale';
 		explanation = isDe
-			? `Boost gesperrt: Sensordaten fehlen oder sind veraltet (${surplus.staleReason}).`
-			: `Boost blocked: Sensor telemetry missing or stale (${surplus.staleReason}).`;
+			? `Boost gesperrt: Pflicht-Sensordaten fehlen, sind fehlerhaft oder veraltet (${surplus.staleReason}).`
+			: `Boost blocked: Mandatory sensor telemetry missing, bad quality, or stale (${surplus.staleReason}).`;
 	} else if (sun.status === 'cutoff') {
 		phase = 'blocked_cutoff';
 		const sunsetStr = formatClockTime(sun.sunsetTs, isDe);
@@ -843,27 +1190,29 @@ export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot
 	} else if (state.pvStartTimer) {
 		phase = 'waiting_start';
 		explanation = isDe
-			? `Boost startet in ${formatDurationMmSs(startRemainingSec)}: ${formatWattsText(surplus.totalSurplusW, true)} Überschuss (Schwelle ${formatWattsText(startW, true)}).`
-			: `Boost starting in ${formatDurationMmSs(startRemainingSec)}: ${formatWattsText(surplus.totalSurplusW, false)} surplus (threshold ${formatWattsText(startW, false)}).`;
+			? `Boost startet in ${formatDurationMmSs(startRemainingSec)}: ${formatWattsText(surplus.totalSurplusW, true)} modellierter Überschuss (Schwelle ${formatWattsText(startW, true)}).`
+			: `Boost starting in ${formatDurationMmSs(startRemainingSec)}: ${formatWattsText(surplus.totalSurplusW, false)} modeled surplus (threshold ${formatWattsText(startW, false)}).`;
 	} else if (
 		surplus.totalSurplusW >= startW &&
 		!hasSufficientRealSurplusForStart(config, surplus.realSurplusW, surplus.effectiveWpW)
 	) {
 		phase = 'idle';
 		explanation = isDe
-			? `Start geschützt: Echter Netto-Überschuss ${formatWattsText(surplus.realSurplusW, true)} < ${MIN_REAL_SURPLUS_FOR_START_W} W (WP-Anteil ${formatWattsText(surplus.effectiveWpW, true)}).`
-			: `Start guarded: Real net surplus ${formatWattsText(surplus.realSurplusW, false)} < ${MIN_REAL_SURPLUS_FOR_START_W} W (WP draw ${formatWattsText(surplus.effectiveWpW, false)}).`;
+			? `Start geschützt: Echter Netz-/Batterie-Überschuss ${formatWattsText(surplus.realSurplusW, true)} < ${MIN_REAL_SURPLUS_FOR_START_W} W (WP-Kompensation ${formatWattsText(surplus.effectiveWpW, true)}).`
+			: `Start guarded: Real net grid/battery surplus ${formatWattsText(surplus.realSurplusW, false)} < ${MIN_REAL_SURPLUS_FOR_START_W} W (WP compensation ${formatWattsText(surplus.effectiveWpW, false)}).`;
 	} else if (surplus.totalSurplusW > 0) {
 		phase = 'idle';
 		explanation = isDe
-			? `Boost wartet: ${formatWattsText(surplus.totalSurplusW, true)} Überschuss, benötigt werden ${formatWattsText(startW, true)}.`
-			: `Boost waiting: ${formatWattsText(surplus.totalSurplusW, false)} surplus, needs ${formatWattsText(startW, false)}.`;
+			? `Boost wartet: ${formatWattsText(surplus.totalSurplusW, true)} modellierter Überschuss, benötigt werden ${formatWattsText(startW, true)}.`
+			: `Boost waiting: ${formatWattsText(surplus.totalSurplusW, false)} modeled surplus, needs ${formatWattsText(startW, false)}.`;
 	} else {
 		phase = 'idle';
 		explanation = isDe
 			? `Kein PV-Überschuss (${formatWattsText(surplus.totalSurplusW, true)}): Benötigt werden ${formatWattsText(startW, true)}.`
 			: `No PV surplus (${formatWattsText(surplus.totalSurplusW, false)}): Needs ${formatWattsText(startW, false)}.`;
 	}
+
+	const priorityVal = asTrimmedString(config.pv_priority) || 'both';
 
 	return {
 		enabled,
@@ -881,6 +1230,7 @@ export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot
 			pvProductionW: surplus.pvProductionW,
 			realSurplusW: surplus.realSurplusW,
 			totalSurplusW: surplus.totalSurplusW,
+			balanceNote,
 		},
 		thresholds: {
 			startW,
@@ -898,9 +1248,12 @@ export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot
 		boost: {
 			active: state.pvIsBoostActive,
 			waitingForCycleEnd: state.pvWaitingForCycleEnd,
-			priority: String(config.pv_priority || 'both'),
+			priority: priorityVal,
 			wwApplied: state.activeBoostWwApplied,
 			hzApplied: state.activeBoostHzApplied,
+			wwState: state.wwTargetState,
+			hzState: state.hzTargetState,
+			partialActivation,
 			baseWwC,
 			boostWwK,
 			targetWwC,
@@ -920,9 +1273,17 @@ export function getPvStatusSnapshot(adapter: LuxtronikAdapter): PvStatusSnapshot
 			wpFresh: surplus.wpFresh,
 			productionConfigured: surplus.productionConfigured,
 			productionFresh: surplus.productionFresh,
+			details: surplus.details,
+		},
+		recovery: {
+			required: state.recoveryRequired,
+			partialBoost: partialActivation,
+			failedTargets,
+			since: state.recoverySince,
+			lastError: state.lastError,
 		},
 		sun: {
-			cutoffEnabled: Boolean(config.pv_sunset_cutoff_active),
+			cutoffEnabled: config.pv_sunset_cutoff_active === true,
 			bufferMin: sun.bufferMin,
 			status: sun.status,
 			sunriseTs: sun.sunriseTs,
@@ -946,7 +1307,6 @@ async function publishPvStatusSnapshot(adapter: LuxtronikAdapter): Promise<void>
 	try {
 		const state = getPvState(adapter);
 		const snapshot = getPvStatusSnapshot(adapter);
-		// Für die Diff-Prüfung volatile Zeitstempel ausblenden, um unnötige DB-Writes bei identischen Werten zu sparen
 		const { updatedAt: _ignoredTs, ...stablePayload } = snapshot;
 		const fingerprint = JSON.stringify(stablePayload);
 		if (state.lastStatusJson === fingerprint) {
@@ -961,11 +1321,84 @@ async function publishPvStatusSnapshot(adapter: LuxtronikAdapter): Promise<void>
 }
 
 /**
- * Aktualisiert den instanz-spezifischen Sensor-Cache für eine geänderte Fremd-ID (inkl. Invalidierung bei null/NaN).
+ * Validiert ein empfangenes ioBroker-State-Objekt streng nach B02:
+ * - `null`/`undefined` → `'deleted'`
+ * - `q !== 0` (z. B. `0x40`) → `'bad_quality'`
+ * - fehlender/ungültiger `ts <= 0` → `'missing_timestamp'`
+ * - Zukunfts-`ts` → `'future_timestamp'`
+ * - nicht-endlicher Zahlenwert → `'invalid_number'`
+ *
+ * @param target - Zu aktualisierender interner Sample-Eintrag.
+ * @param oid - Quell-OID des Sensors.
+ * @param stateObj - Empfangener ioBroker-State oder `null`/`undefined`.
+ * @param transform - Umrechnungsfunktion auf Watt inkl. Vorzeichenlogik.
+ */
+function applyValidatedSensorUpdate(
+	target: InternalSensorSample,
+	oid: string,
+	stateObj: ioBroker.State | null | undefined,
+	transform: (raw: number) => number,
+): void {
+	const now = Date.now();
+	target.source = oid;
+	target.receivedAt = now;
+
+	if (stateObj === null || stateObj === undefined) {
+		target.value = 0;
+		target.valid = false;
+		target.quality = 'deleted';
+		target.ts = 0;
+		target.q = null;
+		return;
+	}
+
+	const rawQ = stateObj.q;
+	target.q = typeof rawQ === 'number' && Number.isFinite(rawQ) ? rawQ : null;
+
+	const rawTs = stateObj.ts;
+	const hasValidTs = typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs > 0;
+	target.ts = hasValidTs ? rawTs : 0;
+
+	if (rawQ !== undefined && (typeof rawQ !== 'number' || !Number.isFinite(rawQ) || rawQ !== 0)) {
+		target.value = 0;
+		target.valid = false;
+		target.quality = 'bad_quality';
+		return;
+	}
+
+	if (!hasValidTs) {
+		target.value = 0;
+		target.valid = false;
+		target.quality = 'missing_timestamp';
+		return;
+	}
+
+	if (rawTs > now + MAX_FUTURE_TIMESTAMP_SKEW_MS) {
+		target.value = 0;
+		target.valid = false;
+		target.quality = 'future_timestamp';
+		return;
+	}
+
+	const baseValue = parseConfigFloat(stateObj.val, NaN);
+	if (!Number.isFinite(baseValue)) {
+		target.value = 0;
+		target.valid = false;
+		target.quality = 'invalid_number';
+		return;
+	}
+
+	target.value = transform(baseValue);
+	target.valid = true;
+	target.quality = 'ok';
+}
+
+/**
+ * Aktualisiert den instanz-spezifischen Sensor-Cache für eine geänderte oder gelöschte Fremd-ID (B02-Fix).
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  * @param id - Die ID (OID) des geänderten Datenpunkts.
- * @param stateObj - Das neue ioBroker State-Objekt.
+ * @param stateObj - Das neue ioBroker-State-Objekt oder `null`/`undefined` bei Löschung.
  * @returns true, wenn die ID einem konfigurierten PV-Sensor dieser Instanz entspricht.
  */
 function updateSensorCache(
@@ -973,111 +1406,86 @@ function updateSensorCache(
 	id: string,
 	stateObj: ioBroker.State | null | undefined,
 ): boolean {
-	const config = adapter.config as Record<string, any>;
-	if (!config.pv_active) {
+	const config = adapter.config;
+	if (config.pv_active !== true) {
 		return false;
 	}
 
-	const isGridDp = id === config.pv_feed_in_dp?.trim();
-	const isGridImportDp = Boolean(config.pv_grid_import_dp?.trim()) && id === config.pv_grid_import_dp.trim();
-	const isBatteryDp = config.pv_battery_active && id === config.pv_battery_dp?.trim();
-	const isBatteryDischargeDp =
-		config.pv_battery_active &&
-		Boolean(config.pv_battery_discharge_dp?.trim()) &&
-		id === config.pv_battery_discharge_dp.trim();
-	const isWpPowerDp = config.pv_wp_power_active && id === config.pv_wp_power_dp?.trim();
-	const isProductionDp = Boolean(config.pv_production_dp?.trim()) && id === config.pv_production_dp.trim();
+	const gridDp = asTrimmedString(config.pv_feed_in_dp);
+	const gridImpDp = asTrimmedString(config.pv_grid_import_dp);
+	const batActive = config.pv_battery_active === true;
+	const batDp = batActive ? asTrimmedString(config.pv_battery_dp) : '';
+	const batDisDp = batActive ? asTrimmedString(config.pv_battery_discharge_dp) : '';
+	const wpActive = config.pv_wp_power_active === true;
+	const wpDp = wpActive ? asTrimmedString(config.pv_wp_power_dp) : '';
+	const prodDp = asTrimmedString(config.pv_production_dp);
+
+	const isGridDp = gridDp !== '' && id === gridDp;
+	const isGridImportDp = gridImpDp !== '' && id === gridImpDp;
+	const isBatteryDp = batDp !== '' && id === batDp;
+	const isBatteryDischargeDp = batDisDp !== '' && id === batDisDp;
+	const isWpPowerDp = wpDp !== '' && id === wpDp;
+	const isProductionDp = prodDp !== '' && id === prodDp;
 
 	if (!isGridDp && !isGridImportDp && !isBatteryDp && !isBatteryDischargeDp && !isWpPowerDp && !isProductionDp) {
 		return false;
 	}
 
 	const pvState = getPvState(adapter);
-	const now = Date.now();
-	const stateTs =
-		stateObj && typeof stateObj.ts === 'number' && Number.isFinite(stateObj.ts) && stateObj.ts > 0
-			? stateObj.ts
-			: now;
-	const baseValue = stateObj ? parseConfigFloat(stateObj.val, NaN) : NaN;
-	const isValidNum = Number.isFinite(baseValue);
-
-	const writeInvalid = (target: SensorSample): void => {
-		target.value = 0;
-		target.valid = false;
-		target.ts = stateTs;
-		target.receivedAt = now;
-	};
-
-	const writeValid = (target: SensorSample, val: number): void => {
-		target.value = val;
-		target.valid = true;
-		target.ts = stateTs;
-		target.receivedAt = now;
-	};
 
 	if (isGridDp) {
-		if (!isValidNum) {
-			writeInvalid(pvState.gridNetSample);
-		} else {
+		applyValidatedSensorUpdate(pvState.gridNetSample, id, stateObj, baseValue => {
 			const watts = config.pv_feed_in_unit === 'kW' ? baseValue * 1000 : baseValue;
-			writeValid(pvState.gridNetSample, config.pv_feed_in_sign === 'negative' ? -watts : watts);
-		}
+			return config.pv_feed_in_sign === 'negative' ? -watts : watts;
+		});
 	}
 	if (isGridImportDp) {
-		if (!isValidNum) {
-			writeInvalid(pvState.gridImportSample);
-		} else {
+		applyValidatedSensorUpdate(pvState.gridImportSample, id, stateObj, baseValue => {
 			const watts = config.pv_feed_in_unit === 'kW' ? baseValue * 1000 : baseValue;
-			writeValid(pvState.gridImportSample, Math.abs(watts));
-		}
+			return Math.abs(watts);
+		});
 	}
-
 	if (isBatteryDp) {
-		if (!isValidNum) {
-			writeInvalid(pvState.batteryNetSample);
-		} else {
+		applyValidatedSensorUpdate(pvState.batteryNetSample, id, stateObj, baseValue => {
 			const watts = config.pv_battery_unit === 'kW' ? baseValue * 1000 : baseValue;
-			writeValid(pvState.batteryNetSample, config.pv_battery_sign === 'negative' ? -watts : watts);
-		}
+			return config.pv_battery_sign === 'negative' ? -watts : watts;
+		});
 	}
 	if (isBatteryDischargeDp) {
-		if (!isValidNum) {
-			writeInvalid(pvState.batteryDischargeSample);
-		} else {
+		applyValidatedSensorUpdate(pvState.batteryDischargeSample, id, stateObj, baseValue => {
 			const watts = config.pv_battery_unit === 'kW' ? baseValue * 1000 : baseValue;
-			writeValid(pvState.batteryDischargeSample, Math.abs(watts));
-		}
+			return Math.abs(watts);
+		});
 	}
-
 	if (isWpPowerDp) {
-		if (!isValidNum) {
-			writeInvalid(pvState.wpPowerSample);
-		} else {
+		applyValidatedSensorUpdate(pvState.wpPowerSample, id, stateObj, baseValue => {
 			const watts = config.pv_wp_power_unit === 'kW' ? baseValue * 1000 : baseValue;
-			writeValid(pvState.wpPowerSample, watts > 0 ? watts : 0);
-		}
+			return watts > 0 ? watts : 0;
+		});
 	}
-
 	if (isProductionDp) {
-		if (!isValidNum) {
-			writeInvalid(pvState.pvProductionSample);
-		} else {
+		applyValidatedSensorUpdate(pvState.pvProductionSample, id, stateObj, baseValue => {
 			const watts = config.pv_production_unit === 'kW' ? baseValue * 1000 : baseValue;
-			writeValid(pvState.pvProductionSample, watts > 0 ? watts : 0);
-		}
+			return watts > 0 ? watts : 0;
+		});
 	}
 
 	return true;
 }
 
 /**
- * Bewertet die aktuellen zwischengespeicherten PV-Sensordaten gegen Start-/Stopp-Schwellen, Frische und Nachtsperre.
+ * Bewertet die aktuellen zwischengespeicherten PV-Sensordaten gegen Start-/Stopp-Schwellen,
+ * Sensorqualität/-frische (B02) und Nachtsperre.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  */
 function processSurplusThresholds(adapter: LuxtronikAdapter): void {
-	const config = adapter.config as Record<string, any>;
 	const state = getPvState(adapter);
+	if (state.shuttingDown) {
+		return;
+	}
+
+	const config = adapter.config;
 	const now = Date.now();
 	const sunBlock = getSunBlockDetails(adapter, true).status;
 
@@ -1108,14 +1516,16 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 	);
 	const thresholdStart = parseConfigFloat(config.pv_threshold_start, 2000);
 	const thresholdStop = parseConfigFloat(config.pv_threshold_stop, 0);
-	const delayStartMs = Math.max(0, parseConfigFloat(config.pv_delay_start, 5)) * 60000;
-	const delayStopMs = Math.max(0, parseConfigFloat(config.pv_delay_stop, 10)) * 60000;
+	const delayStartMin = Math.max(0, parseConfigFloat(config.pv_delay_start, 5));
+	const delayStopMin = Math.max(0, parseConfigFloat(config.pv_delay_stop, 10));
+	const delayStartMs = delayStartMin * 60000;
+	const delayStopMs = delayStopMin * 60000;
 
-	// Fehlende oder veraltete Pflicht-Sensordaten: Start-Timer sofort abbrechen, bei aktivem Boost Stop-Timer anstoßen
+	// B02-Fix: Fehlende, gelöschte, fehlerhafte (q != 0) oder veraltete Pflicht-Sensordaten brechen Start-Timer SOFORT ab
 	if (!mandatoryFresh) {
 		if (state.pvStartTimer) {
 			clearStartTimer(adapter, state);
-			writeLog(`[PV] Start timer cancelled: ${staleReason}.`, 'warn', adapter);
+			writeLog(`[PV] Start timer cancelled immediately: ${staleReason}.`, 'warn', adapter);
 		} else if (now - state.lastStaleWarnTs > 60000) {
 			state.lastStaleWarnTs = now;
 			writeLog(`[PV] Blocking PV boost evaluation: ${staleReason}.`, 'debug', adapter);
@@ -1123,7 +1533,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 
 		if (state.pvIsBoostActive && !state.pvStopTimer && !state.pvWaitingForCycleEnd && !state.deactivatingPromise) {
 			writeLog(
-				`[PV] Mandatory PV telemetry unavailable/stale (${staleReason}). Starting ${config.pv_delay_stop} min deactivation timer.`,
+				`[PV] Mandatory PV telemetry unavailable/invalid/stale (${staleReason}). Starting ${delayStopMin} min deactivation timer.`,
 				'warn',
 				adapter,
 			);
@@ -1172,7 +1582,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 
 			if (!state.pvStartTimer) {
 				writeLog(
-					`[PV] Surplus of ${totalSurplusW} W (net: ${realSurplusW} W, WP: ${Math.round(effectiveWpW)} W) exceeds start threshold (${thresholdStart} W). Starting ${config.pv_delay_start} min activation timer.`,
+					`[PV] Modeled surplus of ${totalSurplusW} W (net grid+battery: ${realSurplusW} W, WP comp: ${Math.round(effectiveWpW)} W) exceeds start threshold (${thresholdStart} W). Starting ${delayStartMin} min activation timer.`,
 					'info',
 					adapter,
 				);
@@ -1188,7 +1598,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 		if (state.pvStartTimer) {
 			clearStartTimer(adapter, state);
 			writeLog(
-				`[PV] Surplus dropped to ${totalSurplusW} W (<= ${thresholdStop} W). Start timer cancelled.`,
+				`[PV] Modeled surplus dropped to ${totalSurplusW} W (<= ${thresholdStop} W). Start timer cancelled.`,
 				'debug',
 				adapter,
 			);
@@ -1196,7 +1606,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 
 		if (state.pvIsBoostActive && !state.pvStopTimer && !state.pvWaitingForCycleEnd && !state.deactivatingPromise) {
 			writeLog(
-				`[PV] Surplus dropped to ${totalSurplusW} W (<= stop threshold ${thresholdStop} W). Starting ${config.pv_delay_stop} min deactivation timer.`,
+				`[PV] Modeled surplus dropped to ${totalSurplusW} W (<= stop threshold ${thresholdStop} W). Starting ${delayStopMin} min deactivation timer.`,
 				'info',
 				adapter,
 			);
@@ -1206,12 +1616,11 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 			}, delayStopMs);
 		}
 	} else {
-		// Grauzone (zwischen thresholdStop und thresholdStart):
-		// Nur den Start-Timer abbrechen; laufenden Stop-Timer nicht abbrechen.
+		// Grauzone (zwischen thresholdStop und thresholdStart): Start-Timer abbrechen, Stop-Timer weiterlaufen lassen
 		if (state.pvStartTimer) {
 			clearStartTimer(adapter, state);
 			writeLog(
-				`[PV] Surplus ${totalSurplusW} W is below start threshold. Start timer cancelled.`,
+				`[PV] Modeled surplus ${totalSurplusW} W is below start threshold. Start timer cancelled.`,
 				'debug',
 				adapter,
 			);
@@ -1227,7 +1636,7 @@ function processSurplusThresholds(adapter: LuxtronikAdapter): void {
 
 /**
  * Ermittelt die tatsächliche laufende Verdichter-Zeit in Minuten (statt nur die letzte Modus-Änderung).
- * Bevorzugt Time_WPein_akt aus dem Regler, gefolgt vom Einschaltzeitpunkt von VD1out.
+ * Bevorzugt `Time_WPein_akt` aus dem Regler, gefolgt vom Einschaltzeitpunkt von `VD1out`.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  * @returns Objekt mit Verdichterstatus und Laufzeit in Minuten (null falls unbekannt).
@@ -1241,12 +1650,9 @@ async function getCompressorRuntimeInfo(
 	]);
 
 	const hasVd1 = vd1State !== null && vd1State !== undefined && vd1State.val !== null && vd1State.val !== undefined;
+	const vd1Str = hasVd1 ? String(vd1State.val).trim().toLowerCase() : '';
 	const vd1Active = hasVd1
-		? vd1State.val === true ||
-			vd1State.val === 1 ||
-			String(vd1State.val).trim().toLowerCase() === 'true' ||
-			String(vd1State.val).trim() === '1' ||
-			String(vd1State.val).trim().toLowerCase() === 'ein'
+		? vd1State.val === true || vd1State.val === 1 || vd1Str === 'true' || vd1Str === '1' || vd1Str === 'ein'
 		: false;
 
 	if (hasVd1 && !vd1Active) {
@@ -1274,6 +1680,7 @@ async function getCompressorRuntimeInfo(
 
 /**
  * Führt einen einzelnen Auswertungsdurchlauf für die Prioritäts- und Sollwertsteuerung aus.
+ * Hält teilweise angewendete WW-/Heizungs-Boosts und fehlgeschlagene Rücknahmen getrennt sichtbar.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  * @param state - Der isolierte PV-Instanzzustand.
@@ -1284,8 +1691,12 @@ async function runSinglePvEvaluation(
 	state: PvInstanceState,
 	forceReapply: boolean,
 ): Promise<void> {
-	const config = adapter.config as Record<string, any>;
-	const priority = config.pv_priority || 'both';
+	if (state.shuttingDown) {
+		return;
+	}
+
+	const config = adapter.config;
+	const priority = asTrimmedString(config.pv_priority) || 'both';
 
 	const boostWwAmount = Math.max(0, parseConfigFloat(config.pv_boost_ww, 0));
 	const boostHzAmount = Math.max(0, parseConfigFloat(config.pv_boost_hz, 0));
@@ -1307,6 +1718,10 @@ async function runSinglePvEvaluation(
 			adapter.getStateAsync(getDpPath('thresholdHeatingLimit')),
 		]);
 
+	if (state.shuttingDown) {
+		return;
+	}
+
 	const wwIst = readFiniteStateNumber(wwIstState);
 	const rlIst = readFiniteStateNumber(rlIstState);
 	const rlSoll = readFiniteStateNumber(rlSollState);
@@ -1314,19 +1729,20 @@ async function runSinglePvEvaluation(
 	const mittelTemp = readFiniteStateNumber(mittelTempState);
 	const threshLimit = readFiniteStateNumber(threshLimitState);
 
+	const hzLimitStr =
+		hzLimitState?.val !== null && hzLimitState?.val !== undefined
+			? String(hzLimitState.val).trim().toLowerCase()
+			: '';
 	const isHeatingLimitEnabled =
-		hzLimitState?.val === 1 ||
-		hzLimitState?.val === true ||
-		String(hzLimitState?.val) === '1' ||
-		String(hzLimitState?.val).toLowerCase() === 'true';
+		hzLimitState?.val === 1 || hzLimitState?.val === true || hzLimitStr === '1' || hzLimitStr === 'true';
 	const heatingBlockedByLimit =
 		isHeatingLimitEnabled && mittelTemp !== null && threshLimit !== null && mittelTemp >= threshLimit;
 
 	const usesModbusWw = Boolean(
-		config.modbus_active && adapter.modbusManager?.isAvailable && config.sync_modbus_holding_5 === true,
+		config.modbus_active === true && adapter.modbusManager?.isAvailable && config.sync_modbus_holding_5 === true,
 	);
 	const usesModbusHz = Boolean(
-		config.modbus_active && adapter.modbusManager?.isAvailable && config.sync_modbus_holding_23 === true,
+		config.modbus_active === true && adapter.modbusManager?.isAvailable && config.sync_modbus_holding_23 === true,
 	);
 	const isShiHeatingOffset = Boolean(usesModbusHz && adapter.modbusManager?.protocolVersion === 'shi');
 	const maxHzOffset = isShiHeatingOffset ? 10.0 : 5.0;
@@ -1352,12 +1768,12 @@ async function runSinglePvEvaluation(
 	let shouldBoostWw = false;
 	let shouldBoostHz = false;
 
-	if (priority === 'ww') {
+	if (priority === 'ww' || priority === 'hotwater') {
 		shouldBoostWw = true;
 		if (isWwFull || state.activeBoostHzApplied) {
 			shouldBoostHz = true;
 		}
-	} else if (priority === 'hz') {
+	} else if (priority === 'hz' || priority === 'heating') {
 		shouldBoostHz = true;
 		if (isHzFull || state.activeBoostWwApplied) {
 			shouldBoostWw = true;
@@ -1370,11 +1786,12 @@ async function runSinglePvEvaluation(
 	let writeError: Error | null = null;
 	const isSim = isSimulationMode(adapter);
 
-	// 1. Warmwasser-Sollwert anwenden oder zurücksetzen (Statusflag erst NACH bestätigtem Write ändern)
+	// 1. Warmwasser-Sollwert anwenden oder zurücksetzen
 	if (shouldBoostWw && boostWwAmount > 0 && clampedWwTarget !== null) {
 		if (!state.activeBoostWwApplied || forceReapply) {
 			try {
 				await adapter.syncConfigValue('temperature_hot_water_target', clampedWwTarget);
+				state.wwTargetState = 'applied';
 				if (!state.activeBoostWwApplied) {
 					state.activeBoostWwApplied = true;
 					writeLog(
@@ -1398,25 +1815,35 @@ async function runSinglePvEvaluation(
 				}
 			} catch (err: unknown) {
 				const errObj = err instanceof Error ? err : new Error(String(err));
+				state.wwTargetState = 'apply_failed';
+				state.lastError = errObj.message;
 				writeError = writeError ?? errObj;
 				writeLog(`[PV] Failed to apply Hot Water boost: ${errObj.message}`, 'error', adapter);
 			}
 		}
-	} else if ((state.activeBoostWwApplied || forceReapply) && state.originalWw !== null) {
+	} else if (
+		(state.activeBoostWwApplied || state.wwTargetState === 'revert_failed' || forceReapply) &&
+		state.originalWw !== null
+	) {
 		try {
 			await adapter.syncConfigValue('temperature_hot_water_target', state.originalWw);
+			state.wwTargetState = 'inactive';
 			if (state.activeBoostWwApplied) {
 				state.activeBoostWwApplied = false;
-				writeLog(`[PV] Priority logic: Target reached. Revoking Hot Water boost.`, 'info', adapter);
+				writeLog('[PV] Priority logic: Target reached. Revoking Hot Water boost.', 'info', adapter);
 			}
 		} catch (err: unknown) {
 			const errObj = err instanceof Error ? err : new Error(String(err));
+			state.wwTargetState = 'revert_failed';
+			state.recoveryRequired = true;
+			state.recoverySince = state.recoverySince ?? Date.now();
+			state.lastError = errObj.message;
 			writeError = writeError ?? errObj;
 			writeLog(`[PV] Failed to revoke Hot Water boost: ${errObj.message}`, 'error', adapter);
 		}
 	}
 
-	// 2. Heizungs-Offset anwenden oder zurücksetzen (Statusflag erst NACH bestätigtem Write ändern)
+	// 2. Heizungs-Offset anwenden oder zurücksetzen
 	if (shouldBoostHz && boostHzAmount > 0 && clampedHzTarget !== null) {
 		if (!state.activeBoostHzApplied || forceReapply) {
 			if (adapter.forcedHeatingBoostActive) {
@@ -1428,6 +1855,7 @@ async function runSinglePvEvaluation(
 			} else {
 				try {
 					await adapter.syncConfigValue('heating_temperature', clampedHzTarget);
+					state.hzTargetState = 'applied';
 					if (!state.activeBoostHzApplied) {
 						state.activeBoostHzApplied = true;
 						writeLog(
@@ -1451,28 +1879,47 @@ async function runSinglePvEvaluation(
 					}
 				} catch (err: unknown) {
 					const errObj = err instanceof Error ? err : new Error(String(err));
+					state.hzTargetState = 'apply_failed';
+					state.lastError = errObj.message;
 					writeError = writeError ?? errObj;
 					writeLog(`[PV] Failed to apply Heating boost: ${errObj.message}`, 'error', adapter);
 				}
 			}
 		}
-	} else if ((state.activeBoostHzApplied || forceReapply) && state.originalHz !== null) {
+	} else if (
+		(state.activeBoostHzApplied || state.hzTargetState === 'revert_failed' || forceReapply) &&
+		state.originalHz !== null
+	) {
 		if (!adapter.forcedHeatingBoostActive) {
 			try {
 				await adapter.syncConfigValue('heating_temperature', state.originalHz);
+				state.hzTargetState = 'inactive';
 				if (state.activeBoostHzApplied) {
 					state.activeBoostHzApplied = false;
-					writeLog(`[PV] Priority logic: Target reached. Revoking Heating boost.`, 'info', adapter);
+					writeLog('[PV] Priority logic: Target reached. Revoking Heating boost.', 'info', adapter);
 				}
 			} catch (err: unknown) {
 				const errObj = err instanceof Error ? err : new Error(String(err));
+				state.hzTargetState = 'revert_failed';
+				state.recoveryRequired = true;
+				state.recoverySince = state.recoverySince ?? Date.now();
+				state.lastError = errObj.message;
 				writeError = writeError ?? errObj;
 				writeLog(`[PV] Failed to revoke Heating boost: ${errObj.message}`, 'error', adapter);
 			}
 		} else if (state.activeBoostHzApplied) {
 			state.activeBoostHzApplied = false;
-			writeLog(`[PV] Priority logic: Target reached. Revoking Heating boost.`, 'info', adapter);
+			state.hzTargetState = 'inactive';
+			writeLog('[PV] Priority logic: Target reached. Revoking Heating boost.', 'info', adapter);
 		}
+	}
+
+	if (state.wwTargetState !== 'revert_failed' && state.hzTargetState !== 'revert_failed') {
+		state.recoveryRequired = false;
+		state.recoverySince = null;
+	}
+	if (!writeError && state.wwTargetState !== 'apply_failed' && state.hzTargetState !== 'apply_failed') {
+		state.lastError = null;
 	}
 
 	await publishPvStatusSnapshot(adapter);
@@ -1483,8 +1930,42 @@ async function runSinglePvEvaluation(
 }
 
 // =========================================================
-// MAIN LOGIC
+// MAIN LOGIC & SHUTDOWN CONTROL
 // =========================================================
+
+/**
+ * Sperrt neue PV-Auswertungen, Start-/Stopp-Timer und Watchdogs beim Adapter-Shutdown.
+ *
+ * @param adapter - Die beendete Adapter-Instanz.
+ */
+export function preparePvShutdown(adapter: LuxtronikAdapter): void {
+	const state = pvStates.get(adapter);
+	if (!state) {
+		return;
+	}
+	state.shuttingDown = true;
+	clearStartTimer(adapter, state);
+	clearStopTimer(adapter, state);
+	stopFreshnessWatchdog(adapter);
+
+	if (state.pendingEvalDeferred) {
+		state.pendingEvalDeferred.resolve();
+		state.pendingEvalDeferred = null;
+		state.pendingForceReapply = false;
+	}
+}
+
+/**
+ * Hebt eine vorherige PV-Shutdown-Sperre beim Neustart wieder auf.
+ *
+ * @param adapter - Die startende Adapter-Instanz.
+ */
+export function resetPvShutdownState(adapter: LuxtronikAdapter): void {
+	const state = pvStates.get(adapter);
+	if (state) {
+		state.shuttingDown = false;
+	}
+}
 
 /**
  * Initialisiert die PV-Überwachung für diese Adapter-Instanz, abonniert Fremd-Datenpunkte
@@ -1494,6 +1975,7 @@ async function runSinglePvEvaluation(
  */
 export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void> {
 	const state = getPvState(adapter);
+	state.shuttingDown = false;
 	clearStartTimer(adapter, state);
 	clearStopTimer(adapter, state);
 	stopFreshnessWatchdog(adapter);
@@ -1504,8 +1986,9 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 		state.pendingForceReapply = false;
 	}
 
-	const config = adapter.config as Record<string, any>;
-	if (!config.pv_active || !config.pv_feed_in_dp || String(config.pv_feed_in_dp).trim() === '') {
+	const config = adapter.config;
+	const gridDp = asTrimmedString(config.pv_feed_in_dp);
+	if (config.pv_active !== true || gridDp === '') {
 		writeLog('[PV] PV surplus management is disabled or no valid datapoint provided.', 'debug', adapter);
 		await publishPvStatusSnapshot(adapter);
 		return;
@@ -1517,7 +2000,7 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 	state.lastStaleWarnTs = 0;
 	state.lastStatusJson = '';
 
-	if (config.pv_sunset_cutoff_active) {
+	if (config.pv_sunset_cutoff_active === true) {
 		try {
 			const sysConfig = await adapter.getForeignObjectAsync('system.config');
 			const sysCommon = sysConfig?.common as Record<string, unknown> | undefined;
@@ -1561,7 +2044,13 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 		state.pvWaitingForCycleEnd = false;
 		state.activeBoostWwApplied = false;
 		state.activeBoostHzApplied = false;
+		state.wwTargetState = 'inactive';
+		state.hzTargetState = 'inactive';
+		state.recoveryRequired = false;
+		state.recoverySince = null;
+		state.lastError = null;
 		state.isEvaluatingPv = false;
+		state.inFlightEvalPromise = null;
 		state.deactivatingPromise = null;
 		state.pendingEvalDeferred = null;
 		state.pendingForceReapply = false;
@@ -1584,16 +2073,26 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 			);
 			try {
 				await adapter.syncConfigValue('temperature_hot_water_target', defaultWw);
+				state.wwTargetState = 'inactive';
 			} catch (recErr: unknown) {
 				recoveryComplete = false;
 				const msg = recErr instanceof Error ? recErr.message : String(recErr);
+				state.wwTargetState = 'revert_failed';
+				state.recoveryRequired = true;
+				state.recoverySince = state.recoverySince ?? Date.now();
+				state.lastError = msg;
 				writeLog(`[PV] Failed to restore hot water baseline after restart: ${msg}`, 'error', adapter);
 			}
 			try {
 				await adapter.syncConfigValue('heating_temperature', defaultHz);
+				state.hzTargetState = 'inactive';
 			} catch (recErr: unknown) {
 				recoveryComplete = false;
 				const msg = recErr instanceof Error ? recErr.message : String(recErr);
+				state.hzTargetState = 'revert_failed';
+				state.recoveryRequired = true;
+				state.recoverySince = state.recoverySince ?? Date.now();
+				state.lastError = state.lastError ?? msg;
 				writeLog(`[PV] Failed to restore heating offset baseline after restart: ${msg}`, 'error', adapter);
 			}
 		}
@@ -1609,38 +2108,33 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 
 		const sensorIdsToSeed: string[] = [];
 
-		const gridDp = String(config.pv_feed_in_dp).trim();
 		await adapter.subscribeForeignStatesAsync(gridDp);
 		sensorIdsToSeed.push(gridDp);
 		writeLog(`[PV] Initialized PV management. Subscribed to grid feed-in: ${gridDp}`, 'info', adapter);
 
-		if (config.pv_grid_import_dp && String(config.pv_grid_import_dp).trim() !== '') {
-			const gridImpDp = String(config.pv_grid_import_dp).trim();
+		const gridImpDp = asTrimmedString(config.pv_grid_import_dp);
+		if (gridImpDp !== '') {
 			await adapter.subscribeForeignStatesAsync(gridImpDp);
 			sensorIdsToSeed.push(gridImpDp);
 			writeLog(`[PV] Subscribed to separate grid import datapoint: ${gridImpDp}`, 'info', adapter);
 		}
 
-		if (config.pv_battery_active && config.pv_battery_dp && String(config.pv_battery_dp).trim() !== '') {
-			const batDp = String(config.pv_battery_dp).trim();
+		const batDp = config.pv_battery_active === true ? asTrimmedString(config.pv_battery_dp) : '';
+		if (batDp !== '') {
 			await adapter.subscribeForeignStatesAsync(batDp);
 			sensorIdsToSeed.push(batDp);
 			writeLog(`[PV] Battery prioritization active. Subscribed to battery datapoint: ${batDp}`, 'info', adapter);
 		}
 
-		if (
-			config.pv_battery_active &&
-			config.pv_battery_discharge_dp &&
-			String(config.pv_battery_discharge_dp).trim() !== ''
-		) {
-			const batDisDp = String(config.pv_battery_discharge_dp).trim();
+		const batDisDp = config.pv_battery_active === true ? asTrimmedString(config.pv_battery_discharge_dp) : '';
+		if (batDisDp !== '') {
 			await adapter.subscribeForeignStatesAsync(batDisDp);
 			sensorIdsToSeed.push(batDisDp);
 			writeLog(`[PV] Subscribed to separate battery discharge datapoint: ${batDisDp}`, 'info', adapter);
 		}
 
-		if (config.pv_wp_power_active && config.pv_wp_power_dp && String(config.pv_wp_power_dp).trim() !== '') {
-			const wpDp = String(config.pv_wp_power_dp).trim();
+		const wpDp = config.pv_wp_power_active === true ? asTrimmedString(config.pv_wp_power_dp) : '';
+		if (wpDp !== '') {
 			await adapter.subscribeForeignStatesAsync(wpDp);
 			sensorIdsToSeed.push(wpDp);
 			writeLog(
@@ -1650,8 +2144,8 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 			);
 		}
 
-		if (config.pv_production_dp && String(config.pv_production_dp).trim() !== '') {
-			const prodDp = String(config.pv_production_dp).trim();
+		const prodDp = asTrimmedString(config.pv_production_dp);
+		if (prodDp !== '') {
 			await adapter.subscribeForeignStatesAsync(prodDp);
 			sensorIdsToSeed.push(prodDp);
 			writeLog(`[PV] Subscribed to optional PV generation datapoint (display only): ${prodDp}`, 'info', adapter);
@@ -1671,7 +2165,7 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 			}),
 		);
 
-		if (seededAny) {
+		if (seededAny && !state.shuttingDown) {
 			processSurplusThresholds(adapter);
 		} else {
 			await publishPvStatusSnapshot(adapter);
@@ -1683,13 +2177,22 @@ export async function initPvManagement(adapter: LuxtronikAdapter): Promise<void>
 }
 
 /**
- * Wird bei jeder Änderung eines Foreign-States aufgerufen. Berechnet die Netto-Bilanz aus Netz + Batterie + WP.
+ * Wird bei jeder Änderung oder Löschung (`null`/`undefined`) eines Foreign-States aufgerufen (B02-Fix).
+ * Berechnet die modellierte Netto-Bilanz aus Netz + Batterie + WP-Kompensation.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  * @param id - Die ID (OID) des geänderten Datenpunkts.
- * @param state - Das neue ioBroker State-Objekt.
+ * @param state - Das neue ioBroker-State-Objekt oder `null`/`undefined` bei Löschung.
  */
-export function handlePvFeedInChange(adapter: LuxtronikAdapter, id: string, state: ioBroker.State): void {
+export function handlePvFeedInChange(
+	adapter: LuxtronikAdapter,
+	id: string,
+	state: ioBroker.State | null | undefined,
+): void {
+	const pvState = getPvState(adapter);
+	if (pvState.shuttingDown) {
+		return;
+	}
 	if (!updateSensorCache(adapter, id, state)) {
 		return;
 	}
@@ -1706,13 +2209,13 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 	const state = getPvState(adapter);
 	state.pvStartTimer = undefined;
 	state.pvStartTimerEndsAt = null;
-	if (state.pvIsBoostActive) {
+	if (state.shuttingDown || state.pvIsBoostActive) {
 		syncFreshnessWatchdog(adapter);
 		await publishPvStatusSnapshot(adapter);
 		return;
 	}
 
-	const config = adapter.config as Record<string, any>;
+	const config = adapter.config;
 
 	// 1. Blockade durch Nachtsperre oder Sonnenuntergangs-Cutoff
 	const sunBlock = getSunBlockDetails(adapter, true).status;
@@ -1740,7 +2243,7 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 	const thresholdStart = parseConfigFloat(config.pv_threshold_start, 2000);
 	const { realSurplusW, totalSurplusW, effectiveWpW, mandatoryFresh, staleReason } = computeSurplus(state, config);
 
-	// 2. Blockade durch veraltete / fehlende Sensordaten (Stale-Sensor)
+	// 2. Blockade durch ungültige, gelöschte oder veraltete Pflicht-Sensordaten (B02)
 	if (!mandatoryFresh) {
 		writeLog(`[PV] Activation aborted: ${staleReason}.`, 'warn', adapter);
 		void recordDecision(adapter, {
@@ -1749,8 +2252,8 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 			channel: 'none',
 			summary:
 				config.language === 'de'
-					? `PV-Boost verhindert: Sensordaten fehlen oder sind veraltet (${staleReason}).`
-					: `PV boost blocked: Sensor telemetry missing or stale (${staleReason}).`,
+					? `PV-Boost verhindert: Pflicht-Sensordaten fehlen, sind fehlerhaft oder veraltet (${staleReason}).`
+					: `PV boost blocked: Mandatory sensor telemetry missing, bad quality, or stale (${staleReason}).`,
 			reason: staleReason,
 		});
 		syncFreshnessWatchdog(adapter);
@@ -1760,7 +2263,7 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 
 	if (totalSurplusW < thresholdStart) {
 		writeLog(
-			`[PV] Activation aborted: Current surplus (${totalSurplusW} W) is below start threshold (${thresholdStart} W).`,
+			`[PV] Activation aborted: Current modeled surplus (${totalSurplusW} W) is below start threshold (${thresholdStart} W).`,
 			'info',
 			adapter,
 		);
@@ -1782,8 +2285,8 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 			channel: 'none',
 			summary:
 				config.language === 'de'
-					? `PV-Boost verhindert: Echter Netto-Überschuss (${realSurplusW} W) unter ${MIN_REAL_SURPLUS_FOR_START_W} W (WP-Anteil ${Math.round(effectiveWpW)} W).`
-					: `PV boost blocked: Real net surplus (${realSurplusW} W) below ${MIN_REAL_SURPLUS_FOR_START_W} W (WP draw ${Math.round(effectiveWpW)} W).`,
+					? `PV-Boost verhindert: Echter Netto-Überschuss (${realSurplusW} W) unter ${MIN_REAL_SURPLUS_FOR_START_W} W (WP-Kompensation ${Math.round(effectiveWpW)} W).`
+					: `PV boost blocked: Real net surplus (${realSurplusW} W) below ${MIN_REAL_SURPLUS_FOR_START_W} W (WP compensation ${Math.round(effectiveWpW)} W).`,
 			metrics: { realSurplusW, totalSurplusW, effectiveWpW: Math.round(effectiveWpW) },
 			reason: 'min_real_surplus_guard',
 		});
@@ -1813,6 +2316,8 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
 		state.pvWaitingForCycleEnd = false;
 		state.activeBoostWwApplied = false;
 		state.activeBoostHzApplied = false;
+		state.wwTargetState = 'inactive';
+		state.hzTargetState = 'inactive';
 
 		writeLog(
 			`[PV] Timer finished. Activating boost logic with clean config base (WW: ${state.originalWw}°C, Hz: ${state.originalHz}K)...`,
@@ -1885,11 +2390,11 @@ async function activateBoost(adapter: LuxtronikAdapter): Promise<void> {
  * Folgedurchlauf (inkl. Weiterreichung von Erfolg oder Schreibfehler).
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
- * @param forceReapply - Erzwingt das erneute Schreiben der PV-Sollwerte (z.B. nach einem Leerlauf-Reset).
+ * @param forceReapply - Erzwingt das erneute Schreiben der PV-Sollwerte (z. B. nach einem Leerlauf-Reset).
  */
 export async function evaluatePvBoost(adapter: LuxtronikAdapter, forceReapply = false): Promise<void> {
 	const state = getPvState(adapter);
-	if (!state.pvIsBoostActive || state.pvWaitingForCycleEnd) {
+	if (state.shuttingDown || !state.pvIsBoostActive || state.pvWaitingForCycleEnd) {
 		return;
 	}
 
@@ -1902,63 +2407,73 @@ export async function evaluatePvBoost(adapter: LuxtronikAdapter, forceReapply = 
 	}
 
 	state.isEvaluatingPv = true;
-	let firstRunError: Error | null = null;
+	const evalOutcome: { firstRunError: Error | null } = { firstRunError: null };
 	let isFirstRun = true;
 	let currentDeferred: DeferredPromise | null = null;
 	let currentForceReapply = forceReapply;
 
-	try {
-		while (true) {
-			let runError: Error | null = null;
-			try {
-				if (state.pvIsBoostActive && !state.pvWaitingForCycleEnd) {
-					await runSinglePvEvaluation(adapter, state, currentForceReapply);
+	const evalLoop = (async (): Promise<void> => {
+		try {
+			while (true) {
+				let runError: Error | null = null;
+				try {
+					if (!state.shuttingDown && state.pvIsBoostActive && !state.pvWaitingForCycleEnd) {
+						await runSinglePvEvaluation(adapter, state, currentForceReapply);
+					}
+				} catch (err: unknown) {
+					runError =
+						err instanceof Error
+							? err
+							: new Error(typeof err === 'string' ? err : 'Unexpected PV evaluation error');
 				}
-			} catch (err: unknown) {
-				runError =
-					err instanceof Error
-						? err
-						: new Error(typeof err === 'string' ? err : 'Unexpected PV evaluation error');
-			}
 
-			if (isFirstRun) {
-				firstRunError = runError;
-				isFirstRun = false;
-			} else if (currentDeferred) {
-				if (runError) {
-					currentDeferred.reject(runError);
+				if (isFirstRun) {
+					evalOutcome.firstRunError = runError;
+					isFirstRun = false;
+				} else if (currentDeferred) {
+					if (runError) {
+						currentDeferred.reject(runError);
+					} else {
+						currentDeferred.resolve();
+					}
+				}
+
+				if (!state.shuttingDown && state.pendingEvalDeferred) {
+					currentDeferred = state.pendingEvalDeferred;
+					currentForceReapply = state.pendingForceReapply;
+					state.pendingEvalDeferred = null;
+					state.pendingForceReapply = false;
 				} else {
-					currentDeferred.resolve();
+					break;
 				}
 			}
-
+		} finally {
+			state.isEvaluatingPv = false;
 			if (state.pendingEvalDeferred) {
-				currentDeferred = state.pendingEvalDeferred;
-				currentForceReapply = state.pendingForceReapply;
+				state.pendingEvalDeferred.resolve();
 				state.pendingEvalDeferred = null;
 				state.pendingForceReapply = false;
-			} else {
-				break;
 			}
 		}
+	})();
+
+	state.inFlightEvalPromise = evalLoop;
+	try {
+		await evalLoop;
 	} finally {
-		state.isEvaluatingPv = false;
-		if (state.pendingEvalDeferred) {
-			state.pendingEvalDeferred.resolve();
-			state.pendingEvalDeferred = null;
-			state.pendingForceReapply = false;
+		if (state.inFlightEvalPromise === evalLoop) {
+			state.inFlightEvalPromise = null;
 		}
 	}
 
-	if (firstRunError) {
-		throw firstRunError;
+	if (evalOutcome.firstRunError instanceof Error) {
+		throw evalOutcome.firstRunError;
 	}
 }
 
 /**
  * Setzt die Werte auf die Konfigurations-Standards zurück.
- * Parallele Aufrufe warten auf denselben laufenden Reset-Vorgang; `pvIsBoostActive` wird nur
- * dann auf false gesetzt, wenn alle erforderlichen Hardware-Rücksetzungen bestätigt wurden.
+ * Hält fehlgeschlagene Rücknahmen separat je Ziel (`wwTargetState` / `hzTargetState`) und im `recovery`-Status sichtbar.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  */
@@ -1972,7 +2487,6 @@ function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
 	const work = (async (): Promise<void> => {
 		try {
 			const config = adapter.config;
-
 			const targetWw = parseConfigFloat(config.sync_warmwater_target_temperature, 54);
 			const targetHz = parseConfigFloat(config.sync_heating_temperature, 0);
 
@@ -1987,9 +2501,14 @@ function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
 			try {
 				await adapter.syncConfigValue('temperature_hot_water_target', targetWw);
 				state.activeBoostWwApplied = false;
+				state.wwTargetState = 'inactive';
 			} catch (err: unknown) {
 				const errObj = err instanceof Error ? err : new Error(String(err));
 				firstError = firstError ?? errObj;
+				state.wwTargetState = 'revert_failed';
+				state.recoveryRequired = true;
+				state.recoverySince = state.recoverySince ?? Date.now();
+				state.lastError = errObj.message;
 				writeLog(
 					`[PV] Failed to revert hot water target to ${targetWw}°C: ${errObj.message}`,
 					'error',
@@ -2001,9 +2520,14 @@ function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
 				try {
 					await adapter.syncConfigValue('heating_temperature', targetHz);
 					state.activeBoostHzApplied = false;
+					state.hzTargetState = 'inactive';
 				} catch (err: unknown) {
 					const errObj = err instanceof Error ? err : new Error(String(err));
 					firstError = firstError ?? errObj;
+					state.hzTargetState = 'revert_failed';
+					state.recoveryRequired = true;
+					state.recoverySince = state.recoverySince ?? Date.now();
+					state.lastError = state.lastError ?? errObj.message;
 					writeLog(
 						`[PV] Failed to revert heating offset to ${targetHz}K: ${errObj.message}`,
 						'error',
@@ -2012,6 +2536,7 @@ function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
 				}
 			} else {
 				state.activeBoostHzApplied = false;
+				state.hzTargetState = 'inactive';
 			}
 
 			if (firstError) {
@@ -2023,6 +2548,11 @@ function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
 			state.pvWaitingForCycleEnd = false;
 			state.activeBoostWwApplied = false;
 			state.activeBoostHzApplied = false;
+			state.wwTargetState = 'inactive';
+			state.hzTargetState = 'inactive';
+			state.recoveryRequired = false;
+			state.recoverySince = null;
+			state.lastError = null;
 			state.originalWw = null;
 			state.originalHz = null;
 			clearStopTimer(adapter, state);
@@ -2058,7 +2588,7 @@ function deactivateBoost(adapter: LuxtronikAdapter): Promise<void> {
 /**
  * Startet den Abbruch nach Ablauf der Ausschaltverzögerung.
  * Setzt inaktive Betriebsarten sofort zurück und prüft für die aktive Betriebsart
- * die tatsächliche Verdichterlaufzeit (Time_WPein_akt / VD1out) statt nur WP_BZ_akt.lc.
+ * die tatsächliche Verdichterlaufzeit (`Time_WPein_akt` / `VD1out`) statt nur `WP_BZ_akt.lc`.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  */
@@ -2066,7 +2596,7 @@ async function initiateDeactivation(adapter: LuxtronikAdapter): Promise<void> {
 	const state = getPvState(adapter);
 	state.pvStopTimer = undefined;
 	state.pvStopTimerEndsAt = null;
-	if (!state.pvIsBoostActive) {
+	if (state.shuttingDown || !state.pvIsBoostActive) {
 		syncFreshnessWatchdog(adapter);
 		await publishPvStatusSnapshot(adapter);
 		return;
@@ -2078,21 +2608,29 @@ async function initiateDeactivation(adapter: LuxtronikAdapter): Promise<void> {
 
 	writeLog('[PV] Deactivation timer finished.', 'info', adapter);
 
-	if (config.pv_finish_cycle) {
+	if (config.pv_finish_cycle === true) {
 		try {
 			const bzPath = getDpPath('WP_BZ_akt');
 			const [bzState, compressorInfo] = await Promise.all([
 				bzPath ? adapter.getStateAsync(bzPath) : Promise.resolve(null),
 				getCompressorRuntimeInfo(adapter),
 			]);
+			if (state.shuttingDown) {
+				return;
+			}
 			const bzVal = bzState && bzState.val !== null ? Number(bzState.val) : 5;
 
 			if (bzVal === 0 || bzVal === 4) {
 				try {
 					await adapter.syncConfigValue('temperature_hot_water_target', targetWw);
 					state.activeBoostWwApplied = false;
+					state.wwTargetState = 'inactive';
 				} catch (wwErr: unknown) {
 					const msg = wwErr instanceof Error ? wwErr.message : String(wwErr);
+					state.wwTargetState = 'revert_failed';
+					state.recoveryRequired = true;
+					state.recoverySince = state.recoverySince ?? Date.now();
+					state.lastError = msg;
 					writeLog(`[PV] Failed to reset inactive hot water target: ${msg}`, 'error', adapter);
 				}
 			} else if (bzVal === 1) {
@@ -2100,12 +2638,18 @@ async function initiateDeactivation(adapter: LuxtronikAdapter): Promise<void> {
 					try {
 						await adapter.syncConfigValue('heating_temperature', targetHz);
 						state.activeBoostHzApplied = false;
+						state.hzTargetState = 'inactive';
 					} catch (hzErr: unknown) {
 						const msg = hzErr instanceof Error ? hzErr.message : String(hzErr);
+						state.hzTargetState = 'revert_failed';
+						state.recoveryRequired = true;
+						state.recoverySince = state.recoverySince ?? Date.now();
+						state.lastError = msg;
 						writeLog(`[PV] Failed to reset inactive heating offset: ${msg}`, 'error', adapter);
 					}
 				} else {
 					state.activeBoostHzApplied = false;
+					state.hzTargetState = 'inactive';
 				}
 			}
 
@@ -2128,7 +2672,9 @@ async function initiateDeactivation(adapter: LuxtronikAdapter): Promise<void> {
 				state.pvStopTimer = adapter.setTimeout(() => {
 					state.pvStopTimer = undefined;
 					state.pvStopTimerEndsAt = null;
-					void deactivateBoost(adapter).catch(() => undefined);
+					if (!state.shuttingDown) {
+						void deactivateBoost(adapter).catch(() => undefined);
+					}
 				}, remainingMs);
 				syncFreshnessWatchdog(adapter);
 				await publishPvStatusSnapshot(adapter);
@@ -2144,13 +2690,16 @@ async function initiateDeactivation(adapter: LuxtronikAdapter): Promise<void> {
 }
 
 /**
- * Überwacht den Betriebszustand (WP_BZ_akt). Wird aus der main.ts aufgerufen.
+ * Überwacht den Betriebszustand (`WP_BZ_akt`). Wird aus `main.ts` aufgerufen.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
- * @param newBzVal - Der neue Wert von WP_BZ_akt.
+ * @param newBzVal - Der neue Wert von `WP_BZ_akt`.
  */
 export async function handlePvCycleCheck(adapter: LuxtronikAdapter, newBzVal: number): Promise<void> {
 	const state = getPvState(adapter);
+	if (state.shuttingDown) {
+		return;
+	}
 	if (state.pvWaitingForCycleEnd && newBzVal === 5) {
 		clearStopTimer(adapter, state);
 		writeLog('[PV] Compressor finished cycle (Status: 5). Resetting PV boost targets now.', 'info', adapter);
@@ -2159,21 +2708,40 @@ export async function handlePvCycleCheck(adapter: LuxtronikAdapter, newBzVal: nu
 }
 
 /**
- * Bricht den PV-Boost dieser Instanz manuell oder beim Adapter-Shutdown ab und räumt alle aktiven PV-Timer auf.
+ * Bricht den PV-Boost dieser Instanz manuell oder beim Adapter-Shutdown ab,
+ * wartet kontrolliert auf laufende Auswertungen und räumt alle aktiven PV-Timer auf.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
+ * @param options - Optionale Steuerung (`shutdown: true` sperrt dauerhaft alle neuen PV-Arbeiten).
+ * @param options.shutdown - Sperrt den PV-Manager dauerhaft für den Adapter-Shutdown.
  */
-export async function forceResetPvBoost(adapter: LuxtronikAdapter): Promise<void> {
+export async function forceResetPvBoost(
+	adapter: LuxtronikAdapter,
+	options: { shutdown?: boolean } = {},
+): Promise<void> {
 	const state = pvStates.get(adapter);
 	if (!state) {
 		return;
 	}
 
-	clearStartTimer(adapter, state);
-	clearStopTimer(adapter, state);
-	stopFreshnessWatchdog(adapter);
+	if (options.shutdown === true) {
+		preparePvShutdown(adapter);
+	} else {
+		clearStartTimer(adapter, state);
+		clearStopTimer(adapter, state);
+		stopFreshnessWatchdog(adapter);
+	}
 
-	if (state.pvIsBoostActive || state.pvWaitingForCycleEnd) {
+	// Laufende Prioritätsauswertung kontrolliert auslaufen lassen, bevor Basiswerte zurückgeschrieben werden
+	if (state.inFlightEvalPromise) {
+		try {
+			await state.inFlightEvalPromise;
+		} catch {
+			// Fehler einer abgebrochenen/laufenden Auswertung blockieren den Reset nicht
+		}
+	}
+
+	if (state.pvIsBoostActive || state.pvWaitingForCycleEnd || state.recoveryRequired) {
 		writeLog('[PV] Manual override / shutdown triggered. Cancelling active PV boost...', 'info', adapter);
 		try {
 			await deactivateBoost(adapter);

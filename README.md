@@ -275,6 +275,26 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Protected all `DYNAMIC_STATE_SCHEMA` and manager diagnostic states during cleanup
     - Preserved `common.custom` and user metadata during object repairs and aligned `write` flags with state channel capabilities
 
+* `pvManager.ts`
+    - Fixed B02 (P0): validated ioBroker `q` quality flags, timestamps, and state deletions (`null`/`undefined`), cancelling active start timers immediately on invalid mandatory telemetry
+    - Published detailed per-sensor status (value, age, source, quality) and fixed stale auxiliary sensors being reported as fresh
+    - Added separate per-target boost/revert tracking (`wwState`, `hzState`, `partialActivation`, `recovery_required`)
+    - Added shutdown locking (`preparePvShutdown`, `resetPvShutdownState`) and controlled draining of in-flight evaluations
+    - Clarified modeled power balance (`balanceNote`) in PV cockpit status
+
+* `mappingValidator.ts`
+    - Added P0/B01 validation blocking numeric native write IDs on `modbus_only` states, writable virtual actions, writable derived JSONs, and reserved/placeholder IDs
+    - Added consistency checks for `min`/`max` bounds, scaling factors, measurement units (including W01 `W`), `clock_time` ranges, and Legacy/SHI Modbus declarations
+    - Added validation for `DYNAMIC_STATE_SCHEMA` and web component state paths (`validateWebStatePaths`, `ALLOWED_WEB_COMPATIBILITY_PATHS`)
+    - Categorized issues into `dangerous_write_path`, `schema_error`, `intentional_alias`, and `unverified`
+
+* `main.ts`
+    - Fixed B01 (P0): routed writes strictly through `resolveWriteChannelContract()`, preventing native TCP fallback for `error_reset` and other `modbus_only` states
+    - Fixed B02 (P0): forwarded foreign sensor deletions (`null`) to `pvManager` before returning early
+    - Fixed `LuxtronikAdapterConfig` typing and replaced unsafe casts with type-safe helpers and confirmed-state quality checks
+    - Separated hardware communication failures from downstream DB/manager errors in `updateData()` so manager exceptions do not trigger false offline states
+    - Added full shutdown locking and pending TCP/Modbus cancellation on `onUnload()`, plus `Actions.action_last_result_json` status reporting
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
