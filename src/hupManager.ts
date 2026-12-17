@@ -442,7 +442,7 @@ export async function handleHupOptimization(
 	const checkIntervalMs = bounds.intervalMin * 60_000;
 	const nextAllowedFromPrev = lastPumpOptimization > 0 ? lastPumpOptimization + checkIntervalMs : now;
 	const writeChannelNote =
-		'HUP nominal voltage (P0868) is routed via native TCP; adapter write counters are operational estimates, not a manufacturer EEPROM lifetime calculation.';
+		'HUP nominal voltage (P0867) is routed via native TCP; adapter write counters are operational estimates, not a manufacturer EEPROM lifetime calculation.';
 
 	// Heiztakt-Übergang verfolgen, um transiente Umschaltungen (z. B. nach Abtauen/WW) abzufangen
 	if (!istHeizen) {

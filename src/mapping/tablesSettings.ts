@@ -1,62 +1,93 @@
 import type { StateDefinition } from '../stateMapping';
 
+/** Unterstützte Schaltuhr-Domänen im Regler. */
+export type TimerScheduleDomain = 'HZ' | 'WW' | 'Zirkulation';
+
 /**
- * Beschreibt einen Zeitfenster-Block einer 5-Slot-Schaltuhr (Woche, 5+2 oder Einzeltag).
+ * Einheitliche Beschreibung einer Zeitfenster-Gruppe (Woche, 5+2 oder Einzeltag)
+ * für alle 3-Slot- (Heizen) und 5-Slot-Schaltuhren (Warmwasser, Zirkulation).
  */
-interface FiveSlotGroupDef {
-	/** Gruppen-Schlüssel im Datenpunktnamen (z. B. MoSo, MoFr, SaSo, Sonntag) */
+export interface TimerSlotGroupDef {
+	/** Gruppen-Schlüssel im Datenpunktnamen (z. B. `MoSo`, `MoFr`, `SaSo`, `Sonntag`) */
 	groupKey: string;
-	/** Ziel-Unterordner unter Settings.07_Tables.<Domain>.Parameter */
+	/** Ziel-Unterordner unter `Settings.07_Tables.<Domain>.Parameter` */
 	folder: string;
-	/** Kurzbezeichnung im Anzeigenamen (z. B. Mo-Su, Mo-Fr, Sa-Su, Su) */
+	/** Kurzbezeichnung im Anzeigenamen (z. B. `Mo-Su`, `Mo-Fr`, `Sa-Su`, `Su`) */
 	shortLabel: string;
-	/** Offset innerhalb der jeweiligen luxWriteId-Sequenz (10 IDs pro Gruppe) */
-	baseLuxIdOffset: number;
+	/** Gruppen-Index `0..9` (ergibt `groupIndex * slotsPerGroup * 2` als Luxtronik-ID-Offset) */
+	groupIndex: number;
+	/** Endzeit-Schlüsselteil (`'End'` für `MoSo`, `'Ende'` für 5+2 und Einzeltage) */
+	endKeyPart: 'End' | 'Ende';
 }
 
-const FIVE_SLOT_GROUPS: FiveSlotGroupDef[] = [
-	{ groupKey: 'MoSo', folder: 'Mo-Su', shortLabel: 'Mo-Su', baseLuxIdOffset: 0 },
-	{ groupKey: 'MoFr', folder: '52_MoFr_SaSu', shortLabel: 'Mo-Fr', baseLuxIdOffset: 10 },
-	{ groupKey: 'SaSo', folder: '52_MoFr_SaSu', shortLabel: 'Sa-Su', baseLuxIdOffset: 20 },
-	{ groupKey: 'Sonntag', folder: 'Days.Sunday', shortLabel: 'Su', baseLuxIdOffset: 30 },
-	{ groupKey: 'Montag', folder: 'Days.Monday', shortLabel: 'Mo', baseLuxIdOffset: 40 },
-	{ groupKey: 'Dienstag', folder: 'Days.Tuesday', shortLabel: 'Tu', baseLuxIdOffset: 50 },
-	{ groupKey: 'Mittwoch', folder: 'Days.Wednesday', shortLabel: 'We', baseLuxIdOffset: 60 },
-	{ groupKey: 'Donnerstag', folder: 'Days.Thursday', shortLabel: 'Th', baseLuxIdOffset: 70 },
-	{ groupKey: 'Freitag', folder: 'Days.Friday', shortLabel: 'Fr', baseLuxIdOffset: 80 },
-	{ groupKey: 'Samstag', folder: 'Days.Saturday', shortLabel: 'Sa', baseLuxIdOffset: 90 },
+/** Kanonische Gruppenreihenfolge aller Luxtronik-Schaltuhren (identisch für Heizen, WW und Zirkulation). */
+export const TIMER_SLOT_GROUPS: ReadonlyArray<TimerSlotGroupDef> = [
+	{ groupKey: 'MoSo', folder: 'Mo-Su', shortLabel: 'Mo-Su', groupIndex: 0, endKeyPart: 'End' },
+	{ groupKey: 'MoFr', folder: '52_MoFr_SaSu', shortLabel: 'Mo-Fr', groupIndex: 1, endKeyPart: 'Ende' },
+	{ groupKey: 'SaSo', folder: '52_MoFr_SaSu', shortLabel: 'Sa-Su', groupIndex: 2, endKeyPart: 'Ende' },
+	{ groupKey: 'Sonntag', folder: 'Days.Sunday', shortLabel: 'Su', groupIndex: 3, endKeyPart: 'Ende' },
+	{ groupKey: 'Montag', folder: 'Days.Monday', shortLabel: 'Mo', groupIndex: 4, endKeyPart: 'Ende' },
+	{ groupKey: 'Dienstag', folder: 'Days.Tuesday', shortLabel: 'Tu', groupIndex: 5, endKeyPart: 'Ende' },
+	{ groupKey: 'Mittwoch', folder: 'Days.Wednesday', shortLabel: 'We', groupIndex: 6, endKeyPart: 'Ende' },
+	{ groupKey: 'Donnerstag', folder: 'Days.Thursday', shortLabel: 'Th', groupIndex: 7, endKeyPart: 'Ende' },
+	{ groupKey: 'Freitag', folder: 'Days.Friday', shortLabel: 'Fr', groupIndex: 8, endKeyPart: 'Ende' },
+	{ groupKey: 'Samstag', folder: 'Days.Saturday', shortLabel: 'Sa', groupIndex: 9, endKeyPart: 'Ende' },
 ];
 
 /**
- * Erzeugt die State-Definitionen für eine 5-Slot-Schaltuhr (Warmwasser oder Zirkulation).
+ * Liefert den kanonischen Mapping-Schlüssel für einen einzelnen Schaltuhr-Slot
+ * (vermeidet verteilte `End`/`Ende`-Präfix-Logik in `zipManager.ts` und `virtualStates.ts`).
  *
- * @param options Parameter für Präfix, Ordner, Label und Start-ID.
- * @param options.prefix Schlüssel-Präfix für die generierten Datenpunkte ('WW' oder 'Zirkulation').
- * @param options.domainFolder Unterordner-Name der Schaltuhr-Domäne ('HotWater' oder 'Circulation').
- * @param options.domainLabelEn Englische Bezeichnung für den Anzeigenamen ('Hot water' oder 'Circulation').
- * @param options.firstLuxId Erste Luxtronik-Parameter-ID der Sequenz.
- * @param options.requiredMoSo Markiert die Wochen-Einträge (MoSo) optional als Pflicht-Datenpunkte.
- * @param options.visiIndex Optionaler Sichtbarkeits-Index (CMD 3005) für die Einträge.
- * @returns Mapping-Objekt mit allen Start- und Ende-Einträgen für die Slots 1 bis 5.
+ * @param domain - Schaltuhr-Domäne (`'HZ'`, `'WW'` oder `'Zirkulation'`).
+ * @param groupKey - Gruppen-Schlüssel aus `TIMER_SLOT_GROUPS` (z. B. `'MoSo'`, `'MoFr'`, `'Montag'`).
+ * @param slot - 1-basierte Slot-Nummer (`1..3` für `HZ`, `1..5` für `WW`/`Zirkulation`).
+ * @param boundary - `'start'` oder `'end'`.
+ * @returns Kanonischer State-Schlüssel.
  */
-function buildFiveSlotTimerEntries(options: {
-	prefix: 'WW' | 'Zirkulation';
-	domainFolder: 'HotWater' | 'Circulation';
-	domainLabelEn: 'Hot water' | 'Circulation';
+export function getTimerSlotKey(
+	domain: TimerScheduleDomain,
+	groupKey: string,
+	slot: number,
+	boundary: 'start' | 'end',
+): string {
+	const group = TIMER_SLOT_GROUPS.find(g => g.groupKey === groupKey);
+	const suffix = boundary === 'start' ? 'Start' : (group?.endKeyPart ?? (groupKey === 'MoSo' ? 'End' : 'Ende'));
+	return `${domain}_${groupKey}_${suffix}${slot}`;
+}
+
+/**
+ * Erzeugt die State-Definitionen für eine 3-Slot- (Heizung) oder 5-Slot-Schaltuhr (Warmwasser/Zirkulation).
+ * Alle Slots erhalten ausdrücklich `timeSemantics: 'clock_time'` (`0..86400 s` / `00:00–24:00`),
+ * `capability: 'native_only'` und `writePersistence: 'schedule_slot'`.
+ *
+ * @param options - Parameter für Präfix, Ordner, Label, Slotzahl und Start-ID.
+ * @param options.prefix - Schlüssel-Präfix (`'HZ'`, `'WW'` oder `'Zirkulation'`).
+ * @param options.domainFolder - Unterordner-Name (`'Heating'`, `'HotWater'` oder `'Circulation'`).
+ * @param options.domainLabelEn - Englische Bezeichnung für den Anzeigenamen.
+ * @param options.firstLuxId - Erste Luxtronik-Parameter-ID der Sequenz.
+ * @param options.slotCount - Anzahl Zeitfenster je Gruppe (`3` für Heizen, `5` für WW/Zirkulation).
+ * @param options.requiredMoSo - Markiert die Wochen-Einträge (`MoSo`) optional als Pflicht-Datenpunkte.
+ * @param options.visiIndex - Optionaler Sichtbarkeits-Index (CMD 3005).
+ * @returns Mapping-Objekt mit allen Start- und Ende-Einträgen.
+ */
+function buildSlotTimerEntries(options: {
+	prefix: TimerScheduleDomain;
+	domainFolder: 'Heating' | 'HotWater' | 'Circulation';
+	domainLabelEn: 'Heating' | 'Hot water' | 'Circulation';
 	firstLuxId: number;
+	slotCount: 3 | 5;
 	requiredMoSo?: boolean;
 	visiIndex?: number;
 }): Record<string, StateDefinition> {
 	const entries: Record<string, StateDefinition> = {};
-	const slotCount = 5;
 
-	for (const group of FIVE_SLOT_GROUPS) {
+	for (const group of TIMER_SLOT_GROUPS) {
 		const isMoSo = group.groupKey === 'MoSo';
-		const endKeyPart = isMoSo ? 'End' : 'Ende';
 		const folder = `Settings.07_Tables.${options.domainFolder}.Parameter.${group.folder}`;
+		const groupBaseOffset = group.groupIndex * options.slotCount * 2;
 
-		for (let slot = 1; slot <= slotCount; slot++) {
-			const startLuxId = options.firstLuxId + group.baseLuxIdOffset + (slot - 1) * 2;
+		for (let slot = 1; slot <= options.slotCount; slot++) {
+			const startLuxId = options.firstLuxId + groupBaseOffset + (slot - 1) * 2;
 			const endLuxId = startLuxId + 1;
 
 			const baseDef: Omit<StateDefinition, 'name' | 'luxWriteId'> = {
@@ -64,19 +95,24 @@ function buildFiveSlotTimerEntries(options: {
 				role: 'text',
 				type: 'string',
 				isDurationFormat: true,
+				timeSemantics: 'clock_time',
+				min: 0,
+				max: 86400,
 				dataSource: 'raw_parameter',
+				capability: 'native_only',
+				writePersistence: 'schedule_slot',
 				write: true,
 				...(options.requiredMoSo && isMoSo ? { required: true } : {}),
 				...(options.visiIndex !== undefined ? { visiIndex: options.visiIndex } : {}),
 			};
 
-			entries[`${options.prefix}_${group.groupKey}_Start${slot}`] = {
+			entries[getTimerSlotKey(options.prefix, group.groupKey, slot, 'start')] = {
 				...baseDef,
 				name: `${options.domainLabelEn} timer start ${slot} (${group.shortLabel})`,
 				luxWriteId: String(startLuxId),
 			};
 
-			entries[`${options.prefix}_${group.groupKey}_${endKeyPart}${slot}`] = {
+			entries[getTimerSlotKey(options.prefix, group.groupKey, slot, 'end')] = {
 				...baseDef,
 				name: `${options.domainLabelEn} timer end ${slot} (${group.shortLabel})`,
 				luxWriteId: String(endLuxId),
@@ -95,8 +131,12 @@ export const TABLESSETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 2,
 		luxWriteId: '222',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'schedule_slot',
 		states: {
 			en: { 0: 'Week (Mo-Su)', 1: '5+2 (Mo-Fr, Sa-Su)', 2: 'Days (Mo, Tu, ...)' },
 			de: { 0: 'Woche (Mo-So)', 1: '5+2 (Mo-Fr, Sa-So)', 2: 'Tage (Mo, Di, ...)' },
@@ -108,8 +148,12 @@ export const TABLESSETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 2,
 		luxWriteId: '506',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'schedule_slot',
 		states: {
 			en: { 0: 'Week (Mo-Su)', 1: '5+2 (Mo-Fr, Sa-Su)', 2: 'Days (Mo, Tu, ...)' },
 			de: { 0: 'Woche (Mo-So)', 1: '5+2 (Mo-Fr, Sa-So)', 2: 'Tage (Mo, Di, ...)' },
@@ -123,8 +167,12 @@ export const TABLESSETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 2,
 		luxWriteId: '405',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'schedule_slot',
 		states: {
 			en: { 0: 'Week (Mo-Su)', 1: '5+2 (Mo-Fr, Sa-Su)', 2: 'Days (Mo, Tu, ...)' },
 			de: { 0: 'Woche (Mo-So)', 1: '5+2 (Mo-Fr, Sa-So)', 2: 'Tage (Mo, Di, ...)' },
@@ -133,632 +181,33 @@ export const TABLESSETTINGS_MAPPING: Record<string, StateDefinition> = {
 	},
 
 	// =========================================================
-	// HEATING TIMER: WEEK (MO-SU)
+	// HEATING TIMERS (3 SLOTS: 223..282)
 	// =========================================================
-	HZ_MoSo_Start1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Mo-Su',
-		name: 'Heating timer start 1 (Mo-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '223',
-		write: true,
-	},
-	HZ_MoSo_End1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Mo-Su',
-		name: 'Heating timer end 1 (Mo-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '224',
-		write: true,
-	},
-	HZ_MoSo_Start2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Mo-Su',
-		name: 'Heating timer start 2 (Mo-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '225',
-		write: true,
-	},
-	HZ_MoSo_End2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Mo-Su',
-		name: 'Heating timer end 2 (Mo-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '226',
-		write: true,
-	},
-	HZ_MoSo_Start3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Mo-Su',
-		name: 'Heating timer start 3 (Mo-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '227',
-		write: true,
-	},
-	HZ_MoSo_End3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Mo-Su',
-		name: 'Heating timer end 3 (Mo-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '228',
-		write: true,
-	},
-
-	// =========================================================
-	// HEATING TIMER: 5+2 (MO-FR & SA-SU)
-	// =========================================================
-	HZ_MoFr_Start1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer start 1 (Mo-Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '229',
-		write: true,
-	},
-	HZ_MoFr_Ende1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer end 1 (Mo-Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '230',
-		write: true,
-	},
-	HZ_MoFr_Start2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer start 2 (Mo-Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '231',
-		write: true,
-	},
-	HZ_MoFr_Ende2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer end 2 (Mo-Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '232',
-		write: true,
-	},
-	HZ_MoFr_Start3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer start 3 (Mo-Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '233',
-		write: true,
-	},
-	HZ_MoFr_Ende3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer end 3 (Mo-Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '234',
-		write: true,
-	},
-	HZ_SaSo_Start1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer start 1 (Sa-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '235',
-		write: true,
-	},
-	HZ_SaSo_Ende1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer end 1 (Sa-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '236',
-		write: true,
-	},
-	HZ_SaSo_Start2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer start 2 (Sa-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '237',
-		write: true,
-	},
-	HZ_SaSo_Ende2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer end 2 (Sa-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '238',
-		write: true,
-	},
-	HZ_SaSo_Start3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer start 3 (Sa-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '239',
-		write: true,
-	},
-	HZ_SaSo_Ende3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.52_MoFr_SaSu',
-		name: 'Heating timer end 3 (Sa-Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '240',
-		write: true,
-	},
-
-	// =========================================================
-	// HEATING TIMER: SINGLE DAYS
-	// =========================================================
-	HZ_Sonntag_Start1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Sunday',
-		name: 'Heating timer start 1 (Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '241',
-		write: true,
-	},
-	HZ_Sonntag_Ende1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Sunday',
-		name: 'Heating timer end 1 (Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '242',
-		write: true,
-	},
-	HZ_Sonntag_Start2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Sunday',
-		name: 'Heating timer start 2 (Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '243',
-		write: true,
-	},
-	HZ_Sonntag_Ende2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Sunday',
-		name: 'Heating timer end 2 (Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '244',
-		write: true,
-	},
-	HZ_Sonntag_Start3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Sunday',
-		name: 'Heating timer start 3 (Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '245',
-		write: true,
-	},
-	HZ_Sonntag_Ende3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Sunday',
-		name: 'Heating timer end 3 (Su)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '246',
-		write: true,
-	},
-	HZ_Montag_Start1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Monday',
-		name: 'Heating timer start 1 (Mo)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '247',
-		write: true,
-	},
-	HZ_Montag_Ende1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Monday',
-		name: 'Heating timer end 1 (Mo)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '248',
-		write: true,
-	},
-	HZ_Montag_Start2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Monday',
-		name: 'Heating timer start 2 (Mo)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '249',
-		write: true,
-	},
-	HZ_Montag_Ende2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Monday',
-		name: 'Heating timer end 2 (Mo)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '250',
-		write: true,
-	},
-	HZ_Montag_Start3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Monday',
-		name: 'Heating timer start 3 (Mo)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '251',
-		write: true,
-	},
-	HZ_Montag_Ende3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Monday',
-		name: 'Heating timer end 3 (Mo)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '252',
-		write: true,
-	},
-	HZ_Dienstag_Start1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Tuesday',
-		name: 'Heating timer start 1 (Tu)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '253',
-		write: true,
-	},
-	HZ_Dienstag_Ende1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Tuesday',
-		name: 'Heating timer end 1 (Tu)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '254',
-		write: true,
-	},
-	HZ_Dienstag_Start2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Tuesday',
-		name: 'Heating timer start 2 (Tu)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '255',
-		write: true,
-	},
-	HZ_Dienstag_Ende2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Tuesday',
-		name: 'Heating timer end 2 (Tu)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '256',
-		write: true,
-	},
-	HZ_Dienstag_Start3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Tuesday',
-		name: 'Heating timer start 3 (Tu)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '257',
-		write: true,
-	},
-	HZ_Dienstag_Ende3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Tuesday',
-		name: 'Heating timer end 3 (Tu)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '258',
-		write: true,
-	},
-	HZ_Mittwoch_Start1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Wednesday',
-		name: 'Heating timer start 1 (We)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '259',
-		write: true,
-	},
-	HZ_Mittwoch_Ende1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Wednesday',
-		name: 'Heating timer end 1 (We)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '260',
-		write: true,
-	},
-	HZ_Mittwoch_Start2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Wednesday',
-		name: 'Heating timer start 2 (We)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '261',
-		write: true,
-	},
-	HZ_Mittwoch_Ende2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Wednesday',
-		name: 'Heating timer end 2 (We)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '262',
-		write: true,
-	},
-	HZ_Mittwoch_Start3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Wednesday',
-		name: 'Heating timer start 3 (We)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '263',
-		write: true,
-	},
-	HZ_Mittwoch_Ende3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Wednesday',
-		name: 'Heating timer end 3 (We)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '264',
-		write: true,
-	},
-	HZ_Donnerstag_Start1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Thursday',
-		name: 'Heating timer start 1 (Th)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '265',
-		write: true,
-	},
-	HZ_Donnerstag_Ende1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Thursday',
-		name: 'Heating timer end 1 (Th)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '266',
-		write: true,
-	},
-	HZ_Donnerstag_Start2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Thursday',
-		name: 'Heating timer start 2 (Th)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '267',
-		write: true,
-	},
-	HZ_Donnerstag_Ende2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Thursday',
-		name: 'Heating timer end 2 (Th)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '268',
-		write: true,
-	},
-	HZ_Donnerstag_Start3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Thursday',
-		name: 'Heating timer start 3 (Th)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '269',
-		write: true,
-	},
-	HZ_Donnerstag_Ende3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Thursday',
-		name: 'Heating timer end 3 (Th)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '270',
-		write: true,
-	},
-	HZ_Freitag_Start1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Friday',
-		name: 'Heating timer start 1 (Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '271',
-		write: true,
-	},
-	HZ_Freitag_Ende1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Friday',
-		name: 'Heating timer end 1 (Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '272',
-		write: true,
-	},
-	HZ_Freitag_Start2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Friday',
-		name: 'Heating timer start 2 (Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '273',
-		write: true,
-	},
-	HZ_Freitag_Ende2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Friday',
-		name: 'Heating timer end 2 (Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '274',
-		write: true,
-	},
-	HZ_Freitag_Start3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Friday',
-		name: 'Heating timer start 3 (Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '275',
-		write: true,
-	},
-	HZ_Freitag_Ende3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Friday',
-		name: 'Heating timer end 3 (Fr)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '276',
-		write: true,
-	},
-	HZ_Samstag_Start1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Saturday',
-		name: 'Heating timer start 1 (Sa)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '277',
-		write: true,
-	},
-	HZ_Samstag_Ende1: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Saturday',
-		name: 'Heating timer end 1 (Sa)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '278',
-		write: true,
-	},
-	HZ_Samstag_Start2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Saturday',
-		name: 'Heating timer start 2 (Sa)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '279',
-		write: true,
-	},
-	HZ_Samstag_Ende2: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Saturday',
-		name: 'Heating timer end 2 (Sa)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '280',
-		write: true,
-	},
-	HZ_Samstag_Start3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Saturday',
-		name: 'Heating timer start 3 (Sa)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '281',
-		write: true,
-	},
-	HZ_Samstag_Ende3: {
-		folder: 'Settings.07_Tables.Heating.Parameter.Days.Saturday',
-		name: 'Heating timer end 3 (Sa)',
-		role: 'text',
-		type: 'string',
-		isDurationFormat: true,
-		dataSource: 'raw_parameter',
-		luxWriteId: '282',
-		write: true,
-	},
+	...buildSlotTimerEntries({
+		prefix: 'HZ',
+		domainFolder: 'Heating',
+		domainLabelEn: 'Heating',
+		firstLuxId: 223,
+		slotCount: 3,
+	}),
 
 	// =========================================================
 	// HOT WATER & CIRCULATION TIMERS (5 SLOTS: 406..505 & 507..606)
 	// =========================================================
-	...buildFiveSlotTimerEntries({
+	...buildSlotTimerEntries({
 		prefix: 'WW',
 		domainFolder: 'HotWater',
 		domainLabelEn: 'Hot water',
 		firstLuxId: 406,
+		slotCount: 5,
 		requiredMoSo: true,
 	}),
-	...buildFiveSlotTimerEntries({
+	...buildSlotTimerEntries({
 		prefix: 'Zirkulation',
 		domainFolder: 'Circulation',
 		domainLabelEn: 'Circulation',
 		firstLuxId: 507,
+		slotCount: 5,
 		requiredMoSo: true,
 		visiIndex: 59,
 	}),

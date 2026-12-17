@@ -25,6 +25,9 @@ const switchStates = {
   en: { 0: "Off", 1: "On" },
   de: { 0: "Aus", 1: "Ein" }
 };
+const EFFICIENCY_NOTE_TOTAL = "Covers Heating + DHW only (Cooling is tracked separately under Cooling EER/SEER). Lifetime start is exposed via Information.16_Efficiency.Live.lifetime_jaz_since.";
+const EFFICIENCY_NOTE_COOLING = "EER/SEER tracked separately from Heating/DHW Total COP/JAZ (active only when WP_BZ_akt = 7).";
+const EFFICIENCY_NOTE_DOMAIN = "Calculated from energy deltas over local calendar periods (today, rolling 7 calendar days, month, year). Requires valid, fresh counters.";
 const INFO_MAPPING = {
   // ==========================================
   // Information.01_Temperatures
@@ -35,9 +38,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -20,
+    max: 110,
+    maxAgeSec: 300,
     luxWriteId: "10",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 23
   },
   temperature_return: {
@@ -46,9 +55,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -20,
+    max: 110,
+    maxAgeSec: 300,
     luxWriteId: "11",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     required: true
   },
   spreizung_vorlauf_ruecklauf: {
@@ -57,8 +72,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "K",
+    min: -20,
+    max: 40,
+    maxAgeSec: 300,
     isVirtual: true,
-    required: true
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    required: true,
+    availabilityNote: "Derived in virtualStates.ts (supply - return). Set to null when either input sensor is missing, bad-quality, unconfirmed, or stale."
   },
   temperature_target_return: {
     folder: "Information.01_Temperatures",
@@ -66,9 +88,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -20,
+    max: 95,
+    maxAgeSec: 300,
     luxWriteId: "12",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     required: true
   },
   temperature_extern_return: {
@@ -77,9 +105,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -20,
+    max: 110,
+    maxAgeSec: 300,
     luxWriteId: "13",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 24
   },
   temperature_hot_gas: {
@@ -88,9 +122,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -20,
+    max: 160,
+    maxAgeSec: 300,
     luxWriteId: "14",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 27
   },
   temperature_outside: {
@@ -99,16 +139,23 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -50,
+    max: 70,
+    maxAgeSec: 300,
     luxWriteId: "15",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_and_modbus",
+    write: false,
+    writePersistence: "none",
     required: true,
     modbus: {
       type: "holding",
       register: 0,
       shiRegister: 10108,
       shiType: "input",
-      configKey: "sync_modbus_holding_0"
+      configKey: "sync_modbus_holding_0",
+      protocolSupport: "legacy_and_shi"
     }
   },
   Mitteltemperatur: {
@@ -117,9 +164,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -50,
+    max: 70,
+    maxAgeSec: 600,
     luxWriteId: "16",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Wamwassertemperatur_Ist: {
     folder: "Information.01_Temperatures",
@@ -127,9 +180,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -10,
+    max: 110,
+    maxAgeSec: 300,
     luxWriteId: "17",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     required: true,
     visiIndex: 29
   },
@@ -139,9 +198,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: 0,
+    max: 95,
+    maxAgeSec: 300,
     luxWriteId: "18",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     required: true
   },
   temperature_heat_source_in: {
@@ -150,9 +215,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -50,
+    max: 70,
+    maxAgeSec: 300,
     luxWriteId: "19",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   temperature_heat_source_out: {
     folder: "Information.01_Temperatures",
@@ -160,9 +231,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -50,
+    max: 70,
+    maxAgeSec: 300,
     luxWriteId: "20",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   temperature_intake_evaporation: {
     folder: "Information.01_Temperatures",
@@ -170,10 +247,17 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -50,
+    max: 80,
+    maxAgeSec: 300,
     luxWriteId: "175",
     factor: 10,
     dataSource: "raw_value",
-    visiIndex: 310
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 310,
+    availabilityNote: "Hardware-/model-dependent sensor (visibility index 310)."
   },
   temperature_intake_compressor1: {
     folder: "Information.01_Temperatures",
@@ -181,10 +265,17 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -50,
+    max: 100,
+    maxAgeSec: 300,
     luxWriteId: "176",
     factor: 10,
     dataSource: "raw_value",
-    visiIndex: 289
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 289,
+    availabilityNote: "Hardware-/model-dependent sensor (visibility index 289)."
   },
   temperature_compressor1_heating: {
     folder: "Information.01_Temperatures",
@@ -192,10 +283,17 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -30,
+    max: 130,
+    maxAgeSec: 300,
     luxWriteId: "177",
     factor: 10,
     dataSource: "raw_value",
-    visiIndex: 290
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 290,
+    availabilityNote: "Hardware-/model-dependent sensor (visibility index 290)."
   },
   temperature_overheating: {
     folder: "Information.01_Temperatures",
@@ -203,10 +301,17 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "K",
+    min: -20,
+    max: 60,
+    maxAgeSec: 300,
     luxWriteId: "178",
     factor: 10,
     dataSource: "raw_value",
-    visiIndex: 291
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 291,
+    availabilityNote: "Hardware-/model-dependent sensor (visibility index 291)."
   },
   temperature_overheating_target: {
     folder: "Information.01_Temperatures",
@@ -214,9 +319,16 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "K",
+    min: -20,
+    max: 60,
+    maxAgeSec: 300,
     luxWriteId: "179",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Firmware-/model-dependent value."
   },
   room_thermostat_temperature: {
     folder: "Information.01_Temperatures",
@@ -224,10 +336,17 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -10,
+    max: 50,
+    maxAgeSec: 300,
     luxWriteId: "227",
     factor: 10,
     dataSource: "raw_value",
-    visiIndex: 122
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 122,
+    availabilityNote: "Requires connected RBE room thermostat (visibility index 122)."
   },
   room_thermostat_target: {
     folder: "Information.01_Temperatures",
@@ -235,10 +354,17 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: 0,
+    max: 45,
+    maxAgeSec: 300,
     luxWriteId: "228",
     factor: 10,
     dataSource: "raw_value",
-    visiIndex: 122
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 122,
+    availabilityNote: "Requires connected RBE room thermostat (visibility index 122)."
   },
   pump_flow_delta_target: {
     folder: "Information.01_Temperatures",
@@ -246,9 +372,16 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "K",
+    min: -20,
+    max: 40,
+    maxAgeSec: 300,
     luxWriteId: "239",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Firmware-/model-dependent; may remain 0 if controller does not report heat source delta."
   },
   pump_flow_delta: {
     folder: "Information.01_Temperatures",
@@ -256,9 +389,16 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "K",
+    min: -20,
+    max: 40,
+    maxAgeSec: 300,
     luxWriteId: "240",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Firmware-/model-dependent; may remain 0 if controller does not report heat source delta."
   },
   circulation_pump_delta_target: {
     folder: "Information.01_Temperatures",
@@ -266,9 +406,16 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "K",
+    min: -20,
+    max: 40,
+    maxAgeSec: 300,
     luxWriteId: "242",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Firmware-/model-dependent; typically populated on newer PWM pump controllers."
   },
   circulation_pump_delta: {
     folder: "Information.01_Temperatures",
@@ -276,9 +423,16 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "K",
+    min: -20,
+    max: 40,
+    maxAgeSec: 300,
     luxWriteId: "243",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Firmware-/model-dependent; typically populated on newer PWM pump controllers."
   },
   // ==========================================
   // Information.02_Inputs
@@ -291,6 +445,9 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "29",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 41
   },
   BWTin: {
@@ -300,7 +457,10 @@ const INFO_MAPPING = {
     type: "number",
     states: switchStates,
     luxWriteId: "30",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   EVUin: {
     folder: "Information.02_Inputs",
@@ -310,6 +470,9 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "31",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 43
   },
   HDin: {
@@ -319,7 +482,10 @@ const INFO_MAPPING = {
     type: "number",
     states: switchStates,
     luxWriteId: "32",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   MOTin: {
     folder: "Information.02_Inputs",
@@ -329,6 +495,9 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "33",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 45
   },
   NDin: {
@@ -338,7 +507,10 @@ const INFO_MAPPING = {
     type: "number",
     states: switchStates,
     luxWriteId: "34",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   AnalogIn: {
     folder: "Information.02_Inputs",
@@ -346,9 +518,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "V",
+    maxAgeSec: 300,
     luxWriteId: "147",
     factor: 100,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   flow_rate_heat_source: {
     folder: "Information.02_Inputs",
@@ -356,9 +532,15 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "l/h",
+    min: 0,
+    maxAgeSec: 300,
     luxWriteId: "173",
     factor: 1,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Hardware-/sensor-dependent; 0 if no heat-source flow meter is installed."
   },
   HDin_pressure: {
     folder: "Information.02_Inputs",
@@ -366,10 +548,17 @@ const INFO_MAPPING = {
     role: "value.pressure",
     type: "number",
     unit: "bar",
+    min: 0,
+    max: 100,
+    maxAgeSec: 300,
     luxWriteId: "180",
     factor: 100,
     dataSource: "raw_value",
-    visiIndex: 292
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 292,
+    availabilityNote: "Requires analog pressure sensors (visibility index 292)."
   },
   NDin_pressure: {
     folder: "Information.02_Inputs",
@@ -377,10 +566,17 @@ const INFO_MAPPING = {
     role: "value.pressure",
     type: "number",
     unit: "bar",
+    min: -1,
+    max: 50,
+    maxAgeSec: 300,
     luxWriteId: "181",
     factor: 100,
     dataSource: "raw_value",
-    visiIndex: 292
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 292,
+    availabilityNote: "Requires analog pressure sensors (visibility index 292)."
   },
   EVU2in: {
     folder: "Information.02_Inputs",
@@ -389,7 +585,10 @@ const INFO_MAPPING = {
     type: "number",
     states: switchStates,
     luxWriteId: "185",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   // ==========================================
   // Information.03_Outputs
@@ -402,6 +601,9 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "37",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 49
   },
   DefrostRequest: {
@@ -411,7 +613,10 @@ const INFO_MAPPING = {
     type: "number",
     states: switchStates,
     luxWriteId: "234",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   DefrostRequest2: {
     folder: "Information.03_Outputs",
@@ -420,7 +625,10 @@ const INFO_MAPPING = {
     type: "number",
     states: switchStates,
     luxWriteId: "235",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   BUPout: {
     folder: "Information.03_Outputs",
@@ -430,8 +638,18 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "38",
     dataSource: "raw_value",
+    capability: "native_and_modbus",
+    write: false,
+    writePersistence: "none",
     visiIndex: 50,
-    modbus: { type: "coil", register: 5, shiRegister: 10355, shiType: "input", configKey: "sync_modbus_coil_5" }
+    modbus: {
+      type: "coil",
+      register: 5,
+      shiRegister: 10355,
+      shiType: "input",
+      configKey: "sync_modbus_coil_5",
+      protocolSupport: "legacy_and_shi"
+    }
   },
   HUPout: {
     folder: "Information.03_Outputs",
@@ -441,9 +659,19 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "39",
     dataSource: "raw_value",
+    capability: "native_and_modbus",
+    write: false,
+    writePersistence: "none",
     required: true,
     visiIndex: 52,
-    modbus: { type: "coil", register: 2, shiRegister: 10354, shiType: "input", configKey: "sync_modbus_coil_2" }
+    modbus: {
+      type: "coil",
+      register: 2,
+      shiRegister: 10354,
+      shiType: "input",
+      configKey: "sync_modbus_coil_2",
+      protocolSupport: "legacy_and_shi"
+    }
   },
   VENout: {
     folder: "Information.03_Outputs",
@@ -453,7 +681,15 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "42",
     dataSource: "raw_value",
-    modbus: { type: "coil", register: 3, configKey: "sync_modbus_coil_3" }
+    capability: "native_and_modbus",
+    write: false,
+    writePersistence: "none",
+    modbus: {
+      type: "coil",
+      register: 3,
+      configKey: "sync_modbus_coil_3",
+      protocolSupport: "legacy_only"
+    }
   },
   VBOout: {
     folder: "Information.03_Outputs",
@@ -462,7 +698,10 @@ const INFO_MAPPING = {
     type: "number",
     states: switchStates,
     luxWriteId: "43",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   VD1out: {
     folder: "Information.03_Outputs",
@@ -472,6 +711,9 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "44",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     required: true
   },
   VD2out: {
@@ -481,7 +723,10 @@ const INFO_MAPPING = {
     type: "number",
     states: switchStates,
     luxWriteId: "45",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   ZIPout: {
     folder: "Information.03_Outputs",
@@ -491,9 +736,19 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "46",
     dataSource: "raw_value",
+    capability: "native_and_modbus",
+    write: false,
+    writePersistence: "none",
     required: true,
     visiIndex: 59,
-    modbus: { type: "coil", register: 7, shiRegister: 10070, shiType: "holding", configKey: "sync_modbus_coil_7" }
+    modbus: {
+      type: "coil",
+      register: 7,
+      shiRegister: 10070,
+      shiType: "holding",
+      configKey: "sync_modbus_coil_7",
+      protocolSupport: "legacy_and_shi"
+    }
   },
   Virtual_ZIP_Status: {
     folder: "Information.03_Outputs",
@@ -503,7 +758,10 @@ const INFO_MAPPING = {
     write: false,
     def: false,
     isVirtual: true,
-    required: true
+    capability: "virtual",
+    writePersistence: "none",
+    required: true,
+    availabilityNote: "Legacy boolean indicator (true on running OR unconfirmed stop/recovery). For exact distinction read Information.12_SystemInfo.zip_status_json."
   },
   Virtual_ZIP_Remaining_Time: {
     name: {
@@ -513,9 +771,13 @@ const INFO_MAPPING = {
     role: "value.interval",
     type: "number",
     unit: "s",
+    min: 0,
+    timeSemantics: "duration",
     write: false,
     folder: "Information.03_Outputs",
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
     required: true,
     def: 0
   },
@@ -527,8 +789,16 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "47",
     dataSource: "raw_value",
+    capability: "native_and_modbus",
+    write: false,
+    writePersistence: "none",
     visiIndex: 60,
-    modbus: { type: "coil", register: 4, configKey: "sync_modbus_coil_4" }
+    modbus: {
+      type: "coil",
+      register: 4,
+      configKey: "sync_modbus_coil_4",
+      protocolSupport: "legacy_only"
+    }
   },
   ZW1out: {
     folder: "Information.03_Outputs",
@@ -538,6 +808,9 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "48",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 61
   },
   ZW2SSTout: {
@@ -547,7 +820,10 @@ const INFO_MAPPING = {
     type: "number",
     states: switchStates,
     luxWriteId: "49",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   analogOut1: {
     folder: "Information.03_Outputs",
@@ -555,9 +831,15 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "V",
+    min: 0,
+    max: 10,
+    maxAgeSec: 300,
     luxWriteId: "156",
     factor: 100,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 248
   },
   analogOut2: {
@@ -566,9 +848,15 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "V",
+    min: 0,
+    max: 10,
+    maxAgeSec: 300,
     luxWriteId: "157",
     factor: 100,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 249
   },
   compressor_heater: {
@@ -578,7 +866,10 @@ const INFO_MAPPING = {
     type: "number",
     states: switchStates,
     luxWriteId: "182",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   pump_pwm: {
     folder: "Information.03_Outputs",
@@ -586,8 +877,15 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "%",
+    min: 0,
+    max: 100,
+    maxAgeSec: 300,
     luxWriteId: "183",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Available on PWM-equipped heat source pumps; may report 0 on relay pumps."
   },
   circulation_pump_pwm: {
     folder: "Information.03_Outputs",
@@ -595,8 +893,15 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "%",
+    min: 0,
+    max: 100,
+    maxAgeSec: 300,
     luxWriteId: "241",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Available on PWM-equipped heating circulation pumps; may report 0 on 0-10V pumps."
   },
   mixer1_opened: {
     folder: "Information.03_Outputs",
@@ -605,6 +910,9 @@ const INFO_MAPPING = {
     type: "boolean",
     luxWriteId: "40",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 7
     // C0040
   },
@@ -615,6 +923,9 @@ const INFO_MAPPING = {
     type: "boolean",
     luxWriteId: "41",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 7
     // C0041
   },
@@ -625,6 +936,9 @@ const INFO_MAPPING = {
     type: "boolean",
     luxWriteId: "55",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 8
     // C0055
   },
@@ -635,19 +949,30 @@ const INFO_MAPPING = {
     type: "boolean",
     luxWriteId: "54",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 8
     // C0054
   },
+  // Bekannte Modbus-Only-Platzhalter (keine native TCP-ID, kein Fallback auf 9991..9997!)
   BOSUPout: {
     folder: "Information.03_Outputs",
     name: "Ventil.-BOSUP",
     role: "switch",
     type: "boolean",
     write: true,
-    luxWriteId: "9991",
-    // Platzhalter
-    dataSource: "raw_value",
-    modbus: { type: "coil", register: 6, shiRegister: 10350, shiType: "input", configKey: "sync_modbus_coil_6" }
+    capability: "modbus_only",
+    writePersistence: "temporary_override",
+    availabilityNote: "Known Modbus-only placeholder (Legacy Coil 6 / SHI Input 10350 read-only). No native TCP register; hardware verification required.",
+    modbus: {
+      type: "coil",
+      register: 6,
+      shiRegister: 10350,
+      shiType: "input",
+      configKey: "sync_modbus_coil_6",
+      protocolSupport: "legacy_and_shi"
+    }
   },
   FUP1out: {
     folder: "Information.03_Outputs",
@@ -655,10 +980,17 @@ const INFO_MAPPING = {
     role: "switch",
     type: "boolean",
     write: true,
-    luxWriteId: "9992",
-    // Platzhalter
-    dataSource: "raw_value",
-    modbus: { type: "coil", register: 8, shiRegister: 10351, shiType: "input", configKey: "sync_modbus_coil_8" }
+    capability: "modbus_only",
+    writePersistence: "temporary_override",
+    availabilityNote: "Known Modbus-only placeholder (Legacy Coil 8 / SHI Input 10351 read-only). No native TCP register; hardware verification required.",
+    modbus: {
+      type: "coil",
+      register: 8,
+      shiRegister: 10351,
+      shiType: "input",
+      configKey: "sync_modbus_coil_8",
+      protocolSupport: "legacy_and_shi"
+    }
   },
   FUP3out: {
     folder: "Information.03_Outputs",
@@ -666,10 +998,17 @@ const INFO_MAPPING = {
     role: "switch",
     type: "boolean",
     write: true,
-    luxWriteId: "9993",
-    // Platzhalter
-    dataSource: "raw_value",
-    modbus: { type: "coil", register: 9, shiRegister: 10353, shiType: "input", configKey: "sync_modbus_coil_9" }
+    capability: "modbus_only",
+    writePersistence: "temporary_override",
+    availabilityNote: "Known Modbus-only placeholder (Legacy Coil 9 / SHI Input 10353 read-only). No native TCP register; hardware verification required.",
+    modbus: {
+      type: "coil",
+      register: 9,
+      shiRegister: 10353,
+      shiType: "input",
+      configKey: "sync_modbus_coil_9",
+      protocolSupport: "legacy_and_shi"
+    }
   },
   SLP_out: {
     folder: "Information.03_Outputs",
@@ -677,10 +1016,15 @@ const INFO_MAPPING = {
     role: "switch",
     type: "boolean",
     write: true,
-    luxWriteId: "9994",
-    // Platzhalter
-    dataSource: "raw_value",
-    modbus: { type: "coil", register: 10, configKey: "sync_modbus_coil_10" }
+    capability: "modbus_only",
+    writePersistence: "temporary_override",
+    availabilityNote: "Known Modbus-only placeholder (Legacy Coil 10). No native TCP register; hardware verification required.",
+    modbus: {
+      type: "coil",
+      register: 10,
+      configKey: "sync_modbus_coil_10",
+      protocolSupport: "legacy_only"
+    }
   },
   SUP_out: {
     folder: "Information.03_Outputs",
@@ -688,10 +1032,15 @@ const INFO_MAPPING = {
     role: "switch",
     type: "boolean",
     write: true,
-    luxWriteId: "9995",
-    // Platzhalter
-    dataSource: "raw_value",
-    modbus: { type: "coil", register: 11, configKey: "sync_modbus_coil_11" }
+    capability: "modbus_only",
+    writePersistence: "temporary_override",
+    availabilityNote: "Known Modbus-only placeholder (Legacy Coil 11). No native TCP register; hardware verification required.",
+    modbus: {
+      type: "coil",
+      register: 11,
+      configKey: "sync_modbus_coil_11",
+      protocolSupport: "legacy_only"
+    }
   },
   VSK_out: {
     folder: "Information.03_Outputs",
@@ -699,10 +1048,15 @@ const INFO_MAPPING = {
     role: "switch",
     type: "boolean",
     write: true,
-    luxWriteId: "9996",
-    // Platzhalter
-    dataSource: "raw_value",
-    modbus: { type: "coil", register: 12, configKey: "sync_modbus_coil_12" }
+    capability: "modbus_only",
+    writePersistence: "temporary_override",
+    availabilityNote: "Known Modbus-only placeholder (Legacy Coil 12). No native TCP register; hardware verification required.",
+    modbus: {
+      type: "coil",
+      register: 12,
+      configKey: "sync_modbus_coil_12",
+      protocolSupport: "legacy_only"
+    }
   },
   FRH_out: {
     folder: "Information.03_Outputs",
@@ -710,13 +1064,18 @@ const INFO_MAPPING = {
     role: "switch",
     type: "boolean",
     write: true,
-    luxWriteId: "9997",
-    // Platzhalter
-    dataSource: "raw_value",
-    modbus: { type: "coil", register: 13, configKey: "sync_modbus_coil_13" }
+    capability: "modbus_only",
+    writePersistence: "temporary_override",
+    availabilityNote: "Known Modbus-only placeholder (Legacy Coil 13). No native TCP register; hardware verification required.",
+    modbus: {
+      type: "coil",
+      register: 13,
+      configKey: "sync_modbus_coil_13",
+      protocolSupport: "legacy_only"
+    }
   },
   // ==========================================
-  // Information.04_Timers
+  // Information.04_Timers (Dauern > 24 h zulässig)
   // ==========================================
   Time_WPein_akt: {
     folder: "Information.04_Timers",
@@ -724,8 +1083,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "67",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_ZWE1_akt: {
     folder: "Information.04_Timers",
@@ -733,8 +1096,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "68",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_ZWE2_akt: {
     folder: "Information.04_Timers",
@@ -742,8 +1109,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "69",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Timer_EinschVerz: {
     folder: "Information.04_Timers",
@@ -751,8 +1122,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "70",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_SSPAUS_akt: {
     folder: "Information.04_Timers",
@@ -760,8 +1135,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "71",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_SSPEIN_akt: {
     folder: "Information.04_Timers",
@@ -769,8 +1148,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "72",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_VDStd_akt: {
     folder: "Information.04_Timers",
@@ -778,8 +1161,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "73",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_HRM_akt: {
     folder: "Information.04_Timers",
@@ -787,8 +1174,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "74",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_HRW_akt: {
     folder: "Information.04_Timers",
@@ -796,8 +1187,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "75",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_LGS_akt: {
     folder: "Information.04_Timers",
@@ -805,8 +1200,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "76",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_SBW_akt: {
     folder: "Information.04_Timers",
@@ -814,8 +1213,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "77",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_AbtIn: {
     folder: "Information.04_Timers",
@@ -823,8 +1226,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "141",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   Time_Heissgas: {
     folder: "Information.04_Timers",
@@ -832,8 +1239,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "158",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   // ==========================================
   // Information.05_OperatingHours
@@ -844,9 +1255,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "h",
+    min: 0,
     luxWriteId: "56",
     factor: 3600,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     required: true,
     visiIndex: 80
   },
@@ -855,8 +1270,12 @@ const INFO_MAPPING = {
     name: "Switch cycles compressor 1",
     role: "value",
     type: "number",
+    min: 0,
     luxWriteId: "57",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     required: true,
     visiIndex: 81
   },
@@ -866,9 +1285,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "h",
+    min: 0,
     luxWriteId: "58",
     factor: 3600,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 83
   },
   starts_compressor2: {
@@ -876,8 +1299,12 @@ const INFO_MAPPING = {
     name: "Switch cycles compressor 2",
     role: "value",
     type: "number",
+    min: 0,
     luxWriteId: "59",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 84
   },
   hours_2nd_heat_source1: {
@@ -886,9 +1313,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "h",
+    min: 0,
     luxWriteId: "60",
     factor: 3600,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 86
   },
   hours_2nd_heat_source2: {
@@ -897,9 +1328,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "h",
+    min: 0,
     luxWriteId: "61",
     factor: 3600,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 87
   },
   hours_heatpump: {
@@ -908,9 +1343,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "h",
+    min: 0,
     luxWriteId: "63",
     factor: 3600,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   hours_heating: {
     folder: "Information.05_OperatingHours",
@@ -918,9 +1357,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "h",
+    min: 0,
     luxWriteId: "64",
     factor: 3600,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   hours_warmwater: {
     folder: "Information.05_OperatingHours",
@@ -928,9 +1371,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "h",
+    min: 0,
     luxWriteId: "65",
     factor: 3600,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   // ==========================================
   // Information.06_ErrorLog, 07_Outages, 08_OperatingState
@@ -941,7 +1388,13 @@ const INFO_MAPPING = {
     role: "json",
     type: "json",
     isVirtual: true,
-    required: true
+    isDerivedJson: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    required: true,
+    def: "[]",
+    availabilityNote: "Historical device error log (domain=error, recordType=history, UTC timestamp reference). Not an active fault indicator."
   },
   Abschaltungen: {
     folder: "Information.07_Outages",
@@ -949,13 +1402,20 @@ const INFO_MAPPING = {
     role: "json",
     type: "json",
     isVirtual: true,
-    required: true
+    isDerivedJson: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    required: true,
+    def: "[]",
+    availabilityNote: "Historical device outage log (domain=outage, recordType=history, UTC timestamp reference). Not an active fault indicator."
   },
   WP_BZ_akt: {
     folder: "Information.08_OperatingState",
     name: "Current operating state code",
     role: "value",
     type: "number",
+    maxAgeSec: 300,
     states: {
       en: {
         0: "Heating",
@@ -980,6 +1440,9 @@ const INFO_MAPPING = {
     },
     luxWriteId: "80",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     required: true
   },
   decision_log_json: {
@@ -989,6 +1452,9 @@ const INFO_MAPPING = {
     type: "string",
     write: false,
     isVirtual: true,
+    isDerivedJson: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: "[]"
   },
   cycle_optimization_active: {
@@ -998,6 +1464,8 @@ const INFO_MAPPING = {
     type: "boolean",
     write: false,
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: false
   },
   adapter_override_state: {
@@ -1007,6 +1475,8 @@ const INFO_MAPPING = {
     type: "string",
     write: false,
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: "Leerlauf / Standard"
   },
   heatpump_extendet_state_string: {
@@ -1014,6 +1484,10 @@ const INFO_MAPPING = {
     name: "Extended state text",
     role: "text",
     type: "string",
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
     dataSource: "value"
   },
   opStateHeating: {
@@ -1021,18 +1495,26 @@ const INFO_MAPPING = {
     name: "Operating state heating",
     role: "value",
     type: "number",
+    maxAgeSec: 300,
     states: {
       en: { 0: "Reduced", 1: "Normal", 2: "Heating limit", 3: "Off", 4: "Frost protection" },
       de: { 0: "Abgesenkt", 1: "Normal", 2: "Heizgrenze", 3: "Aus", 4: "Frostschutz" }
     },
     luxWriteId: "125",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   opStateHeatingString: {
     folder: "Information.08_OperatingState",
     name: "Operating state heating text",
     role: "text",
     type: "string",
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
     dataSource: "value",
     required: true
   },
@@ -1041,6 +1523,10 @@ const INFO_MAPPING = {
     name: "Operating state hot water text",
     role: "text",
     type: "string",
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
     dataSource: "value"
   },
   bivalentLevel: {
@@ -1053,7 +1539,10 @@ const INFO_MAPPING = {
       de: { 1: "Ein Verdichter erlaubt", 2: "Zwei Verdichter erlaubt", 3: "Zusatzw\xE4rmeerzeuger erlaubt" }
     },
     luxWriteId: "79",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   heatpump_duration: {
     folder: "Information.08_OperatingState",
@@ -1061,14 +1550,23 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isDurationFormat: true,
+    timeSemantics: "duration",
     luxWriteId: "120",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Populated directly by older FW 2.x controllers (C0120). Newer FW 3.x may send 0; virtualStates.ts falls back to WP_BZ_akt.lc."
   },
   heatpump_state_string: {
     folder: "Information.08_OperatingState",
     name: "Heat pump state text",
     role: "text",
     type: "string",
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
     dataSource: "value"
   },
   opStateCoolingString: {
@@ -1077,7 +1575,10 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     dataSource: "value",
-    isVirtual: true
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none"
   },
   // ==========================================
   // Information.09_ThermalEnergy & 10_Energy
@@ -1088,9 +1589,14 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
+    maxAgeSec: 600,
     luxWriteId: "151",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   thermalenergy_warmwater: {
     folder: "Information.09_ThermalEnergy",
@@ -1098,9 +1604,14 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
+    maxAgeSec: 600,
     luxWriteId: "152",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   thermalenergy_swimmingpool: {
     folder: "Information.09_ThermalEnergy",
@@ -1108,9 +1619,14 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
+    maxAgeSec: 600,
     luxWriteId: "153",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 250
   },
   thermalenergy_total: {
@@ -1119,10 +1635,16 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
+    maxAgeSec: 600,
     luxWriteId: "154",
     factor: 10,
     dataSource: "raw_value",
-    isVirtual: true
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Derived sum: thermalenergy_heating (C0151) + thermalenergy_warmwater (C0152) [+ ZWE1 P1059 if include_zwe_in_heating_energy is enabled]. Set to null if required operands are invalid/stale."
   },
   heat_amount_counter_since: {
     folder: "Information.09_ThermalEnergy",
@@ -1130,9 +1652,14 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "852",
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Cumulative controller heat meter; reference start date is exposed via heat_amount_date (P0880)."
   },
   heat_amount_wq: {
     folder: "Information.09_ThermalEnergy",
@@ -1140,9 +1667,13 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "853",
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   heat_amount_hz_param: {
     folder: "Information.09_ThermalEnergy",
@@ -1150,9 +1681,13 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "854",
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   heat_amount_wq_ges: {
     folder: "Information.09_ThermalEnergy",
@@ -1160,9 +1695,13 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "855",
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   heat_amount_bw_param: {
     folder: "Information.09_ThermalEnergy",
@@ -1170,9 +1709,13 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "878",
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   heat_amount_sw_param: {
     folder: "Information.09_ThermalEnergy",
@@ -1180,9 +1723,13 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "879",
     factor: 100,
     dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 250
   },
   heat_amount_date: {
@@ -1190,19 +1737,29 @@ const INFO_MAPPING = {
     name: { en: "Heat amount reference date", de: "W\xE4rmemenge Z\xE4hler-Startdatum" },
     role: "date",
     type: "string",
+    timeSemantics: "unix_timestamp",
     luxWriteId: "880",
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Formatted from controller Unix timestamp (UTC reference; 0 indicates reset/unset)."
   },
   thermalenergy_ZWE1: {
     folder: "Information.09_ThermalEnergy",
     name: "Thermal energy second heat generator generated",
     role: "value.energy.consumed",
     type: "number",
+    min: 0,
     luxWriteId: "1059",
     unit: "kWh",
     factor: 10,
     dataSource: "raw_parameter",
-    visiIndex: 324
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 324,
+    availabilityNote: "Second heat generator thermal energy (P1059, visibility index 324)."
   },
   heat_amount_heating_2: {
     folder: "Information.09_ThermalEnergy",
@@ -1210,10 +1767,15 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "1015",
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
     // P1015
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Twin / secondary controller heat counter (P1015)."
   },
   heat_amount_dhw_2: {
     folder: "Information.09_ThermalEnergy",
@@ -1221,10 +1783,15 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "1016",
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
     // P1016
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Twin / secondary controller DHW heat counter (P1016)."
   },
   heat_amount_pool_2: {
     folder: "Information.09_ThermalEnergy",
@@ -1232,11 +1799,16 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "1017",
     factor: 100,
     dataSource: "raw_parameter",
-    visiIndex: 250
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 250,
     // P1017
+    availabilityNote: "Twin / secondary controller pool heat counter (P1017)."
   },
   heat_amount_counter_2: {
     folder: "Information.09_ThermalEnergy",
@@ -1244,10 +1816,15 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "1018",
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
     // P1018
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Twin / secondary controller total heat counter (P1018)."
   },
   energy_heating: {
     folder: "Information.10_Energy",
@@ -1256,28 +1833,45 @@ const INFO_MAPPING = {
     luxWriteId: "1136",
     type: "number",
     unit: "kWh",
+    min: 0,
+    maxAgeSec: 600,
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Internal electrical energy counter (heating, P1136); firmware-dependent availability."
   },
   energy_warmwater: {
     folder: "Information.10_Energy",
     name: "Energy hot water consumed",
     role: "value.energy.consumed",
-    type: "number",
     luxWriteId: "1137",
+    type: "number",
     unit: "kWh",
+    min: 0,
+    maxAgeSec: 600,
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Internal electrical energy counter (DHW, P1137); firmware-dependent availability."
   },
   energy_swimmingpool: {
     folder: "Information.10_Energy",
     name: "Energy pool consumed",
     role: "value.energy.consumed",
-    type: "number",
     luxWriteId: "1138",
+    type: "number",
     unit: "kWh",
+    min: 0,
+    maxAgeSec: 600,
     factor: 100,
     dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 250
   },
   energy_total: {
@@ -1286,22 +1880,30 @@ const INFO_MAPPING = {
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
+    maxAgeSec: 600,
     isVirtual: true,
-    required: true
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    required: true,
+    availabilityNote: "Derived sum: energy_heating (P1136) + energy_warmwater (P1137) [+ ZWE1 if configured]. Set to null when required operands are invalid/stale."
   },
-  // ==========================================
-  // ZUSATZ: Energie & Twin-Verbräuche
-  // ==========================================
   energy_zwe1_input: {
     folder: "Information.10_Energy",
     name: { en: "Energy ZWE consumed", de: "Energieaufnahme Zweiter W\xE4rmeerzeuger" },
     role: "value.energy.consumed",
     type: "number",
     unit: "kWh",
+    min: 0,
     luxWriteId: "1140",
     factor: 100,
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
     // P1140
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Firmware-/model-dependent electrical input counter for second heat generator (P1140)."
   },
   // ==========================================
   // Information.12_SystemInfo
@@ -1311,7 +1913,10 @@ const INFO_MAPPING = {
     name: "Heat pump type",
     role: "text",
     type: "string",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   firmware: {
     folder: "Information.12_SystemInfo",
@@ -1319,35 +1924,50 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     luxWriteId: "81",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   ip_address: {
     folder: "Information.12_SystemInfo",
     name: "Current IP address",
     role: "info.ip",
     type: "string",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   subnet: {
     folder: "Information.12_SystemInfo",
     name: "Subnet mask",
     role: "info.address",
     type: "string",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   broadcast_address: {
     folder: "Information.12_SystemInfo",
     name: "Broadcast address",
     role: "info.address",
     type: "string",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   standard_gateway: {
     folder: "Information.12_SystemInfo",
     name: "Standard gateway",
     role: "info.address",
     type: "string",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   LIN_exists: {
     folder: "Information.12_SystemInfo",
@@ -1355,33 +1975,51 @@ const INFO_MAPPING = {
     role: "indicator",
     type: "boolean",
     luxWriteId: "174",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   deviceTime: {
     folder: "Information.12_SystemInfo",
     name: "Device time",
     role: "date",
     type: "string",
+    timeSemantics: "unix_timestamp",
     luxWriteId: "134",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Formatted from controller Unix timestamp (UTC reference)."
   },
   write_cycles_today: {
     folder: "Information.12_SystemInfo",
     name: "Write cycles to flash (today)",
     role: "value",
     type: "number",
+    min: 0,
     isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
     required: true,
-    def: 0
+    def: 0,
+    availabilityNote: "Operational native TCP write counter only \u2014 not a manufacturer EEPROM/flash lifetime calculation."
   },
   write_cycles_total: {
     folder: "Information.12_SystemInfo",
     name: "Write cycles to flash (total)",
     role: "value",
     type: "number",
+    min: 0,
     isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
     required: true,
-    def: 0
+    def: 0,
+    availabilityNote: "Operational native TCP write counter only \u2014 not a manufacturer EEPROM/flash lifetime calculation."
   },
   pump_frequency: {
     folder: "Information.12_SystemInfo",
@@ -1389,8 +2027,15 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "Hz",
+    min: 0,
+    max: 200,
+    maxAgeSec: 300,
     luxWriteId: "231",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Inverter models only; fixed-speed compressors report 0."
   },
   current_heat_output: {
     folder: "Information.12_SystemInfo",
@@ -1398,8 +2043,15 @@ const INFO_MAPPING = {
     role: "value.power",
     type: "number",
     unit: "W",
+    min: 0,
+    max: 5e4,
+    maxAgeSec: 300,
     luxWriteId: "257",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Thermal output strictly in W (not kW). Web fallbacks must use W (W01). Firmware-/model-dependent."
   },
   current_power_consumption: {
     folder: "Information.12_SystemInfo",
@@ -1407,8 +2059,15 @@ const INFO_MAPPING = {
     role: "value.power.consumption",
     type: "number",
     unit: "W",
+    min: 0,
+    max: 3e4,
+    maxAgeSec: 300,
     luxWriteId: "268",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Electrical input power strictly in W (not kW). Web fallbacks must use W (W01). Firmware-/model-dependent."
   },
   heat_amount_flow_rate: {
     folder: "Information.12_SystemInfo",
@@ -1416,8 +2075,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "l/h",
+    min: 0,
+    maxAgeSec: 300,
     luxWriteId: "155",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   serial_number_date: {
     folder: "Information.12_SystemInfo",
@@ -1425,7 +2089,10 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     luxWriteId: "874",
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   serial_number_hex: {
     folder: "Information.12_SystemInfo",
@@ -1433,17 +2100,28 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     luxWriteId: "875",
-    dataSource: "raw_parameter"
+    dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   watchdog: {
+    // Bekannter Modbus-Only-Platzhalter (keine native TCP-ID 9999!)
     folder: "Information.12_SystemInfo",
     name: "Watchdog Modbus",
     role: "indicator",
     type: "boolean",
-    luxWriteId: "9999",
-    dataSource: "raw_parameter",
-    modbus: { type: "coil", register: 1, configKey: "sync_modbus_coil_1" },
-    def: false
+    write: false,
+    capability: "modbus_only",
+    writePersistence: "none",
+    def: false,
+    availabilityNote: "Known Modbus-only placeholder (Legacy Coil 1). No native TCP register; hardware verification required.",
+    modbus: {
+      type: "coil",
+      register: 1,
+      configKey: "sync_modbus_coil_1",
+      protocolSupport: "legacy_only"
+    }
   },
   check_firmware: {
     folder: "Information.12_SystemInfo",
@@ -1451,6 +2129,8 @@ const INFO_MAPPING = {
     role: "button",
     type: "boolean",
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "action_trigger",
     write: true,
     def: false
   },
@@ -1460,6 +2140,9 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
     required: true,
     def: ""
   },
@@ -1469,6 +2152,9 @@ const INFO_MAPPING = {
     role: "indicator.update",
     type: "boolean",
     isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
     required: true,
     def: false
   },
@@ -1478,20 +2164,23 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
     required: true,
     def: ""
   },
-  // ==========================================
-  // NACHTRAG: Hardware-Feedback (Calculations)
-  // ==========================================
   model_code: {
     folder: "Information.12_SystemInfo",
     name: { en: "Heat pump model code", de: "W\xE4rmepumpen Modell-Code" },
     role: "value",
     type: "number",
     luxWriteId: "78",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
     // C0078
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   rbe_version: {
     folder: "Information.12_SystemInfo",
@@ -1499,8 +2188,12 @@ const INFO_MAPPING = {
     role: "text",
     type: "string",
     luxWriteId: "258",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
     // C0258
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: "Populated when an RBE thermostat is connected."
   },
   // ==========================================
   // Information.13_Cooling & 14_Solar & 15_Ventilation
@@ -1511,10 +2204,15 @@ const INFO_MAPPING = {
     role: "level.mode.thermostat",
     type: "number",
     write: true,
+    min: 0,
+    max: 1,
     luxWriteId: "108",
     states: { en: { 0: "Off", 1: "Automatic" }, de: { 0: "Aus", 1: "Automatik" } },
     dataSource: "raw_parameter",
-    visiIndex: 5
+    capability: "native_only",
+    writePersistence: "permanent_setting",
+    visiIndex: 5,
+    availabilityNote: "Some controllers report RAW 3005 [5] = 0 while mode is Off even when cooling hardware is installed (C0066 > 0)."
   },
   cooling_status: {
     folder: "Information.13_Cooling",
@@ -1522,13 +2220,17 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     write: false,
+    maxAgeSec: 300,
     luxWriteId: "6",
     states: {
       en: { 0: "Off", 1: "no demand", 2: "Demand", 3: "active" },
       de: { 0: "Aus", 1: "Keine Anforderung", 2: "Anforderung", 3: "Aktiv" }
     },
     dataSource: "raw_value",
-    visiIndex: 5
+    capability: "native_only",
+    writePersistence: "none",
+    visiIndex: 5,
+    availabilityNote: "CMD 3004 index 6 (distinct from Settings parameter away_heating_enddate on CMD 3003 index 6)."
   },
   ID_WEB_FreigabKuehl: {
     folder: "Information.13_Cooling",
@@ -1537,6 +2239,9 @@ const INFO_MAPPING = {
     type: "boolean",
     luxWriteId: "146",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 5
   },
   hours_cooling: {
@@ -1545,9 +2250,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "h",
+    min: 0,
     luxWriteId: "66",
     factor: 3600,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 5
   },
   energy_cooling: {
@@ -1555,10 +2264,14 @@ const INFO_MAPPING = {
     name: "Energy cooling consumed",
     role: "value.energy.consumed",
     type: "number",
+    min: 0,
     luxWriteId: "1139",
     unit: "kWh",
     factor: 100,
     dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 5
   },
   thermalenergy_cooling: {
@@ -1566,10 +2279,14 @@ const INFO_MAPPING = {
     name: "Thermal energy cooling",
     role: "value.energy.consumed",
     type: "number",
+    min: 0,
     luxWriteId: "1135",
     unit: "kWh",
     factor: 100,
     dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 5
   },
   solar_collector_temperature: {
@@ -1578,9 +2295,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -50,
+    max: 250,
+    maxAgeSec: 300,
     luxWriteId: "26",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 250
   },
   solar_buffer_temperature: {
@@ -1589,9 +2312,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -20,
+    max: 130,
+    maxAgeSec: 300,
     luxWriteId: "27",
     factor: 10,
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 250
   },
   solar_pump_status: {
@@ -1602,6 +2331,9 @@ const INFO_MAPPING = {
     states: switchStates,
     luxWriteId: "52",
     dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 250
   },
   hours_solar: {
@@ -1610,9 +2342,13 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "h",
+    min: 0,
     luxWriteId: "882",
     factor: 3600,
     dataSource: "raw_parameter",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none",
     visiIndex: 250
   },
   ventilation_supply_air_temperature: {
@@ -1621,9 +2357,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -40,
+    max: 80,
+    maxAgeSec: 300,
     luxWriteId: "159",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   ventilation_exhaust_air_temperature: {
     folder: "Information.15_Ventilation",
@@ -1631,9 +2373,15 @@ const INFO_MAPPING = {
     role: "value.temperature",
     type: "number",
     unit: "\xB0C",
+    min: -40,
+    max: 80,
+    maxAgeSec: 300,
     luxWriteId: "160",
     factor: 10,
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   ventilation_supply_fan: {
     folder: "Information.15_Ventilation",
@@ -1641,8 +2389,14 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "%",
+    min: 0,
+    max: 100,
+    maxAgeSec: 300,
     luxWriteId: "164",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   ventilation_exhaust_fan: {
     folder: "Information.15_Ventilation",
@@ -1650,8 +2404,14 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "%",
+    min: 0,
+    max: 100,
+    maxAgeSec: 300,
     luxWriteId: "165",
-    dataSource: "raw_value"
+    dataSource: "raw_value",
+    capability: "native_only",
+    write: false,
+    writePersistence: "none"
   },
   // ==========================================
   // Information.16_Efficiency (COP & JAZ)
@@ -1662,28 +2422,48 @@ const INFO_MAPPING = {
     name: { en: "COP Total (Today)", de: "COP Gesamt (Heute)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_TOTAL
   },
   cop_total_7d: {
     folder: "Information.16_Efficiency.Total",
     name: { en: "COP Total (Last 7 Days)", de: "COP Gesamt (Letzte 7 Tage)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_TOTAL
   },
   cop_total_month: {
     folder: "Information.16_Efficiency.Total",
     name: { en: "COP Total (Current Month)", de: "COP Gesamt (Aktueller Monat)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_TOTAL
   },
   cop_total_year: {
     folder: "Information.16_Efficiency.Total",
     name: { en: "JAZ Total (Current Year)", de: "JAZ Gesamt (Aktuelles Jahr)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_TOTAL
   },
   // --- HEATING ---
   cop_heating_today: {
@@ -1691,28 +2471,48 @@ const INFO_MAPPING = {
     name: { en: "COP Heating (Today)", de: "COP Heizen (Heute)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_DOMAIN
   },
   cop_heating_7d: {
     folder: "Information.16_Efficiency.Heating",
     name: { en: "COP Heating (Last 7 Days)", de: "COP Heizen (Letzte 7 Tage)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_DOMAIN
   },
   cop_heating_month: {
     folder: "Information.16_Efficiency.Heating",
     name: { en: "COP Heating (Current Month)", de: "COP Heizen (Aktueller Monat)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_DOMAIN
   },
   cop_heating_year: {
     folder: "Information.16_Efficiency.Heating",
     name: { en: "JAZ Heating (Current Year)", de: "JAZ Heizen (Aktuelles Jahr)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_DOMAIN
   },
   // --- HOT WATER ---
   cop_water_today: {
@@ -1720,28 +2520,48 @@ const INFO_MAPPING = {
     name: { en: "COP Hot Water (Today)", de: "COP Warmwasser (Heute)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_DOMAIN
   },
   cop_water_7d: {
     folder: "Information.16_Efficiency.HotWater",
     name: { en: "COP Hot Water (Last 7 Days)", de: "COP Warmwasser (Letzte 7 Tage)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_DOMAIN
   },
   cop_water_month: {
     folder: "Information.16_Efficiency.HotWater",
     name: { en: "COP Hot Water (Current Month)", de: "COP Warmwasser (Aktueller Monat)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_DOMAIN
   },
   cop_water_year: {
     folder: "Information.16_Efficiency.HotWater",
     name: { en: "JAZ Hot Water (Current Year)", de: "JAZ Warmwasser (Aktuelles Jahr)" },
     role: "value",
     type: "number",
-    isVirtual: true
+    min: 0,
+    isVirtual: true,
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    availabilityNote: EFFICIENCY_NOTE_DOMAIN
   },
   // --- COOLING (EER / SEER) ---
   cop_cooling_today: {
@@ -1749,41 +2569,65 @@ const INFO_MAPPING = {
     name: { en: "EER Cooling (Today)", de: "EER / COP K\xFChlen (Heute)" },
     role: "value",
     type: "number",
+    min: 0,
     isVirtual: true,
-    visiIndex: 5
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 5,
+    availabilityNote: EFFICIENCY_NOTE_COOLING
   },
   cop_cooling_7d: {
     folder: "Information.16_Efficiency.Cooling",
     name: { en: "EER Cooling (Last 7 Days)", de: "EER / COP K\xFChlen (Letzte 7 Tage)" },
     role: "value",
     type: "number",
+    min: 0,
     isVirtual: true,
-    visiIndex: 5
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 5,
+    availabilityNote: EFFICIENCY_NOTE_COOLING
   },
   cop_cooling_month: {
     folder: "Information.16_Efficiency.Cooling",
     name: { en: "EER Cooling (Current Month)", de: "EER / COP K\xFChlen (Aktueller Monat)" },
     role: "value",
     type: "number",
+    min: 0,
     isVirtual: true,
-    visiIndex: 5
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 5,
+    availabilityNote: EFFICIENCY_NOTE_COOLING
   },
   cop_cooling_year: {
     folder: "Information.16_Efficiency.Cooling",
     name: { en: "SEER Cooling (Current Year)", de: "SEER / JAZ K\xFChlen (Aktuelles Jahr)" },
     role: "value",
     type: "number",
+    min: 0,
     isVirtual: true,
-    visiIndex: 5
+    capability: "virtual",
+    write: false,
+    writePersistence: "none",
+    visiIndex: 5,
+    availabilityNote: EFFICIENCY_NOTE_COOLING
   },
+  // --- COSTS ---
   cost_total_today: {
     folder: "Information.16_Efficiency.Costs",
     name: { en: "Electricity costs today", de: "Stromkosten heute" },
     role: "value",
     type: "number",
     unit: "\u20AC",
+    min: 0,
     write: false,
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: 0
   },
   cost_total_month: {
@@ -1792,8 +2636,11 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "\u20AC",
+    min: 0,
     write: false,
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: 0
   },
   cost_total_year: {
@@ -1802,8 +2649,11 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "\u20AC",
+    min: 0,
     write: false,
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: 0
   },
   heat_cost_per_kwh_today: {
@@ -1812,8 +2662,11 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "ct/kWh",
+    min: 0,
     write: false,
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: 0
   },
   heat_cost_per_kwh_month: {
@@ -1822,8 +2675,11 @@ const INFO_MAPPING = {
     role: "value",
     type: "number",
     unit: "ct/kWh",
+    min: 0,
     write: false,
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: 0
   },
   cost_summary_json: {
@@ -1833,9 +2689,14 @@ const INFO_MAPPING = {
     type: "string",
     write: false,
     isVirtual: true,
+    isDerivedJson: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: "{}"
   },
-  // PV
+  // ==========================================
+  // Information.17_PV_Surplus
+  // ==========================================
   pv_boost_active: {
     name: {
       en: "PV Boost Active",
@@ -1845,6 +2706,9 @@ const INFO_MAPPING = {
     role: "indicator",
     folder: "Information.17_PV_Surplus",
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
+    maxAgeSec: 300,
     def: false,
     write: false
   },
@@ -1857,6 +2721,8 @@ const INFO_MAPPING = {
     role: "value.datetime",
     folder: "Information.17_PV_Surplus",
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: "",
     write: false
   },
@@ -1869,6 +2735,8 @@ const INFO_MAPPING = {
     role: "value.datetime",
     folder: "Information.17_PV_Surplus",
     isVirtual: true,
+    capability: "virtual",
+    writePersistence: "none",
     def: "",
     write: false
   },
@@ -1879,6 +2747,10 @@ const INFO_MAPPING = {
     type: "string",
     write: false,
     isVirtual: true,
+    isDerivedJson: true,
+    capability: "virtual",
+    writePersistence: "none",
+    maxAgeSec: 300,
     def: "{}"
   }
 };

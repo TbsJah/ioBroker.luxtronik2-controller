@@ -10,14 +10,24 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level.mode.thermostat',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 4,
 		luxWriteId: '3',
 		states: {
 			en: { 0: 'Automatic', 1: 'Second heat gen.', 2: 'Party', 3: 'Holidays', 4: 'Off' },
 			de: { 0: 'Automatik', 1: 'Zweiter Erzeuger', 2: 'Party', 3: 'Urlaub', 4: 'Aus' },
 		},
 		dataSource: 'raw_parameter',
-		// Hinweis: Im SHI entspricht 10050 (Heating block: 0=free, 1=blocked -> Ba_Hz==4)
-		modbus: { type: 'holding', register: 7, configKey: 'sync_modbus_holding_7' },
+		capability: 'native_and_modbus',
+		writePersistence: 'permanent_setting',
+		availabilityNote:
+			'Permanent controller mode (enum 0..4). Legacy Modbus Holding 7 only; SHI 10050 is a binary heating block and is not equivalent.',
+		modbus: {
+			type: 'holding',
+			register: 7,
+			configKey: 'sync_modbus_holding_7',
+			protocolSupport: 'legacy_only',
+		},
 	},
 	warmwater_operation_mode: {
 		folder: 'Settings.01_OperatingMode',
@@ -25,13 +35,24 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level.mode.thermostat',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 4,
 		luxWriteId: '4',
 		states: {
 			en: { 0: 'Automatic', 1: 'Second heat gen.', 2: 'Party', 3: 'Holidays', 4: 'Off' },
 			de: { 0: 'Automatik', 1: 'Zweiter Erzeuger', 2: 'Party', 3: 'Urlaub', 4: 'Aus' },
 		},
 		dataSource: 'raw_parameter',
-		modbus: { type: 'holding', register: 8, configKey: 'sync_modbus_holding_8' },
+		capability: 'native_and_modbus',
+		writePersistence: 'permanent_setting',
+		availabilityNote:
+			'Permanent controller mode (enum 0..4). Legacy Modbus Holding 8 only (no direct SHI enum equivalent).',
+		modbus: {
+			type: 'holding',
+			register: 8,
+			configKey: 'sync_modbus_holding_8',
+			protocolSupport: 'legacy_only',
+		},
 	},
 	heating_curve_end_point: {
 		folder: 'Settings.02_Heating',
@@ -40,11 +61,22 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 90,
 		luxWriteId: '11',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_and_modbus',
+		writePersistence: 'permanent_setting',
 		required: true,
-		modbus: { type: 'holding', register: 15, configKey: 'sync_modbus_holding_15' },
+		availabilityNote:
+			'Permanent heating curve anchor at -20 °C outside temperature (separate from temporary offsets or schedules). Legacy Modbus Holding 15 only.',
+		modbus: {
+			type: 'holding',
+			register: 15,
+			configKey: 'sync_modbus_holding_15',
+			protocolSupport: 'legacy_only',
+		},
 	},
 	heating_curve_parallel_offset: {
 		folder: 'Settings.02_Heating',
@@ -53,11 +85,22 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 90,
 		luxWriteId: '12',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_and_modbus',
+		writePersistence: 'permanent_setting',
 		required: true,
-		modbus: { type: 'holding', register: 16, configKey: 'sync_modbus_holding_16' },
+		availabilityNote:
+			'Permanent heating curve base point at +20 °C outside temperature (separate from temporary offsets or schedules). Legacy Modbus Holding 16 only.',
+		modbus: {
+			type: 'holding',
+			register: 16,
+			configKey: 'sync_modbus_holding_16',
+			protocolSupport: 'legacy_only',
+		},
 	},
 	deltaHeatingReduction: {
 		folder: 'Settings.02_Heating',
@@ -66,22 +109,30 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
+		min: -20,
+		max: 20,
 		luxWriteId: '13',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	heating_temperature: {
 		folder: 'Settings.02_Heating',
 		name: { en: 'Heating target temp offset', de: 'Heizen Parallelverschiebung' },
 		role: 'level.temperature',
 		type: 'number',
-		unit: '°C',
+		unit: 'K',
 		write: true,
 		luxWriteId: '1',
 		factor: 10,
 		min: -20,
 		max: 20,
 		dataSource: 'raw_parameter',
+		capability: 'native_and_modbus',
+		writePersistence: 'temporary_override',
+		availabilityNote:
+			'Relative offset (K, scaled by 10 -> 0.1 K). Used by PV/forced-heating boosts as a volatile override via Legacy Holding 23 or SHI 10002 (mode 10000 = 2, resets to 0 on 0 K). Permanent idle baseline is configured in adapter settings.',
 		modbus: {
 			type: 'holding',
 			register: 23,
@@ -89,8 +140,9 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 			shiType: 'holding',
 			shiModeRegister: 10000, // CSV: Heating: SHI mode (2 = offset)
 			shiModeValue: 2,
-			shiResetModeOnZero: true, // Bei Offset 0 K wieder auf Mode 0 (no influence) schalten!
+			shiResetModeOnZero: true,
 			configKey: 'sync_modbus_holding_23',
+			protocolSupport: 'legacy_and_shi',
 		},
 	},
 	returnTemperatureHysteresis: {
@@ -100,9 +152,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
+		min: 0.5,
+		max: 10,
 		luxWriteId: '88',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 	},
 	thresholdHeatingLimit: {
@@ -112,9 +168,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -10,
+		max: 35,
 		luxWriteId: '700',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	heatingLimit: {
 		folder: 'Settings.02_Heating',
@@ -124,6 +184,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '699',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	Heizen_nach_Wasser: {
 		folder: 'Settings.02_Heating',
@@ -131,6 +193,9 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'sensor.switch',
 		type: 'boolean',
 		isVirtual: true,
+		capability: 'virtual',
+		write: false,
+		writePersistence: 'none',
 		required: true,
 	},
 	heating_control_mode: {
@@ -139,12 +204,16 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 2,
 		luxWriteId: '103', // P0103_HEATING_CONTROL_CIRCUIT_MODE
 		states: {
 			en: { 0: 'Heating curve', 1: 'Fixed temperature', 2: 'Analog In' },
 			de: { 0: 'Heizkurve', 1: 'Feste Temperatur', 2: 'Analog In' },
 		},
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	heating_flow_out_temperature_target: {
 		folder: 'Settings.02_Heating',
@@ -158,6 +227,10 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		min: 15,
 		max: 60,
 		dataSource: 'raw_parameter',
+		capability: 'native_and_modbus',
+		writePersistence: 'permanent_setting',
+		availabilityNote:
+			'Supports Legacy Holding 2 and SHI 10001 (mode 10000 = 1). Adapter enforces 15..60 °C conservatively (SHI spec allows up to 75 °C).',
 		modbus: {
 			type: 'holding',
 			register: 2,
@@ -166,8 +239,10 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 			shiModeRegister: 10000, // CSV: Heating: SHI mode (1 = setpoint)
 			shiModeValue: 1,
 			configKey: 'sync_modbus_holding_2',
+			protocolSupport: 'legacy_and_shi',
 		},
 	},
+
 	// ==========================================
 	// ZUSATZ: Heizung & Thermostate
 	// ==========================================
@@ -177,12 +252,16 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 5,
 		luxWriteId: '33', // P0033
 		states: {
 			en: { 0: 'None', 1: 'RFV', 2: 'RFV-K', 3: 'RFV-DK', 4: 'RBE', 5: 'Smart' },
 			de: { 0: 'Keines', 1: 'RFV', 2: 'RFV-K', 3: 'RFV-DK', 4: 'RBE', 5: 'Smart' },
 		},
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	room_temp_impact_factor: {
 		folder: 'Settings.02_Heating',
@@ -190,8 +269,11 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'value',
 		type: 'number',
 		write: true,
+		min: 0,
 		luxWriteId: '980',
 		dataSource: 'raw_parameter', // P0980
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	heating_target_temp_room_thermostat: {
 		folder: 'Settings.02_Heating',
@@ -200,16 +282,21 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 40,
 		luxWriteId: '1148',
 		factor: 10,
 		dataSource: 'raw_parameter',
-		// NEU aus CSV: 10060 (RBE_Raumtemperatur_Soll, 0.1 °C, Parameter 1148)
+		capability: 'native_and_modbus',
+		writePersistence: 'permanent_setting',
+		availabilityNote: 'Modbus uses SHI Holding 10060 only (no Legacy 0..23 register equivalent).',
 		modbus: {
 			type: 'holding',
 			register: 10060,
 			shiRegister: 10060,
 			shiType: 'holding',
 			configKey: 'sync_modbus_holding_1',
+			protocolSupport: 'shi_only',
 		},
 	},
 	heating_max_flow_out_increase: {
@@ -219,10 +306,15 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
+		min: 0,
+		max: 30,
 		luxWriteId: '89',
 		factor: 10,
 		dataSource: 'raw_parameter', // P0089
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
+
 	// ==========================================
 	// ZUSATZ: Urlaubsprogramme
 	// ==========================================
@@ -231,20 +323,30 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		name: { en: 'Away heating start date', de: 'Urlaub Heizung Startdatum' },
 		role: 'date',
 		type: 'string',
+		timeSemantics: 'unix_timestamp',
 		write: true,
 		luxWriteId: '731',
 		dataSource: 'raw_parameter', // P0731
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	away_heating_enddate: {
 		folder: 'Settings.02_Heating.Holiday',
 		name: { en: 'Away heating end date', de: 'Urlaub Heizung Enddatum' },
 		role: 'date',
 		type: 'string',
+		timeSemantics: 'unix_timestamp',
 		write: true,
 		luxWriteId: '6',
 		dataSource: 'raw_parameter', // P0006
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
+		availabilityNote: 'CMD 3003 parameter 6 (distinct from Info value cooling_status on CMD 3004 index 6).',
 	},
 
+	// ==========================================
+	// Settings 03_HotWater
+	// ==========================================
 	warmwater_temperature: {
 		folder: 'Settings.03_HotWater',
 		name: 'Hot water target (Deckung WP)',
@@ -252,9 +354,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 10,
+		max: 75,
 		luxWriteId: '2',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 	},
 	temperature_hot_water_target: {
@@ -264,10 +370,16 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 10,
+		max: 75,
 		luxWriteId: '105',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_and_modbus',
+		writePersistence: 'permanent_setting',
 		required: true,
+		availabilityNote:
+			'Permanent DHW target (or volatile override during PV/forced-DHW boost via Legacy Holding 5 or SHI 10006 with mode 10005 = 1). Note SHI spec range is 30..75 °C.',
 		modbus: {
 			type: 'holding',
 			register: 5,
@@ -276,6 +388,7 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 			shiModeRegister: 10005, // CSV: DHW: SHI mode (1 = setpoint)
 			shiModeValue: 1,
 			configKey: 'sync_modbus_holding_5',
+			protocolSupport: 'legacy_and_shi',
 		},
 	},
 	hotWaterTemperatureHysteresis: {
@@ -285,14 +398,15 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
+		min: 0.5,
+		max: 20,
 		luxWriteId: '74',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 	},
-	// ==========================================
-	// ZUSATZ: Warmwasser (DHW)
-	// ==========================================
 	dhw_thermal_desinfection_target: {
 		folder: 'Settings.03_HotWater',
 		name: { en: 'Thermal desinfection target', de: 'Zieltemperatur Therm. Desinfektion' },
@@ -300,9 +414,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 30,
+		max: 85,
 		luxWriteId: '47',
 		factor: 10,
 		dataSource: 'raw_parameter', // P0047
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	dhw_charging_pump_active: {
 		folder: 'Settings.03_HotWater',
@@ -312,6 +430,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '85',
 		dataSource: 'raw_parameter', // P0085
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	dhw_max_temperature: {
 		folder: 'Settings.03_HotWater',
@@ -320,9 +440,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 30,
+		max: 85,
 		luxWriteId: '973',
 		factor: 10,
 		dataSource: 'raw_parameter', // P0973
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	dhw_frequency_control: {
 		folder: 'Settings.03_HotWater',
@@ -331,8 +455,12 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'Hz',
 		write: true,
+		min: 0,
+		max: 150,
 		luxWriteId: '1045',
 		dataSource: 'raw_parameter', // P1045
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	extra_dhw_target_temperature: {
 		folder: 'Settings.03_HotWater',
@@ -341,9 +469,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 10,
+		max: 75,
 		luxWriteId: '1146',
 		factor: 10,
 		dataSource: 'raw_parameter', // P1146
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	extra_dhw_duration: {
 		folder: 'Settings.03_HotWater',
@@ -352,28 +484,41 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'min',
 		write: true,
+		min: 0,
+		max: 1440,
 		luxWriteId: '1147',
 		dataSource: 'raw_parameter', // P1147
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	away_dhw_startdate: {
 		folder: 'Settings.03_HotWater.Holiday',
 		name: { en: 'Away DHW start date', de: 'Urlaub Warmwasser Startdatum' },
 		role: 'date',
 		type: 'string',
+		timeSemantics: 'unix_timestamp',
 		write: true,
 		luxWriteId: '732',
 		dataSource: 'raw_parameter', // P0732
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	away_dhw_enddate: {
 		folder: 'Settings.03_HotWater.Holiday',
 		name: { en: 'Away DHW end date', de: 'Urlaub Warmwasser Enddatum' },
 		role: 'date',
 		type: 'string',
+		timeSemantics: 'unix_timestamp',
 		write: true,
 		luxWriteId: '7',
 		dataSource: 'raw_parameter', // P0007
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 
+	// ==========================================
+	// Settings 04_HUP (P0867 = nominal, P0868 = minimal, factor 100 -> 0.01 V)
+	// ==========================================
 	heating_system_circ_pump_voltage_nominal: {
 		folder: 'Settings.04_HUP',
 		name: 'HUP nominal voltage',
@@ -384,9 +529,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		luxWriteId: '867',
 		factor: 100,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 		min: 0,
 		max: 10,
+		availabilityNote:
+			'Native TCP parameter P0867 (raw centivolts 0..1000 = 0.00..10.00 V, factor 100). Ignored on PWM pumps (P1032 > 0).',
 	},
 	heating_system_circ_pump_voltage_minimal: {
 		folder: 'Settings.04_HUP',
@@ -398,9 +547,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		luxWriteId: '868',
 		factor: 100,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 		min: 0,
 		max: 10,
+		availabilityNote:
+			'Native TCP parameter P0868 (raw centivolts 0..1000 = 0.00..10.00 V, factor 100). Ignored on PWM pumps (P1032 > 0).',
 	},
 	heating_max_circ_pump_speed: {
 		folder: 'Settings.04_HUP',
@@ -409,8 +562,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '%',
 		write: true,
+		min: 0,
+		max: 100,
 		luxWriteId: '1032',
 		dataSource: 'raw_parameter', // P1032
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
+		availabilityNote: 'Values > 0 indicate a PWM-controlled circulation pump (used by hupManager.ts).',
 	},
 	pump_heat_control: {
 		folder: 'Settings.04_HUP',
@@ -418,10 +576,16 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'value',
 		type: 'number',
 		write: true,
+		min: 0,
 		luxWriteId: '1033',
 		dataSource: 'raw_parameter', // P1033
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 
+	// ==========================================
+	// Settings 05_ZIP
+	// ==========================================
 	runDeaerate: {
 		folder: 'Settings.05_ZIP',
 		name: 'Start deaeration program',
@@ -430,6 +594,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '158',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'temporary_override',
 		required: true,
 	},
 	hotWaterCircPumpDeaerate: {
@@ -440,6 +606,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '684',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'temporary_override',
 		required: true,
 	},
 	hotWaterCircPumpOnTime: {
@@ -449,8 +617,12 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'min',
 		write: true,
+		min: 0,
+		max: 1440,
 		luxWriteId: '697',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 		visiIndex: 59,
 	},
@@ -461,8 +633,12 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'min',
 		write: true,
+		min: 0,
+		max: 1440,
 		luxWriteId: '698',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 		visiIndex: 59,
 	},
@@ -473,12 +649,20 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 's',
 		write: true,
+		min: 1,
+		max: 14400,
+		timeSemantics: 'duration',
 		isVirtual: true,
+		capability: 'virtual',
+		writePersistence: 'permanent_setting',
 		def: 120,
 		required: true,
 		visiIndex: 59,
 	},
 
+	// ==========================================
+	// Settings 06_SystemSettings
+	// ==========================================
 	Pumpenoptimierung: {
 		folder: 'Settings.06_SystemSettings',
 		name: 'Pump optimization',
@@ -487,6 +671,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '49',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	Pumpen_Nachlauf: {
 		folder: 'Settings.06_SystemSettings',
@@ -495,8 +681,12 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'min',
 		write: true,
+		min: 0,
+		max: 1440,
 		luxWriteId: '864',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	temperature_supply_limit: {
 		folder: 'Settings.06_SystemSettings',
@@ -505,9 +695,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 15,
+		max: 90,
 		luxWriteId: '149',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 	},
 	temperature_return_limit: {
@@ -517,9 +711,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 70,
 		luxWriteId: '87',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 	},
 	temperature_outdoor_max: {
@@ -529,9 +727,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 0,
+		max: 60,
 		luxWriteId: '91',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 	},
 	temperature_outdoor_min: {
@@ -541,9 +743,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -50,
+		max: 20,
 		luxWriteId: '92',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		required: true,
 	},
 	temperature_ZWE_possible: {
@@ -553,9 +759,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -40,
+		max: 40,
 		luxWriteId: '90',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 61,
 	},
 	thresholdTemperatureSetBack: {
@@ -565,9 +775,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -40,
+		max: 40,
 		luxWriteId: '111',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	returnTemperatureTargetMin: {
 		folder: 'Settings.06_SystemSettings',
@@ -576,9 +790,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 50,
 		luxWriteId: '979',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	efficiency_pump_active: {
 		folder: 'Settings.06_SystemSettings',
@@ -588,10 +806,9 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '869',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
-	// ==========================================
-	// ZUSATZ: System, Entlüftung & Limits
-	// ==========================================
 	heat_source_input_temp_min: {
 		folder: 'Settings.06_SystemSettings',
 		name: { en: 'Min heat source inlet temp', de: 'Min. Wärmequellen-Eintrittstemp.' },
@@ -599,9 +816,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -40,
+		max: 30,
 		luxWriteId: '93',
 		factor: 10,
 		dataSource: 'raw_parameter', // P0093
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	release_time_second_heat_generator: {
 		folder: 'Settings.06_SystemSettings',
@@ -610,8 +831,12 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'min',
 		write: true,
+		min: 0,
+		max: 1440,
 		luxWriteId: '992',
 		dataSource: 'raw_parameter', // P0992
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	power_limit_switch: {
 		folder: 'Settings.06_SystemSettings',
@@ -621,6 +846,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '1158',
 		dataSource: 'raw_parameter', // P1158
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	power_limit_value: {
 		folder: 'Settings.06_SystemSettings',
@@ -629,9 +856,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'A',
 		write: true,
-		factor: 1, // bzw. 10, falls der Raw-Dump Zehntelampere liefert
+		min: 0,
+		factor: 1,
 		luxWriteId: '1159',
 		dataSource: 'raw_parameter', // P1159
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
+		availabilityNote: 'Verify scaling against raw dump (factor 1 vs 10 on firmwares delivering 0.1 A).',
 	},
 	thermal_power_limit_switch: {
 		folder: 'Settings.06_SystemSettings',
@@ -641,6 +872,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '1175',
 		dataSource: 'raw_parameter', // P1175
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	thermal_power_limit_heating: {
 		folder: 'Settings.06_SystemSettings',
@@ -649,9 +882,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'kW',
 		write: true,
+		min: 0,
+		max: 200,
 		luxWriteId: '1176',
 		factor: 10,
 		dataSource: 'raw_parameter', // P1176
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	thermal_power_limit_water: {
 		folder: 'Settings.06_SystemSettings',
@@ -660,9 +897,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'kW',
 		write: true,
+		min: 0,
+		max: 200,
 		luxWriteId: '1177',
 		factor: 10,
 		dataSource: 'raw_parameter', // P1177
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	thermal_power_limit_cooling: {
 		folder: 'Settings.06_SystemSettings',
@@ -671,9 +912,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'kW',
 		write: true,
+		min: 0,
+		max: 200,
 		luxWriteId: '1179',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 5, // P1179
 	},
 	is_twin: {
@@ -684,6 +929,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '1010',
 		dataSource: 'raw_parameter', // P1010
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	remote_maintenance: {
 		folder: 'Settings.06_SystemSettings',
@@ -693,16 +940,22 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '860',
 		dataSource: 'raw_parameter', // P0860
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	last_defrost_timestamp: {
 		folder: 'Information.12_SystemInfo',
 		name: { en: 'Last defrost timestamp', de: 'Zeitstempel letztes Abtauen' },
 		role: 'date',
 		type: 'string',
+		timeSemantics: 'unix_timestamp',
 		luxWriteId: '1119',
 		dataSource: 'raw_parameter', // P1119
+		capability: 'native_only',
+		write: false,
+		writePersistence: 'none',
+		availabilityNote: 'Formatted from controller Unix timestamp (UTC reference).',
 	},
-	// Entlüftung (Venting)
 	venting_time_hours: {
 		folder: 'Settings.06_SystemSettings.Venting',
 		name: { en: 'Venting time', de: 'Entlüftungsdauer' },
@@ -710,8 +963,12 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'h',
 		write: true,
+		min: 0,
+		max: 240,
 		luxWriteId: '155',
 		dataSource: 'raw_parameter', // P0155
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	venting_hup_active: {
 		folder: 'Settings.06_SystemSettings.Venting',
@@ -721,6 +978,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '678',
 		dataSource: 'raw_parameter', // P0678
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	venting_zup_active: {
 		folder: 'Settings.06_SystemSettings.Venting',
@@ -730,22 +989,25 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: true,
 		luxWriteId: '679',
 		dataSource: 'raw_parameter', // P0679
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
-	// ==========================================
-	// NACHTRAG: Photovoltaik Modus (P0119)
-	// ==========================================
 	pv_mode: {
 		folder: 'Settings.06_SystemSettings',
 		name: { en: 'PV operation mode', de: 'PV Betriebsart' },
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 4,
 		luxWriteId: '119',
 		states: {
 			en: { 0: 'Automatic', 1: 'PV_Off', 2: 'Pool_Off', 3: 'Pool_Party', 4: 'Pool_Holidays' },
 			de: { 0: 'Automatik', 1: 'PV Aus', 2: 'Schwimmbad Aus', 3: 'Schwimmbad Party', 4: 'Schwimmbad Urlaub' },
 		},
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 
 	// ==========================================
@@ -758,9 +1020,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 90,
 		luxWriteId: '14',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 7,
 	},
 	heating_curve_circuit1_parallel_shift_temperature: {
@@ -770,9 +1036,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -20,
+		max: 20,
 		luxWriteId: '15',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 7,
 	},
 	heating_curve_circuit2_end_temperature: {
@@ -782,9 +1052,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 90,
 		luxWriteId: '141',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 8,
 	},
 	heating_curve_circuit2_parallel_shift_temperature: {
@@ -794,9 +1068,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -20,
+		max: 20,
 		luxWriteId: '142',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 8,
 	},
 	heating_curve_circuit3_end_temperature: {
@@ -806,9 +1084,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 90,
 		luxWriteId: '774',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 211,
 	},
 	heating_curve_circuit3_parallel_shift_temperature: {
@@ -818,22 +1100,26 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -20,
+		max: 20,
 		luxWriteId: '775',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 211,
 	},
-	// ==========================================
-	// ZUSATZ: Mischkreis-Typen (Settings)
-	// ==========================================
 	mixing_circuit1_type: {
 		folder: 'Settings.08_MixingCircuits.MK1',
 		name: { en: 'Mixing circuit 1 type', de: 'Mischkreis 1 Typ' },
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
 		luxWriteId: '42',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 7, // P0042
 	},
 	mode_heating_mk1: {
@@ -842,8 +1128,11 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
 		luxWriteId: '695',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 7, // P0695
 	},
 	mixing_circuit2_type: {
@@ -852,8 +1141,11 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
 		luxWriteId: '130',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 8, // P0130
 	},
 	mode_heating_mk2: {
@@ -862,8 +1154,11 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
 		luxWriteId: '696',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 8, // P0696
 	},
 	mixing_circuit3_type: {
@@ -872,8 +1167,11 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
 		luxWriteId: '780',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 211, // P0780
 	},
 	mode_heating_mk3: {
@@ -882,13 +1180,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
 		luxWriteId: '779',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 211, // P0779
 	},
-	// ==========================================
-	// NACHTRAG: Heizkurven Nachtabsenkung MK1-3
-	// ==========================================
 	heating_curve_circuit1_night_temperature: {
 		folder: 'Settings.08_MixingCircuits.MK1',
 		name: { en: 'Heating curve MK1 night temp', de: 'Heizkurve MK1 Nachtabsenkung' },
@@ -896,9 +1194,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -20,
+		max: 20,
 		luxWriteId: '16',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 7,
 	},
 	heating_curve_circuit2_night_temperature: {
@@ -908,9 +1210,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -20,
+		max: 20,
 		luxWriteId: '143',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 8,
 	},
 	heating_curve_circuit3_night_temperature: {
@@ -920,14 +1226,18 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: -20,
+		max: 20,
 		luxWriteId: '776',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 211,
 	},
 
 	// ==========================================
-	// Settings 09_Ventilation, 10_Solar & 11_SmartGrid
+	// Settings 09_Ventilation, 10_Solar, 11_SmartGrid & 12_Cooling
 	// ==========================================
 	ventilation_mode: {
 		folder: 'Settings.09_Ventilation',
@@ -935,16 +1245,17 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 3,
 		luxWriteId: '894',
 		states: {
 			en: { 0: 'Automatic', 1: 'Party', 2: 'Holidays', 3: 'Off' },
 			de: { 0: 'Automatik', 1: 'Party', 2: 'Urlaub', 3: 'Aus' },
 		},
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
-	// ==========================================
-	// NACHTRAG: Lüftungs-Stufen (DIN 1946-6)
-	// ==========================================
 	ventilation_stage_humidity_protection: {
 		folder: 'Settings.09_Ventilation',
 		name: { en: 'Ventilation humidity protection', de: 'Lüftungsstufe Feuchteschutz' },
@@ -953,6 +1264,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: false,
 		luxWriteId: '960',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'none',
 	},
 	ventilation_stage_reduced: {
 		folder: 'Settings.09_Ventilation',
@@ -962,6 +1275,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: false,
 		luxWriteId: '961',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'none',
 	},
 	ventilation_stage_nominal: {
 		folder: 'Settings.09_Ventilation',
@@ -971,6 +1286,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: false,
 		luxWriteId: '962',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'none',
 	},
 	ventilation_stage_intensive: {
 		folder: 'Settings.09_Ventilation',
@@ -980,6 +1297,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		write: false,
 		luxWriteId: '963',
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'none',
 	},
 
 	solar_mode: {
@@ -988,17 +1307,18 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 3,
 		luxWriteId: '881',
 		states: {
 			en: { 0: 'Automatic', 1: 'Off', 2: 'Party', 3: 'Holidays' },
 			de: { 0: 'Automatik', 1: 'Aus', 2: 'Party', 3: 'Urlaub' },
 		},
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 250,
 	},
-	// ==========================================
-	// NACHTRAG: Solar Details (P122, P123, P124, P883)
-	// ==========================================
 	solar_pump_on_difference_temperature: {
 		folder: 'Settings.10_Solar',
 		name: { en: 'Solar pump ON diff', de: 'Solarpumpe EIN Differenz' },
@@ -1006,9 +1326,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
+		min: 0,
+		max: 40,
 		luxWriteId: '122',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 250,
 	},
 	solar_pump_off_difference_temperature: {
@@ -1018,9 +1342,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
+		min: 0,
+		max: 40,
 		luxWriteId: '123',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 250,
 	},
 	solar_pump_off_max_difference_temperature_boiler: {
@@ -1030,9 +1358,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
+		min: 0,
+		max: 60,
 		luxWriteId: '124',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 250,
 	},
 	solar_pump_max_temperature_collector: {
@@ -1042,9 +1374,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 20,
+		max: 250,
 		luxWriteId: '883',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 250,
 	},
 
@@ -1054,12 +1390,16 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		role: 'level',
 		type: 'number',
 		write: true,
+		min: 0,
+		max: 3,
 		luxWriteId: '1030',
 		states: {
 			en: { 0: 'Off', 1: 'Plus/Minus', 2: 'SG 1.0', 3: 'SG 1.1' },
 			de: { 0: 'Aus', 1: 'Plus/Minus', 2: 'SG 1.0', 3: 'SG 1.1' },
 		},
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	smart_grid_heating_reduction: {
 		folder: 'Settings.11_SmartGrid',
@@ -1068,9 +1408,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
+		min: 0,
+		max: 20,
 		luxWriteId: '1120',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	smart_grid_heating_increase: {
 		folder: 'Settings.11_SmartGrid',
@@ -1079,9 +1423,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
+		min: 0,
+		max: 20,
 		luxWriteId: '1121',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
 	smart_grid_dhw_increase: {
 		folder: 'Settings.11_SmartGrid',
@@ -1090,13 +1438,15 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
+		min: 0,
+		max: 30,
 		luxWriteId: '1122',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 	},
-	// ==========================================
-	// NACHTRAG: Kühlung MK Zieltemperaturen
-	// ==========================================
+
 	cooling_target_temperature_mk1: {
 		folder: 'Settings.12_Cooling',
 		name: { en: 'Cooling target temp MK1', de: 'Kühlung Solltemperatur MK1' },
@@ -1104,9 +1454,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 35,
 		luxWriteId: '132',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 5,
 	},
 	cooling_target_temperature_mk2: {
@@ -1116,9 +1470,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 35,
 		luxWriteId: '133',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 8,
 	},
 	cooling_target_temperature_mk3: {
@@ -1128,9 +1486,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 35,
 		luxWriteId: '966',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 211,
 	},
 	cooling_min_flow_out_temperature: {
@@ -1140,9 +1502,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 35,
 		luxWriteId: '993',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 5,
 	},
 	cooling_release_temperature: {
@@ -1152,9 +1518,13 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
+		min: 5,
+		max: 45,
 		luxWriteId: '110',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 5,
 	},
 	cooling_start_after_hours: {
@@ -1164,10 +1534,16 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'h',
 		write: true,
+		min: 0,
+		max: 240,
 		luxWriteId: '850',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 5,
+		availabilityNote:
+			'Candidate raw index P0850 (factor 10); verify against a full RAW 3003 dump if unexpected values appear.',
 	},
 	cooling_stop_after_hours: {
 		folder: 'Settings.12_Cooling',
@@ -1176,9 +1552,15 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'h',
 		write: true,
+		min: 0,
+		max: 240,
 		luxWriteId: '851',
 		factor: 10,
 		dataSource: 'raw_parameter',
+		capability: 'native_only',
+		writePersistence: 'permanent_setting',
 		visiIndex: 5,
+		availabilityNote:
+			'Candidate raw index P0851 (factor 10); verify against a full RAW 3003 dump if unexpected values appear.',
 	},
 };

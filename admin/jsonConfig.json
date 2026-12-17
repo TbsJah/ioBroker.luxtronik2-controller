@@ -699,8 +699,8 @@
 						"sync_modbus_coil_0": {
 							"type": "checkbox",
 							"label": {
-								"en": "Reset Error (Modbus) (Coil 0)",
-								"de": "Reset Error (Modbus) (Coil 0)"
+								"en": "Reset Error (Modbus Legacy Coil 0 only) (Coil 0)",
+								"de": "Fehler zurücksetzen (nur Modbus Legacy Coil 0) (Coil 0)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -8326,7 +8326,7 @@
 									"type": "checkbox",
 									"label": {
 										"en": "Write raw data to log (System critical)",
-										"de": "Write raw data to log (Systemrelevant)"
+										"de": "Rohdaten ins Log schreiben (Systemrelevant)"
 									},
 									"default": true,
 									"disabled": true,
@@ -8340,7 +8340,7 @@
 									"type": "checkbox",
 									"label": {
 										"en": "Toggle automatic system control (System critical)",
-										"de": "Toggle automatic system control (Systemrelevant)"
+										"de": "Automatische Regelung aktivieren (Systemrelevant)"
 									},
 									"default": true,
 									"disabled": true,
@@ -8354,7 +8354,7 @@
 									"type": "checkbox",
 									"label": {
 										"en": "Toggle extended debug logging (System critical)",
-										"de": "Toggle extended debug logging (Systemrelevant)"
+										"de": "Erweitertes Debug-Logging aktivieren (Systemrelevant)"
 									},
 									"default": true,
 									"disabled": true,
@@ -8368,7 +8368,7 @@
 									"type": "checkbox",
 									"label": {
 										"en": "Set default values manually (e.g. idle) (System critical)",
-										"de": "Set default values manually (e.g. idle) (Systemrelevant)"
+										"de": "Vorgabewerte manuell setzen (z. B. Leerlauf) (Systemrelevant)"
 									},
 									"default": true,
 									"disabled": true,
@@ -8382,7 +8382,7 @@
 									"type": "checkbox",
 									"label": {
 										"en": "Force heating (even without demand) (System critical)",
-										"de": "Force heating (even without demand) (Systemrelevant)"
+										"de": "Zwangsheizen auslösen (Systemrelevant)"
 									},
 									"default": true,
 									"disabled": true,
@@ -8396,7 +8396,7 @@
 									"type": "checkbox",
 									"label": {
 										"en": "Force hot water (System critical)",
-										"de": "Force hot water (Systemrelevant)"
+										"de": "Zwangswarmwasser auslösen (Systemrelevant)"
 									},
 									"default": true,
 									"disabled": true,
@@ -8420,11 +8420,25 @@
 									"lg": 3,
 									"xl": 3
 								},
+								"sync_action_last_result_json": {
+									"type": "checkbox",
+									"label": {
+										"en": "Last action execution result (JSON) (System critical)",
+										"de": "Letztes Aktionsergebnis (JSON) (Systemrelevant)"
+									},
+									"default": true,
+									"disabled": true,
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
 								"sync_error_reset": {
 									"type": "checkbox",
 									"label": {
-										"en": "Reset Error (Modbus)",
-										"de": "Reset Error (Modbus)"
+										"en": "Reset Error (Modbus Legacy Coil 0 only)",
+										"de": "Fehler zurücksetzen (nur Modbus Legacy Coil 0)"
 									},
 									"default": true,
 									"disabled": "!data.sync_category_actions",
@@ -8479,7 +8493,7 @@
 									"type": "checkbox",
 									"label": {
 										"en": "Connection status (System critical)",
-										"de": "Connection status (Systemrelevant)"
+										"de": "Verbindungsstatus (Systemrelevant)"
 									},
 									"default": true,
 									"disabled": true,

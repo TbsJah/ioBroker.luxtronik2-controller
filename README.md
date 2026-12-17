@@ -240,6 +240,13 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Added optional parallel offset curve, heating limit indicator, and live return target/actual markers
     - Added Light/Dark/Auto theme support with shape- and text-coded legend (no color-only encoding)
 
+* `stateMapping.ts` & `mapping/*.ts`
+    - Fixed B01 (P0): removed placeholder native ID `3000` from `error_reset` and enforced strict `modbus_only` capability with no native TCP fallback
+    - Removed placeholder native IDs (`9991–9997`, `9999`) from `BOSUPout`–`FRH_out` and `watchdog`
+    - Added explicit `capability`, `protocolSupport`, `writePersistence`, `timeSemantics`, `maxAgeSec`, `min`/`max`, and `DYNAMIC_STATE_SCHEMA` contracts
+    - Marked derived timer-table and history JSON states read-only (`isDerivedJson: true`) and unified timer slot key generation (`TIMER_SLOT_GROUPS`, `getTimerSlotKey`)
+    - Added `Actions.action_last_result_json` and updated `heating_temperature` offset unit to `K`
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:

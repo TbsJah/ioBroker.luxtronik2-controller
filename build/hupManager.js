@@ -255,7 +255,7 @@ async function handleHupOptimization(adapter, istHeizen, spreizung, hupAktiv, la
   const bounds = boundsCheck.bounds;
   const checkIntervalMs = bounds.intervalMin * 6e4;
   const nextAllowedFromPrev = lastPumpOptimization > 0 ? lastPumpOptimization + checkIntervalMs : now;
-  const writeChannelNote = "HUP nominal voltage (P0868) is routed via native TCP; adapter write counters are operational estimates, not a manufacturer EEPROM lifetime calculation.";
+  const writeChannelNote = "HUP nominal voltage (P0867) is routed via native TCP; adapter write counters are operational estimates, not a manufacturer EEPROM lifetime calculation.";
   if (!istHeizen) {
     runtime.wasHeating = false;
     runtime.heatingStartedAt = null;
