@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.8.0 (2026-12-17)
 
 - `actionHandlers.ts`
     - Added strict sensor quality (`q === 0`), freshness, and number validation (B06)
@@ -334,15 +333,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Hardened ZIP timers, runtime state tracking, and original configuration backups in `src/zipManager.ts`: clamped excessive durations against Node 32-bit timer overflow, kept existing timers intact when replacement timer creation fails, separated confirmed running state from unconfirmed stops (`Virtual_ZIP_Status = true`), and validated completeness of required original backup registers before modifying hardware
 - Decoupled notification channels and added bounded retries in `src/notificationManager.ts` so failures in one channel do not block others and failed deliveries are retried up to 3 times without advancing error/outage timestamps prematurely
 - Improved unique slug generation and snapshot age/config-signature validation in `src/heatingCircuitManager.ts`, added boolean value and quality-flag checks in `src/configValidator.ts`, and expanded regression tests in `src/main.test.ts`
-
-### 2.6.5 (2026-12-15)
-
-- Added central live efficiency and synchronized JAZ datapoints under `Information.16_Efficiency.Live` (`live_thermal_power`, `live_electrical_power`, `live_cop`, `lifetime_jaz`) in `src/copManager.ts` and protected the channel from startup cleanup in `src/objectManager.ts`:
-    - Added safe mapping lookup (`getMappedStateSafe`) in `src/copManager.ts` and removed the non-existent `'power_consumption'` key check
-    - Calculates current electrical power (`W`) from configured heat pump power sensors (`pv_wp_power_dp`), internal controller states, or meter deltas
-    - Calculates current thermal power (`W`) during active compressor/ZWE cycles (excluding defrost) from direct heat output, meter deltas, or the bounded hydraulic fallback (`heat_amount_flow_rate × 1.163 × ΔT`) and clamps `live_cop` to plausible ranges (`<= 7.5`)
-    - Calculates `lifetime_jaz` from the synchronized `Total` COP buckets (with fallback to `cop_total_year`) instead of dividing unsynchronized lifetime thermal and electrical meter totals
-- Updated `<luxtronik-cop-cockpit>` and `<luxtronik-hydraulics-flow-extended>` (`admin/webcomponents/`) to read live thermal/electrical power, live COP/EER, and synchronized JAZ directly from `Information.16_Efficiency.Live.*`, and added an opt-in `showApproxThermal` setting in `<luxtronik-hydraulics-flow-extended>` so estimated thermal power and live COP without a dedicated heat sensor are hidden by default and clearly marked with `~` when enabled
 
 ## 🙌 Acknowledgements & History
 
