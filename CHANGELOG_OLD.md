@@ -23,6 +23,14 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.7.0 (2026-12-15)
+
+- Fixed live power calculation, external sensor quality checks, and cycle handling in `src/copManager.ts`: removed the `< 30` kW heuristic so small Watt values (`20 W`) stay in Watts, validated quality flags (`q`) and timestamp age on external power sensors, decoupled optional sensor errors from cost processing, prevented `0 W` during active operation from blocking meter fallbacks, averaged coarse meter impulses over real impulse time windows, and reset derived power state across compressor/mode changes
+- Enabled the `processCostData()` idle fast path in `src/costManager.ts` even when unused categories (such as cooling) have `null` meter values
+- Hardened ZIP timers, runtime state tracking, and original configuration backups in `src/zipManager.ts`: clamped excessive durations against Node 32-bit timer overflow, kept existing timers intact when replacement timer creation fails, separated confirmed running state from unconfirmed stops (`Virtual_ZIP_Status = true`), and validated completeness of required original backup registers before modifying hardware
+- Decoupled notification channels and added bounded retries in `src/notificationManager.ts` so failures in one channel do not block others and failed deliveries are retried up to 3 times without advancing error/outage timestamps prematurely
+- Improved unique slug generation and snapshot age/config-signature validation in `src/heatingCircuitManager.ts`, added boolean value and quality-flag checks in `src/configValidator.ts`, and expanded regression tests in `src/main.test.ts`
+
 ## 2.6.5 (2026-12-15)
 
 - Added central live efficiency and synchronized JAZ datapoints under `Information.16_Efficiency.Live` (`live_thermal_power`, `live_electrical_power`, `live_cop`, `lifetime_jaz`) in `src/copManager.ts` and protected the channel from startup cleanup in `src/objectManager.ts`:
