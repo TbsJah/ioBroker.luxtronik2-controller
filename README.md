@@ -222,6 +222,13 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Tightened `getNumber()` against trailing text and booleans
     - Added `delayWithStatus()` and `abortAdapterDelays()` with `AbortSignal`, deadlines, and shutdown teardown
 
+* `updateManager.ts`
+    - Added per-instance single-flight to coalesce concurrent manual and cron checks
+    - Added `AbortController` tracking (`abortActiveUpdateChecks`) to cancel active HTTPS requests on shutdown
+    - Handled corrupted channel trackers and newly enabled channels conservatively
+    - Added per-channel dispatch deadlines so hanging channels cannot block verified confirmations
+    - Improved `Content-Disposition` filename/version parsing and published `firmware_check_status_json` diagnostics
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:

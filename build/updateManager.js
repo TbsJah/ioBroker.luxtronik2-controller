@@ -28,7 +28,11 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var updateManager_exports = {};
 __export(updateManager_exports, {
-  checkFirmwareUpdate: () => checkFirmwareUpdate
+  UPDATE_STATUS_STATE_ID: () => UPDATE_STATUS_STATE_ID,
+  abortActiveUpdateChecks: () => abortActiveUpdateChecks,
+  checkFirmwareUpdate: () => checkFirmwareUpdate,
+  getLastFirmwareCheckReport: () => getLastFirmwareCheckReport,
+  resetUpdateShutdownState: () => resetUpdateShutdownState
 });
 module.exports = __toCommonJS(updateManager_exports);
 var https = __toESM(require("node:https"));
@@ -42,7 +46,95 @@ const LAST_NOTIFIED_CHANNELS_ID = "hidden.update_manager.last_notified_channels"
 const MAX_RESPONSE_BODY_BYTES = 512 * 1024;
 const MIN_TIMEOUT_MS = 5e3;
 const MAX_TIMEOUT_MS = 3e5;
+const DEFAULT_CHANNEL_DISPATCH_TIMEOUT_MS = 15e3;
+const UPDATE_STATUS_STATE_ID = "Information.12_SystemInfo.firmware_check_status_json";
 const ensuredUpdateStorage = /* @__PURE__ */ new WeakSet();
+const activeCheckByAdapter = /* @__PURE__ */ new WeakMap();
+const activeAbortControllers = /* @__PURE__ */ new WeakMap();
+const shuttingDownAdapters = /* @__PURE__ */ new WeakSet();
+const lastReportByAdapter = /* @__PURE__ */ new WeakMap();
+function createEmptyDeliveryStatus() {
+  return {
+    configuredChannels: [],
+    confirmedChannels: [],
+    pendingChannels: [],
+    failedChannels: [],
+    allConfirmed: true
+  };
+}
+function trackAbortController(adapter, controller) {
+  let set = activeAbortControllers.get(adapter);
+  if (!set) {
+    set = /* @__PURE__ */ new Set();
+    activeAbortControllers.set(adapter, set);
+  }
+  set.add(controller);
+  return () => {
+    set == null ? void 0 : set.delete(controller);
+  };
+}
+function abortActiveUpdateChecks(adapter) {
+  shuttingDownAdapters.add(adapter);
+  const controllers = activeAbortControllers.get(adapter);
+  if (!controllers || controllers.size === 0) {
+    return;
+  }
+  for (const controller of controllers) {
+    try {
+      controller.abort(new Error("Firmware update check aborted due to adapter shutdown."));
+    } catch {
+    }
+  }
+  controllers.clear();
+  (0, import_logger.writeLog)("[Update] Aborted active firmware update check(s) due to shutdown.", "debug", adapter);
+}
+function resetUpdateShutdownState(adapter) {
+  shuttingDownAdapters.delete(adapter);
+}
+function getLastFirmwareCheckReport(adapter) {
+  const report = lastReportByAdapter.get(adapter);
+  if (!report) {
+    return null;
+  }
+  return {
+    ...report,
+    delivery: {
+      configuredChannels: [...report.delivery.configuredChannels],
+      confirmedChannels: [...report.delivery.confirmedChannels],
+      pendingChannels: [...report.delivery.pendingChannels],
+      failedChannels: report.delivery.failedChannels.map((f) => ({ ...f })),
+      allConfirmed: report.delivery.allConfirmed
+    }
+  };
+}
+async function publishFirmwareCheckReport(adapter, report, skipStateWrite = false) {
+  lastReportByAdapter.set(adapter, report);
+  if (skipStateWrite || shuttingDownAdapters.has(adapter) || typeof adapter.setStateAsync !== "function") {
+    return;
+  }
+  try {
+    if (typeof adapter.setObjectNotExistsAsync === "function") {
+      await adapter.setObjectNotExistsAsync(UPDATE_STATUS_STATE_ID, {
+        type: "state",
+        common: {
+          name: { en: "Firmware update check status (JSON)", de: "Firmware-Update-Pr\xFCfstatus (JSON)" },
+          type: "string",
+          role: "json",
+          read: true,
+          write: false
+        },
+        native: {}
+      });
+    }
+    await adapter.setStateAsync(UPDATE_STATUS_STATE_ID, {
+      val: JSON.stringify(report),
+      ack: true
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    (0, import_logger.writeLog)(`[Update] Could not publish firmware check diagnostics state: ${msg}`, "debug", adapter);
+  }
+}
 async function ensureNotifiedVersionState(adapter) {
   if (ensuredUpdateStorage.has(adapter)) {
     return;
@@ -82,27 +174,37 @@ async function ensureNotifiedVersionState(adapter) {
   ensuredUpdateStorage.add(adapter);
 }
 function parseNotifiedChannelsRecord(rawVal) {
-  if (typeof rawVal !== "string" || rawVal.trim() === "") {
-    return null;
+  if (rawVal === null || rawVal === void 0) {
+    return { status: "empty", record: null };
+  }
+  if (typeof rawVal !== "string") {
+    return { status: "corrupted", record: null };
+  }
+  const trimmed = rawVal.trim();
+  if (trimmed === "") {
+    return { status: "empty", record: null };
   }
   try {
-    const parsed = JSON.parse(rawVal);
+    const parsed = JSON.parse(trimmed);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
+      return { status: "corrupted", record: null };
     }
     const rec = parsed;
-    if (typeof rec.version !== "string" || !Array.isArray(rec.channels)) {
-      return null;
+    if (typeof rec.version !== "string" || rec.version.trim() === "" || !Array.isArray(rec.channels)) {
+      return { status: "corrupted", record: null };
     }
     const validChannels = rec.channels.filter(
       (ch) => ch === "notification_center" || ch === "telegram"
     );
     return {
-      version: rec.version.trim(),
-      channels: [...new Set(validChannels)]
+      status: "valid",
+      record: {
+        version: rec.version.trim(),
+        channels: [...new Set(validChannels)]
+      }
     };
   } catch {
-    return null;
+    return { status: "corrupted", record: null };
   }
 }
 function getFirmwareDownloadId(installedVersion) {
@@ -139,6 +241,9 @@ function isVersionNewer(availableVersion, currentVersion) {
   };
   const v1Parts = parseParts(availableVersion);
   const v2Parts = parseParts(currentVersion);
+  if (v1Parts.length === 0 || v2Parts.length === 0) {
+    return false;
+  }
   for (let i = 0; i < Math.max(v1Parts.length, v2Parts.length); i++) {
     const part1 = Number.isFinite(v1Parts[i]) ? v1Parts[i] : 0;
     const part2 = Number.isFinite(v2Parts[i]) ? v2Parts[i] : 0;
@@ -151,7 +256,43 @@ function isVersionNewer(availableVersion, currentVersion) {
   }
   return false;
 }
-function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4) {
+function extractFilenameAndVersion(rawDisposition) {
+  var _a;
+  const header = Array.isArray(rawDisposition) ? rawDisposition.join("; ") : rawDisposition || "";
+  if (!header) {
+    return { filename: null, availableVersion: null };
+  }
+  let filename = null;
+  const extMatch = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')?"?([^";\r\n]+)"?/i);
+  if (extMatch && extMatch[1]) {
+    const rawExt = extMatch[1].replace(/"/g, "").trim();
+    try {
+      filename = decodeURIComponent(rawExt);
+    } catch {
+      filename = rawExt;
+    }
+  }
+  if (!filename) {
+    const stdMatch = header.match(/filename\s*=\s*"?([^";\r\n]+)"?/i);
+    if (stdMatch && stdMatch[1]) {
+      filename = stdMatch[1].replace(/"/g, "").trim();
+    }
+  }
+  if (!filename) {
+    return { filename: null, availableVersion: null };
+  }
+  const baseName = (_a = filename.split(/[\\/]/).pop()) != null ? _a : filename;
+  const versionMatch = baseName.match(/(?:[BVF]|WWB|smo)\d+\.\d+(?:\.\d+)?(?:-\d+)?/i);
+  const availableVersion = versionMatch ? versionMatch[0].split("-")[0] : null;
+  return {
+    filename: baseName,
+    availableVersion
+  };
+}
+function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4, signal) {
+  if (signal == null ? void 0 : signal.aborted) {
+    return Promise.reject(new Error("HTTP request aborted before start."));
+  }
   return new Promise((resolve, reject) => {
     const safeTimeoutMs = Number.isFinite(timeoutMs) ? Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(timeoutMs))) : 12e4;
     const options = {
@@ -165,11 +306,20 @@ function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4) {
     };
     let settled = false;
     let intentionalAbort = false;
+    let activeResponse = null;
+    let onSignalAbort = null;
+    const cleanupSignal = () => {
+      if (signal && onSignalAbort) {
+        signal.removeEventListener("abort", onSignalAbort);
+        onSignalAbort = null;
+      }
+    };
     const finishResolve = (headers, data) => {
       if (settled) {
         return;
       }
       settled = true;
+      cleanupSignal();
       resolve({ headers, data });
     };
     const finishReject = (err) => {
@@ -177,10 +327,12 @@ function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4) {
         return;
       }
       settled = true;
+      cleanupSignal();
       reject(err);
     };
     const req = https.request(url, options, (res) => {
       var _a;
+      activeResponse = res;
       const statusCode = (_a = res.statusCode) != null ? _a : 0;
       if (statusCode < 200 || statusCode >= 300) {
         res.resume();
@@ -200,6 +352,9 @@ function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4) {
       let totalBytes = 0;
       let completed = false;
       res.on("data", (chunk) => {
+        if (signal == null ? void 0 : signal.aborted) {
+          return;
+        }
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
         totalBytes += buf.length;
         if (totalBytes > MAX_RESPONSE_BODY_BYTES) {
@@ -234,6 +389,18 @@ function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4) {
         }
       });
     });
+    onSignalAbort = () => {
+      intentionalAbort = true;
+      const abortErr = new Error("HTTP request aborted due to adapter shutdown.");
+      if (activeResponse) {
+        activeResponse.destroy();
+      }
+      req.destroy(abortErr);
+      finishReject(abortErr);
+    };
+    if (signal) {
+      signal.addEventListener("abort", onSignalAbort, { once: true });
+    }
     req.on("error", (err) => {
       if (!intentionalAbort) {
         finishReject(err instanceof Error ? err : new Error(String(err)));
@@ -246,6 +413,75 @@ function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4) {
       finishReject(timeoutErr);
     });
     req.end();
+  });
+}
+async function dispatchSingleChannelWithDeadline(adapter, channel, message, timeoutMs, signal) {
+  if (signal.aborted) {
+    return {
+      confirmed: [],
+      unconfirmed: [
+        { channel, label: channel, status: "accepted_unconfirmed", error: "Aborted due to shutdown" }
+      ],
+      failed: []
+    };
+  }
+  return await new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    let onAbort = null;
+    const finish = (result) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (onAbort !== null) {
+        signal.removeEventListener("abort", onAbort);
+        onAbort = null;
+      }
+      resolve(result);
+    };
+    onAbort = () => {
+      finish({
+        confirmed: [],
+        unconfirmed: [
+          { channel, label: channel, status: "accepted_unconfirmed", error: "Aborted due to shutdown" }
+        ],
+        failed: []
+      });
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => {
+      finish({
+        confirmed: [],
+        unconfirmed: [
+          {
+            channel,
+            label: channel,
+            status: "accepted_unconfirmed",
+            error: `Channel dispatch timed out after ${timeoutMs} ms`
+          }
+        ],
+        failed: []
+      });
+    }, timeoutMs);
+    if (typeof timer === "object" && timer !== null && typeof timer.unref === "function") {
+      timer.unref();
+    }
+    Promise.resolve((0, import_notificationManager.sendUpdateNotification)(adapter, message, [channel])).then(
+      (res) => finish(res),
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        finish({
+          confirmed: [],
+          unconfirmed: [],
+          failed: [{ channel, label: channel, status: "failed", error: msg }]
+        });
+      }
+    );
   });
 }
 function safeFromCodePoint(cp, fallback) {
@@ -282,38 +518,123 @@ function sanitizeChangelogText(raw) {
     return (_b = (_a = namedEntities[match]) != null ? _a : namedEntities[match.toLowerCase()]) != null ? _b : match;
   }).split("\n").map((line) => line.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
-async function checkFirmwareUpdate(adapter, manualTrigger = false) {
+async function executeFirmwareUpdateCheck(adapter, manualTrigger) {
   const config = adapter.config;
-  if (!manualTrigger && config.update_check_active !== true) {
-    return;
-  }
   const parsedTimeoutSec = config.update_check_timeout ? Number(config.update_check_timeout) : 120;
   const timeoutMs = Number.isFinite(parsedTimeoutSec) ? parsedTimeoutSec * 1e3 : 12e4;
+  const rawDispatchTimeoutSec = config.update_dispatch_timeout_sec ? Number(config.update_dispatch_timeout_sec) : 15;
+  const dispatchTimeoutMs = Number.isFinite(rawDispatchTimeoutSec) && rawDispatchTimeoutSec > 0 ? Math.min(6e4, Math.max(2e3, Math.round(rawDispatchTimeoutSec * 1e3))) : DEFAULT_CHANNEL_DISPATCH_TIMEOUT_MS;
+  const shutdownController = new AbortController();
+  const untrackController = trackAbortController(adapter, shutdownController);
+  let installedVersion = null;
+  let availableVersion = null;
+  let downloadId = null;
+  let filename = null;
+  let changelogLoaded = false;
+  const delivery = createEmptyDeliveryStatus();
   try {
+    if (shuttingDownAdapters.has(adapter)) {
+      const abortReport = {
+        checkedAt: Date.now(),
+        status: "aborted",
+        manualTrigger,
+        installedVersion,
+        availableVersion,
+        updateAvailable: false,
+        downloadId,
+        filename,
+        changelogLoaded,
+        delivery,
+        lastError: "Aborted due to adapter shutdown."
+      };
+      await publishFirmwareCheckReport(adapter, abortReport, true);
+      return abortReport;
+    }
     const firmwareState = await adapter.getStateAsync((0, import_stateMapping.getDpPath)("firmware"));
-    const currentFirmware = firmwareState && typeof firmwareState.val === "string" ? firmwareState.val.trim() : null;
-    if (!currentFirmware) {
-      (0, import_logger.writeLog)("Update-Pr\xFCfung abgebrochen: Aktuelle Firmware-Version ist noch nicht bekannt.", "debug", adapter);
-      return;
+    installedVersion = firmwareState && typeof firmwareState.val === "string" && firmwareState.val.trim() !== "" ? firmwareState.val.trim() : null;
+    if (!installedVersion) {
+      const msg = "Aktuelle Firmware-Version ist noch nicht bekannt.";
+      (0, import_logger.writeLog)(`Update-Pr\xFCfung abgebrochen: ${msg}`, "debug", adapter);
+      const report = {
+        checkedAt: Date.now(),
+        status: "error",
+        manualTrigger,
+        installedVersion: null,
+        availableVersion: null,
+        updateAvailable: false,
+        downloadId: null,
+        filename: null,
+        changelogLoaded: false,
+        delivery,
+        lastError: msg
+      };
+      await publishFirmwareCheckReport(adapter, report);
+      return report;
     }
-    const downloadId = getFirmwareDownloadId(currentFirmware);
+    downloadId = getFirmwareDownloadId(installedVersion);
     if (downloadId === null) {
-      (0, import_logger.writeLog)(`Update-Pr\xFCfung abgebrochen: Unbekannter Firmware-Typ (${currentFirmware}).`, "debug", adapter);
-      return;
+      const msg = `Unbekannter Firmware-Typ (${installedVersion}).`;
+      (0, import_logger.writeLog)(`Update-Pr\xFCfung abgebrochen: ${msg}`, "debug", adapter);
+      const report = {
+        checkedAt: Date.now(),
+        status: "error",
+        manualTrigger,
+        installedVersion,
+        availableVersion: null,
+        updateAvailable: false,
+        downloadId: null,
+        filename: null,
+        changelogLoaded: false,
+        delivery,
+        lastError: msg
+      };
+      await publishFirmwareCheckReport(adapter, report);
+      return report;
     }
-    const response = await fetchUrl(`${DOWNLOAD_PORTAL_URL}${downloadId}`, true, timeoutMs);
-    const rawDisposition = response.headers["content-disposition"];
-    const contentDisposition = Array.isArray(rawDisposition) ? rawDisposition.join("; ") : rawDisposition || "";
-    const filenameMatch = contentDisposition.match(/filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?/i);
-    if (!filenameMatch) {
-      (0, import_logger.writeLog)("Update-Pr\xFCfung: Konnte keinen Dateinamen im Download-Portal finden.", "debug", adapter);
-      return;
+    const response = await fetchUrl(
+      `${DOWNLOAD_PORTAL_URL}${downloadId}`,
+      true,
+      timeoutMs,
+      shutdownController.signal
+    );
+    const extracted = extractFilenameAndVersion(response.headers["content-disposition"]);
+    filename = extracted.filename;
+    availableVersion = extracted.availableVersion;
+    if (!filename || !availableVersion) {
+      const msg = !filename ? "Konnte keinen Dateinamen im Download-Portal finden." : `Konnte keine g\xFCltige Versionsnummer aus Dateiname '${filename}' extrahieren.`;
+      (0, import_logger.writeLog)(`Update-Pr\xFCfung: ${msg}`, "debug", adapter);
+      const report = {
+        checkedAt: Date.now(),
+        status: "error",
+        manualTrigger,
+        installedVersion,
+        availableVersion: null,
+        updateAvailable: false,
+        downloadId,
+        filename,
+        changelogLoaded: false,
+        delivery,
+        lastError: msg
+      };
+      await publishFirmwareCheckReport(adapter, report);
+      return report;
     }
-    const filename = filenameMatch[1].replace(/"/g, "").trim();
-    const versionMatch = filename.match(/(?:[BVF]|WWB|smo)\d+\.\d+(?:\.\d+)?(?:-\d+)?/i);
-    const availableVersion = versionMatch ? versionMatch[0].split("-")[0] : null;
-    if (!availableVersion) {
-      return;
+    if (shuttingDownAdapters.has(adapter) || shutdownController.signal.aborted) {
+      const abortReport = {
+        checkedAt: Date.now(),
+        status: "aborted",
+        manualTrigger,
+        installedVersion,
+        availableVersion,
+        updateAvailable: false,
+        downloadId,
+        filename,
+        changelogLoaded,
+        delivery,
+        lastError: "Aborted due to adapter shutdown."
+      };
+      await publishFirmwareCheckReport(adapter, abortReport, true);
+      return abortReport;
     }
     const availableDp = (0, import_stateMapping.getDpPath)("firmware_available");
     const updateStateDp = (0, import_stateMapping.getDpPath)("firmware_update_available");
@@ -327,128 +648,289 @@ async function checkFirmwareUpdate(adapter, manualTrigger = false) {
     ]);
     const oldAvailableVersion = oldAvailableState && typeof oldAvailableState.val === "string" ? oldAvailableState.val.trim() : "";
     const lastNotifiedVersion = lastNotifiedState && typeof lastNotifiedState.val === "string" ? lastNotifiedState.val.trim() : "";
-    const channelRecord = parseNotifiedChannelsRecord(lastChannelsState == null ? void 0 : lastChannelsState.val);
-    await adapter.setStateChangedAsync(availableDp, { val: availableVersion, ack: true });
-    const isNewer = isVersionNewer(availableVersion, currentFirmware);
-    await adapter.setStateChangedAsync(updateStateDp, { val: isNewer, ack: true });
-    if (isNewer) {
-      let cleanChangelog = "Kein Changelog verf\xFCgbar.";
-      try {
-        const clResponse = await fetchUrl(`${CHANGELOG_URL}${downloadId}`, false, timeoutMs);
-        const sanitizedChangelog = sanitizeChangelogText(clResponse.data);
-        if (sanitizedChangelog !== "") {
-          cleanChangelog = sanitizedChangelog;
-          if (changelogDp) {
-            await adapter.setStateChangedAsync(changelogDp, {
-              val: cleanChangelog,
-              ack: true
-            });
-          }
-        }
-      } catch (clErr) {
-        const clMsg = clErr instanceof Error ? clErr.message : String(clErr);
-        (0, import_logger.writeLog)(`Update-Pr\xFCfung: Changelog konnte nicht geladen werden (${clMsg}).`, "warn", adapter);
-      }
+    const parsedTracker = parseNotifiedChannelsRecord(lastChannelsState == null ? void 0 : lastChannelsState.val);
+    if (parsedTracker.status === "corrupted") {
       (0, import_logger.writeLog)(
-        `Neues Firmware-Update verf\xFCgbar: ${availableVersion} (Aktuell: ${currentFirmware})`,
-        "info",
+        "[Update] Persisted notification channel tracker is corrupted; treating active channels as unconfirmed until verified.",
+        "warn",
         adapter
       );
-      const configuredChannels = (0, import_notificationManager.getConfiguredNotificationChannels)(
-        adapter,
-        config.update_check_notification === true,
-        config.update_check_telegram === true
+    }
+    const channelRecord = parsedTracker.record;
+    await adapter.setStateChangedAsync(availableDp, { val: availableVersion, ack: true });
+    const isNewer = isVersionNewer(availableVersion, installedVersion);
+    await adapter.setStateChangedAsync(updateStateDp, { val: isNewer, ack: true });
+    if (!isNewer) {
+      if (changelogDp) {
+        await adapter.setStateChangedAsync(changelogDp, { val: "", ack: true });
+      }
+      (0, import_logger.writeLog)(`Firmware ist auf dem neuesten Stand (${installedVersion}).`, "debug", adapter);
+      const upToDateReport = {
+        checkedAt: Date.now(),
+        status: "up_to_date",
+        manualTrigger,
+        installedVersion,
+        availableVersion,
+        updateAvailable: false,
+        downloadId,
+        filename,
+        changelogLoaded: false,
+        delivery,
+        lastError: null
+      };
+      await publishFirmwareCheckReport(adapter, upToDateReport);
+      return upToDateReport;
+    }
+    let cleanChangelog = "Kein Changelog verf\xFCgbar.";
+    try {
+      const clResponse = await fetchUrl(
+        `${CHANGELOG_URL}${downloadId}`,
+        false,
+        timeoutMs,
+        shutdownController.signal
       );
-      if (configuredChannels.length === 0) {
-        (0, import_logger.writeLog)(
-          `Keine Benachrichtigungskan\xE4le f\xFCr Firmware-Updates aktiviert (${availableVersion}).`,
-          "debug",
-          adapter
-        );
-        if (!channelRecord || channelRecord.version !== availableVersion) {
-          await adapter.setState(LAST_NOTIFIED_CHANNELS_ID, {
-            val: JSON.stringify({
-              version: availableVersion,
-              channels: []
-            }),
+      const sanitizedChangelog = sanitizeChangelogText(clResponse.data);
+      if (sanitizedChangelog !== "") {
+        cleanChangelog = sanitizedChangelog;
+        changelogLoaded = true;
+        if (changelogDp) {
+          await adapter.setStateChangedAsync(changelogDp, {
+            val: cleanChangelog,
             ack: true
           });
         }
-        return;
       }
-      const confirmedChannels = /* @__PURE__ */ new Set();
-      const hasCurrentChannelRecord = channelRecord !== null && channelRecord.version === availableVersion;
-      if (hasCurrentChannelRecord) {
-        for (const ch of channelRecord.channels) {
-          confirmedChannels.add(ch);
-        }
-      } else if (lastNotifiedVersion === availableVersion || lastNotifiedVersion === "" && channelRecord === null && (oldUpdateState == null ? void 0 : oldUpdateState.val) === true && oldAvailableVersion === availableVersion) {
-        for (const ch of configuredChannels) {
-          confirmedChannels.add(ch);
-        }
+    } catch (clErr) {
+      if (shuttingDownAdapters.has(adapter) || shutdownController.signal.aborted) {
+        throw clErr;
       }
-      const pendingChannels = configuredChannels.filter((ch) => !confirmedChannels.has(ch));
-      if (pendingChannels.length === 0) {
-        (0, import_logger.writeLog)(
-          `Benachrichtigung \xFCbersprungen (Version ${availableVersion} auf allen aktiven Kan\xE4len bereits best\xE4tigt).`,
-          "debug",
-          adapter
-        );
-        return;
-      }
+      const clMsg = clErr instanceof Error ? clErr.message : String(clErr);
+      (0, import_logger.writeLog)(`Update-Pr\xFCfung: Changelog konnte nicht geladen werden (${clMsg}).`, "warn", adapter);
+    }
+    (0, import_logger.writeLog)(
+      `Neues Firmware-Update verf\xFCgbar: ${availableVersion} (Aktuell: ${installedVersion})`,
+      "info",
+      adapter
+    );
+    const configuredChannels = (0, import_notificationManager.getConfiguredNotificationChannels)(
+      adapter,
+      config.update_check_notification === true,
+      config.update_check_telegram === true
+    );
+    delivery.configuredChannels = [...configuredChannels];
+    if (configuredChannels.length === 0) {
       (0, import_logger.writeLog)(
-        `Sende Benachrichtigungen \xFCber neues Firmware-Update (${availableVersion}) \xFCber: ${pendingChannels.join(", ")}...`,
-        "info",
+        `Keine Benachrichtigungskan\xE4le f\xFCr Firmware-Updates aktiviert (${availableVersion}).`,
+        "debug",
         adapter
       );
-      const dispatchResult = await (0, import_notificationManager.sendUpdateNotification)(
-        adapter,
-        `Achtung: F\xFCr die W\xE4rmepumpe steht ein neues Firmware-Update bereit!
+      if (parsedTracker.status !== "valid" || !channelRecord || channelRecord.version !== availableVersion) {
+        await adapter.setState(LAST_NOTIFIED_CHANNELS_ID, {
+          val: JSON.stringify({
+            version: availableVersion,
+            channels: []
+          }),
+          ack: true
+        });
+      }
+      delivery.confirmedChannels = channelRecord && channelRecord.version === availableVersion ? [...channelRecord.channels] : [];
+      delivery.allConfirmed = true;
+      const noChannelReport = {
+        checkedAt: Date.now(),
+        status: "update_available",
+        manualTrigger,
+        installedVersion,
+        availableVersion,
+        updateAvailable: true,
+        downloadId,
+        filename,
+        changelogLoaded,
+        delivery,
+        lastError: null
+      };
+      await publishFirmwareCheckReport(adapter, noChannelReport);
+      return noChannelReport;
+    }
+    const confirmedChannels = /* @__PURE__ */ new Set();
+    const hasCurrentChannelRecord = parsedTracker.status === "valid" && channelRecord !== null && channelRecord.version === availableVersion;
+    if (hasCurrentChannelRecord) {
+      for (const ch of channelRecord.channels) {
+        confirmedChannels.add(ch);
+      }
+    } else if (parsedTracker.status === "empty" && (lastNotifiedVersion === availableVersion || lastNotifiedVersion === "" && (oldUpdateState == null ? void 0 : oldUpdateState.val) === true && oldAvailableVersion === availableVersion)) {
+      for (const ch of configuredChannels) {
+        confirmedChannels.add(ch);
+      }
+    }
+    const pendingChannels = configuredChannels.filter((ch) => !confirmedChannels.has(ch));
+    if (pendingChannels.length === 0) {
+      (0, import_logger.writeLog)(
+        `Benachrichtigung \xFCbersprungen (Version ${availableVersion} auf allen aktiven Kan\xE4len bereits best\xE4tigt).`,
+        "debug",
+        adapter
+      );
+      delivery.confirmedChannels = [...confirmedChannels];
+      delivery.pendingChannels = [];
+      delivery.allConfirmed = true;
+      const skippedReport = {
+        checkedAt: Date.now(),
+        status: "update_available",
+        manualTrigger,
+        installedVersion,
+        availableVersion,
+        updateAvailable: true,
+        downloadId,
+        filename,
+        changelogLoaded,
+        delivery,
+        lastError: null
+      };
+      await publishFirmwareCheckReport(adapter, skippedReport);
+      return skippedReport;
+    }
+    (0, import_logger.writeLog)(
+      `Sende Benachrichtigungen \xFCber neues Firmware-Update (${availableVersion}) \xFCber: ${pendingChannels.join(", ")}...`,
+      "info",
+      adapter
+    );
+    const messageText = `Achtung: F\xFCr die W\xE4rmepumpe steht ein neues Firmware-Update bereit!
 
-Aktuell: ${currentFirmware}
+Aktuell: ${installedVersion}
 Neu: ${availableVersion}
 
 Changelog:
 ${cleanChangelog}
 
-Bitte das Update manuell \xFCber den USB-Stick installieren.`,
-        pendingChannels
-      );
-      for (const ch of dispatchResult.confirmed) {
+Bitte das Update manuell \xFCber den USB-Stick installieren.`;
+    const channelResults = await Promise.all(
+      pendingChannels.map(
+        (ch) => dispatchSingleChannelWithDeadline(
+          adapter,
+          ch,
+          messageText,
+          dispatchTimeoutMs,
+          shutdownController.signal
+        )
+      )
+    );
+    const unconfirmedItems = [];
+    const failedItems = [];
+    for (const res of channelResults) {
+      for (const ch of res.confirmed) {
         confirmedChannels.add(ch);
       }
-      const updatedRecord = {
-        version: availableVersion,
-        channels: [...confirmedChannels]
-      };
-      await adapter.setState(LAST_NOTIFIED_CHANNELS_ID, {
-        val: JSON.stringify(updatedRecord),
-        ack: true
-      });
-      const allConfirmed = configuredChannels.every((ch) => confirmedChannels.has(ch)) && dispatchResult.failed.length === 0 && dispatchResult.unconfirmed.length === 0;
-      if (allConfirmed) {
-        await adapter.setState(LAST_NOTIFIED_VERSION_ID, { val: availableVersion, ack: true });
-      } else {
-        const pendingSummary = [...dispatchResult.unconfirmed, ...dispatchResult.failed].map((item) => `${item.label} (${item.status}: ${item.error})`).join("; ");
-        (0, import_logger.writeLog)(
-          `Firmware-Update-Benachrichtigung (${availableVersion}) noch nicht auf allen Kan\xE4len best\xE4tigt (${pendingSummary || "unbekannt"}). Ausstehende Kan\xE4le werden bei der n\xE4chsten Pr\xFCfung erneut versucht.`,
-          "warn",
-          adapter
-        );
-      }
-    } else {
-      if (changelogDp) {
-        await adapter.setStateChangedAsync(changelogDp, { val: "", ack: true });
-      }
-      (0, import_logger.writeLog)(`Firmware ist auf dem neuesten Stand (${currentFirmware}).`, "debug", adapter);
+      unconfirmedItems.push(...res.unconfirmed);
+      failedItems.push(...res.failed);
     }
+    const updatedRecord = {
+      version: availableVersion,
+      channels: [...confirmedChannels]
+    };
+    await adapter.setState(LAST_NOTIFIED_CHANNELS_ID, {
+      val: JSON.stringify(updatedRecord),
+      ack: true
+    });
+    const remainingPending = configuredChannels.filter((ch) => !confirmedChannels.has(ch));
+    const allConfirmed = remainingPending.length === 0 && failedItems.length === 0 && unconfirmedItems.length === 0;
+    if (allConfirmed) {
+      await adapter.setState(LAST_NOTIFIED_VERSION_ID, { val: availableVersion, ack: true });
+    } else {
+      if (lastNotifiedVersion === availableVersion) {
+        await adapter.setState(LAST_NOTIFIED_VERSION_ID, { val: "", ack: true });
+      }
+      const pendingSummary = [...unconfirmedItems, ...failedItems].map((item) => `${item.label} (${item.status}: ${item.error})`).join("; ");
+      (0, import_logger.writeLog)(
+        `Firmware-Update-Benachrichtigung (${availableVersion}) noch nicht auf allen Kan\xE4len best\xE4tigt (${pendingSummary || "unbekannt"}). Ausstehende Kan\xE4le werden bei der n\xE4chsten Pr\xFCfung erneut versucht.`,
+        "warn",
+        adapter
+      );
+    }
+    delivery.confirmedChannels = [...confirmedChannels];
+    delivery.pendingChannels = remainingPending;
+    delivery.failedChannels = [...unconfirmedItems, ...failedItems].map((item) => ({
+      channel: item.channel,
+      status: item.status,
+      error: item.error
+    }));
+    delivery.allConfirmed = allConfirmed;
+    const finalReport = {
+      checkedAt: Date.now(),
+      status: shuttingDownAdapters.has(adapter) ? "aborted" : "update_available",
+      manualTrigger,
+      installedVersion,
+      availableVersion,
+      updateAvailable: true,
+      downloadId,
+      filename,
+      changelogLoaded,
+      delivery,
+      lastError: delivery.failedChannels.length > 0 ? delivery.failedChannels.map((f) => `${f.channel}: ${f.error}`).join("; ") : null
+    };
+    await publishFirmwareCheckReport(adapter, finalReport, shuttingDownAdapters.has(adapter));
+    return finalReport;
   } catch (err) {
+    const isAborted = shuttingDownAdapters.has(adapter) || shutdownController.signal.aborted;
     const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Fehler bei der Firmware-Update-Pr\xFCfung: ${msg}`, "error", adapter);
+    (0, import_logger.writeLog)(
+      isAborted ? `Firmware-Update-Pr\xFCfung abgebrochen: ${msg}` : `Fehler bei der Firmware-Update-Pr\xFCfung: ${msg}`,
+      isAborted ? "debug" : "error",
+      adapter
+    );
+    const errorReport = {
+      checkedAt: Date.now(),
+      status: isAborted ? "aborted" : "error",
+      manualTrigger,
+      installedVersion,
+      availableVersion,
+      updateAvailable: false,
+      downloadId,
+      filename,
+      changelogLoaded,
+      delivery,
+      lastError: msg
+    };
+    await publishFirmwareCheckReport(adapter, errorReport, isAborted);
+    return errorReport;
+  } finally {
+    untrackController();
   }
+}
+async function checkFirmwareUpdate(adapter, manualTrigger = false) {
+  const config = adapter.config;
+  if (!manualTrigger && config.update_check_active !== true) {
+    return {
+      checkedAt: Date.now(),
+      status: "skipped_disabled",
+      manualTrigger,
+      installedVersion: null,
+      availableVersion: null,
+      updateAvailable: false,
+      downloadId: null,
+      filename: null,
+      changelogLoaded: false,
+      delivery: createEmptyDeliveryStatus(),
+      lastError: null
+    };
+  }
+  const existing = activeCheckByAdapter.get(adapter);
+  if (existing) {
+    (0, import_logger.writeLog)("[Update] Joining already running firmware update check (single-flight).", "debug", adapter);
+    return existing;
+  }
+  const checkPromise = executeFirmwareUpdateCheck(adapter, manualTrigger).finally(() => {
+    if (activeCheckByAdapter.get(adapter) === checkPromise) {
+      activeCheckByAdapter.delete(adapter);
+    }
+  });
+  activeCheckByAdapter.set(adapter, checkPromise);
+  return checkPromise;
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
-  checkFirmwareUpdate
+  UPDATE_STATUS_STATE_ID,
+  abortActiveUpdateChecks,
+  checkFirmwareUpdate,
+  getLastFirmwareCheckReport,
+  resetUpdateShutdownState
 });
 //# sourceMappingURL=updateManager.js.map
