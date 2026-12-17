@@ -247,6 +247,20 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Marked derived timer-table and history JSON states read-only (`isDerivedJson: true`) and unified timer slot key generation (`TIMER_SLOT_GROUPS`, `getTimerSlotKey`)
     - Added `Actions.action_last_result_json` and updated `heating_temperature` offset unit to `K`
 
+* `rawFunctions.ts`
+    - Enforced explicit native-write allowlist from `STATE_MAPPING` and writable custom parameters, blocking B01 (`3000`) and `modbus_only` targets
+    - Added socket-level and `unref()` fallback timeouts independent of adapter timers
+    - Aborted queued `queueWrite` and TCP operations cleanly on shutdown (`abortAllTcpConnections` / `resetTcpShutdownState`)
+    - Added timestamp/source freshness tracking for `currentRawParams` Read-Before-Write cache (`markRawParamsSnapshot`, `getRawParamsCacheMeta`)
+    - Added explicit handling for unknown firmware versions
+
+* `modbusManager.ts`
+    - Fixed B03 (P0): wrote SHI target registers before enabling mode registers, backed up prior values, and added reverse-order rollback on partial errors
+    - Tracked unconfirmed partial SHI interventions in explicit `recovery` state (`getRecoveryState()`)
+    - Restricted coil writes strictly to `boolean` or `0`/`1`
+    - Published diagnostics (`modbus_status_json`) with queue depth, availability, retry schedule, last error, and recovery state
+    - Added per-operation deadlines and shutdown cancellation (`abortPendingOperations`)
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:

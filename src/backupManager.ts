@@ -639,8 +639,11 @@ export function initAutoBackup(adapter: LuxtronikAdapter): void {
 	const config = adapter.config;
 	stopAutoBackup(adapter);
 
-	if (config.autoBackupActive && config.autoBackupCron) {
-		const cronExpr = String(config.autoBackupCron).trim();
+	if (config.autoBackupActive === true && typeof config.autoBackupCron === 'string') {
+		const cronExpr = config.autoBackupCron.trim();
+		if (!cronExpr) {
+			return;
+		}
 		try {
 			const job = schedule.scheduleJob(cronExpr, async () => {
 				await executeDtaBackup(adapter);

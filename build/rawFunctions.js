@@ -30,8 +30,14 @@ var rawFunctions_exports = {};
 __export(rawFunctions_exports, {
   abortAllTcpConnections: () => abortAllTcpConnections,
   dumpAllRawToLog: () => dumpAllRawToLog,
+  getAllowedNativeWriteIds: () => getAllowedNativeWriteIds,
+  getRawParamsCacheMeta: () => getRawParamsCacheMeta,
+  invalidateRawParamsCache: () => invalidateRawParamsCache,
+  isAllowedNativeWriteParameter: () => isAllowedNativeWriteParameter,
+  markRawParamsSnapshot: () => markRawParamsSnapshot,
   queueWrite: () => queueWrite,
   readAllRaw: () => readAllRaw,
+  resetTcpShutdownState: () => resetTcpShutdownState,
   writePumpSafe: () => writePumpSafe,
   writeRawParameter: () => writeRawParameter
 });
@@ -39,6 +45,7 @@ module.exports = __toCommonJS(rawFunctions_exports);
 var net = __toESM(require("node:net"));
 var import_decisionLogger = require("./decisionLogger");
 var import_logger = require("./logger");
+var import_objectManager = require("./objectManager");
 var import_stateMapping = require("./stateMapping");
 var import_utils = require("./utils");
 const CONSTANTS = {
@@ -53,10 +60,29 @@ const CONSTANTS = {
   INT32_MIN: -2147483648,
   INT32_MAX: 2147483647,
   /** Blockt Platzhalter-IDs >= 9000 (z. B. 9991..9999) vor nativen TCP-Schreibzugriffen */
-  MAX_PARAM_ID: 8999
+  MAX_PARAM_ID: 8999,
+  /** Standard-Höchstalter für Read-Before-Write aus dem Rohparameter-Cache (5 Minuten) */
+  DEFAULT_RAW_CACHE_MAX_AGE_MS: 5 * 60 * 1e3
 };
+const FORBIDDEN_NATIVE_PARAM_IDS = /* @__PURE__ */ new Set([3e3, 3001, 3002, 3003, 3004, 3005]);
+const ALLOWED_STATIC_NATIVE_WRITE_IDS = (() => {
+  const allowed = /* @__PURE__ */ new Set();
+  for (const key of Object.keys(import_stateMapping.STATE_MAPPING)) {
+    const contract = (0, import_stateMapping.resolveWriteChannelContract)(key);
+    if (contract.kind === "native_only" || contract.kind === "native_and_modbus") {
+      if (Number.isInteger(contract.luxWriteId) && contract.luxWriteId >= 0 && contract.luxWriteId <= CONSTANTS.MAX_PARAM_ID && !FORBIDDEN_NATIVE_PARAM_IDS.has(contract.luxWriteId)) {
+        allowed.add(contract.luxWriteId);
+      }
+    }
+  }
+  return allowed;
+})();
 const tcpOperationQueues = /* @__PURE__ */ new WeakMap();
 const activeTcpSockets = /* @__PURE__ */ new WeakMap();
+const pendingWriteRejectors = /* @__PURE__ */ new WeakMap();
+const shuttingDownAdapters = /* @__PURE__ */ new WeakSet();
+const rawParamCacheMetaByAdapter = /* @__PURE__ */ new WeakMap();
+const unknownFirmwareWarnedAdapters = /* @__PURE__ */ new WeakSet();
 function trackTcpSocket(adapter, socket) {
   let set = activeTcpSockets.get(adapter);
   if (!set) {
@@ -68,18 +94,84 @@ function trackTcpSocket(adapter, socket) {
     set == null ? void 0 : set.delete(socket);
   };
 }
-function abortAllTcpConnections(adapter) {
-  const set = activeTcpSockets.get(adapter);
+function trackPendingWrite(adapter, rejectFn) {
+  let set = pendingWriteRejectors.get(adapter);
   if (!set) {
-    return;
+    set = /* @__PURE__ */ new Set();
+    pendingWriteRejectors.set(adapter, set);
   }
-  for (const socket of set) {
-    try {
-      socket.destroy(new Error("TCP connection aborted due to adapter shutdown."));
-    } catch {
+  set.add(rejectFn);
+  return () => {
+    set == null ? void 0 : set.delete(rejectFn);
+  };
+}
+function armSocketDeadline(adapter, socket, timeoutMs, onTimeout) {
+  let adapterTimer;
+  let fallbackTimer;
+  const onSocketTimeout = () => {
+    onTimeout();
+  };
+  socket.setTimeout(timeoutMs, onSocketTimeout);
+  try {
+    if (typeof adapter.setTimeout === "function") {
+      adapterTimer = adapter.setTimeout(onTimeout, timeoutMs);
+    }
+  } catch {
+    adapterTimer = void 0;
+  }
+  if (adapterTimer === void 0) {
+    fallbackTimer = setTimeout(onTimeout, timeoutMs);
+    if (typeof fallbackTimer === "object" && fallbackTimer !== null && typeof fallbackTimer.unref === "function") {
+      fallbackTimer.unref();
     }
   }
-  set.clear();
+  return () => {
+    socket.removeListener("timeout", onSocketTimeout);
+    socket.setTimeout(0);
+    if (adapterTimer !== void 0) {
+      try {
+        adapter.clearTimeout(adapterTimer);
+      } catch {
+      }
+      adapterTimer = void 0;
+    }
+    if (fallbackTimer !== void 0) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = void 0;
+    }
+  };
+}
+function abortAllTcpConnections(adapter) {
+  shuttingDownAdapters.add(adapter);
+  const sockets = activeTcpSockets.get(adapter);
+  if (sockets) {
+    for (const socket of sockets) {
+      try {
+        socket.destroy(new Error("TCP connection aborted due to adapter shutdown."));
+      } catch {
+      }
+    }
+    sockets.clear();
+  }
+  if (Array.isArray(adapter.writeQueue)) {
+    adapter.writeQueue.length = 0;
+  }
+  const rejectors = pendingWriteRejectors.get(adapter);
+  if (rejectors && rejectors.size > 0) {
+    const abortErr = new Error("TCP write aborted due to adapter shutdown.");
+    const snapshot = Array.from(rejectors);
+    rejectors.clear();
+    for (const rejectFn of snapshot) {
+      try {
+        rejectFn(abortErr);
+      } catch {
+      }
+    }
+  }
+}
+function resetTcpShutdownState(adapter) {
+  shuttingDownAdapters.delete(adapter);
+  unknownFirmwareWarnedAdapters.delete(adapter);
 }
 function resolveTcpEndpoint(adapter) {
   const rawHost = typeof adapter.config.host === "string" ? adapter.config.host.trim() : "";
@@ -90,8 +182,17 @@ function resolveTcpEndpoint(adapter) {
 }
 function enqueueTcpOperation(adapter, task) {
   var _a;
+  if (shuttingDownAdapters.has(adapter)) {
+    return Promise.reject(new Error("TCP operation aborted: adapter is shutting down."));
+  }
   const previous = (_a = tcpOperationQueues.get(adapter)) != null ? _a : Promise.resolve();
-  const next = previous.then(task, task);
+  const guardedTask = () => {
+    if (shuttingDownAdapters.has(adapter)) {
+      return Promise.reject(new Error("TCP operation aborted: adapter is shutting down."));
+    }
+    return task();
+  };
+  const next = previous.then(guardedTask, guardedTask);
   tcpOperationQueues.set(
     adapter,
     next.then(
@@ -100,6 +201,52 @@ function enqueueTcpOperation(adapter, task) {
     )
   );
   return next;
+}
+function getRawCacheMaxAgeMs(adapter) {
+  const rawSec = Number(adapter.config.raw_cache_max_age_sec);
+  if (Number.isFinite(rawSec) && rawSec >= 10 && rawSec <= 3600) {
+    return Math.round(rawSec * 1e3);
+  }
+  return CONSTANTS.DEFAULT_RAW_CACHE_MAX_AGE_MS;
+}
+function markRawParamsSnapshot(adapter, params, source = "tcp", capturedAt = Date.now()) {
+  adapter.currentRawParams = params;
+  rawParamCacheMetaByAdapter.set(adapter, {
+    capturedAt,
+    source,
+    length: params.length
+  });
+}
+function getRawParamsCacheMeta(adapter, nowMs = Date.now()) {
+  const meta = rawParamCacheMetaByAdapter.get(adapter);
+  if (!meta || !adapter.currentRawParams) {
+    return null;
+  }
+  const ageMs = Math.max(0, nowMs - meta.capturedAt);
+  const maxAgeMs = getRawCacheMaxAgeMs(adapter);
+  return {
+    capturedAt: meta.capturedAt,
+    ageMs,
+    fresh: ageMs <= maxAgeMs,
+    source: meta.source,
+    length: adapter.currentRawParams.length
+  };
+}
+function invalidateRawParamsCache(adapter) {
+  rawParamCacheMetaByAdapter.delete(adapter);
+}
+function getAllowedNativeWriteIds() {
+  return ALLOWED_STATIC_NATIVE_WRITE_IDS;
+}
+function isAllowedNativeWriteParameter(adapter, paramId) {
+  if (!Number.isInteger(paramId) || paramId < 0 || paramId > CONSTANTS.MAX_PARAM_ID || FORBIDDEN_NATIVE_PARAM_IDS.has(paramId)) {
+    return false;
+  }
+  if (ALLOWED_STATIC_NATIVE_WRITE_IDS.has(paramId)) {
+    return true;
+  }
+  const customStates = (0, import_objectManager.getValidatedCustomStates)(adapter.config.custom_states);
+  return customStates.some((entry) => entry.config.source === "parameter" && entry.luxId === paramId);
 }
 function isBlockedFirmware(fw) {
   const match = fw.match(/(?:^|[^\d])([12])\.90(?:\.(\d+))?(?:[^\d]|$)/);
@@ -110,10 +257,26 @@ function isBlockedFirmware(fw) {
   return patch === 0;
 }
 async function assertWriteAllowedByFirmware(adapter, paramId) {
-  let fw = adapter.systemFirmware || "";
-  if (!fw && typeof adapter.getStateAsync === "function") {
+  let fw = typeof adapter.systemFirmware === "string" ? adapter.systemFirmware.trim() : "";
+  if ((!fw || fw.toLowerCase() === "unknown") && typeof adapter.getStateAsync === "function") {
     const fwState = await adapter.getStateAsync("Information.12_SystemInfo.firmware");
-    fw = typeof (fwState == null ? void 0 : fwState.val) === "string" ? fwState.val : "";
+    fw = typeof (fwState == null ? void 0 : fwState.val) === "string" ? fwState.val.trim() : "";
+  }
+  if (!fw || fw.toLowerCase() === "unknown") {
+    if (adapter.config.strict_firmware_check === true) {
+      const unknownMsg = `[PROTECTION] Native TCP write to P${paramId} blocked: firmware version is unknown and strict_firmware_check is enabled.`;
+      (0, import_logger.writeLog)(unknownMsg, "warn", adapter);
+      throw new Error(unknownMsg);
+    }
+    if (!unknownFirmwareWarnedAdapters.has(adapter)) {
+      unknownFirmwareWarnedAdapters.add(adapter);
+      (0, import_logger.writeLog)(
+        `[PROTECTION] Firmware version is currently unknown while writing native parameter P${paramId}; cannot verify absence of V1.90.0/V2.90.0 controller bug.`,
+        "warn",
+        adapter
+      );
+    }
+    return;
   }
   if (isBlockedFirmware(fw)) {
     const protectionMsg = `[PROTECTION] Write command to register ${paramId} blocked! Firmware ${fw} has a known manufacturer bug causing hardware crashes. Please update to >= V X.90.1 or downgrade to <= V X.89. | Schreibbefehl blockiert! Firmware ${fw} verursacht Systemabst\xFCrze. Bitte auf >= V X.90.1 updaten oder auf <= V X.89 downgraden.`;
@@ -121,17 +284,36 @@ async function assertWriteAllowedByFirmware(adapter, paramId) {
     throw new Error(protectionMsg);
   }
 }
-function validateWriteArgs(cmd, val) {
+function validateWriteArgs(adapter, cmd, val) {
   let paramId;
   if (typeof cmd === "number") {
     paramId = cmd;
-  } else if (typeof cmd === "string" && /^\d+$/.test(cmd.trim())) {
-    paramId = Number(cmd.trim());
+  } else if (typeof cmd === "string") {
+    const trimmedCmd = cmd.trim();
+    if (/^\d+$/.test(trimmedCmd)) {
+      paramId = Number(trimmedCmd);
+    } else if ((0, import_stateMapping.isKnownStateKey)(trimmedCmd)) {
+      const contract = (0, import_stateMapping.resolveWriteChannelContract)(trimmedCmd);
+      if (contract.kind === "native_only" || contract.kind === "native_and_modbus") {
+        paramId = contract.luxWriteId;
+      } else {
+        throw new Error(
+          `[PROTECTION] Refusing native TCP write for state '${trimmedCmd}' (write contract: ${contract.kind}).`
+        );
+      }
+    } else {
+      throw new Error(`Invalid Luxtronik parameter ID: ${String(cmd)}`);
+    }
   } else {
     throw new Error(`Invalid Luxtronik parameter ID: ${String(cmd)}`);
   }
   if (!Number.isInteger(paramId) || paramId < 0 || paramId > CONSTANTS.MAX_PARAM_ID) {
     throw new Error(`Parameter ID out of valid range (0..${CONSTANTS.MAX_PARAM_ID}): ${paramId}`);
+  }
+  if (!isAllowedNativeWriteParameter(adapter, paramId)) {
+    throw new Error(
+      `[PROTECTION] Native TCP write to parameter ${paramId} rejected: ID is not an explicitly permitted writable native parameter (or is Modbus-only/reserved).`
+    );
   }
   let numericValue;
   if (typeof val === "boolean") {
@@ -145,6 +327,9 @@ function validateWriteArgs(cmd, val) {
     const trimmed = val.trim();
     if (trimmed === "") {
       throw new Error(`Refusing to write empty string to parameter ${paramId}`);
+    }
+    if (!/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(trimmed)) {
+      throw new Error(`Refusing to write non-numeric string ("${val}") to parameter ${paramId}`);
     }
     const parsed = Number(trimmed.replace(",", "."));
     if (!Number.isFinite(parsed)) {
@@ -160,10 +345,13 @@ function validateWriteArgs(cmd, val) {
   return { paramId, value: numericValue };
 }
 async function writePumpSafe(adapter, cmd, val) {
-  const { paramId, value } = validateWriteArgs(cmd, val);
+  if (shuttingDownAdapters.has(adapter)) {
+    throw new Error("TCP write aborted: adapter is shutting down.");
+  }
+  const { paramId, value } = validateWriteArgs(adapter, cmd, val);
   if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
     const isDe = adapter.config.language === "de";
-    (0, import_logger.writeLog)(`[SIMULATION] TCP/EEPROM write blocked: Register ${paramId} -> ${value}`, "info", adapter);
+    (0, import_logger.writeLog)(`[SIMULATION] Native TCP write blocked: Parameter P${paramId} -> ${value}`, "info", adapter);
     await (0, import_decisionLogger.recordDecision)(adapter, {
       rule: "TCP",
       outcome: "simulated",
@@ -175,22 +363,40 @@ async function writePumpSafe(adapter, cmd, val) {
     });
     return;
   }
+  const cacheMeta = getRawParamsCacheMeta(adapter);
   if (adapter.currentRawParams && adapter.currentRawParams[paramId] === value) {
+    if (cacheMeta && cacheMeta.fresh) {
+      if (adapter.isDebugLogActive) {
+        (0, import_logger.writeLog)(
+          `[Global SafeWrite] Parameter P${paramId} matches fresh cache (${value}, age ${Math.round(cacheMeta.ageMs / 1e3)}s, source=${cacheMeta.source}). Native TCP write skipped.`,
+          "debug",
+          adapter
+        );
+      }
+      return;
+    }
     if (adapter.isDebugLogActive) {
+      const ageInfo = cacheMeta ? `${Math.round(cacheMeta.ageMs / 1e3)}s old` : "unverified/missing timestamp";
       (0, import_logger.writeLog)(
-        `[Global SafeWrite] Register ${paramId} steht bereits auf ${value}. Netzwerk-Schreibbefehl blockiert!`,
+        `[Global SafeWrite] Cached value for P${paramId} equals ${value}, but cache is stale (${ageInfo}). Proceeding with native TCP write.`,
         "debug",
         adapter
       );
     }
-    return;
   }
   if (adapter.isDebugLogActive) {
-    (0, import_logger.writeLog)(`writePumpSafe: Sende an Luxtronik -> Register ${paramId}, Wert: ${value}`, "debug", adapter);
+    (0, import_logger.writeLog)(`writePumpSafe: Sending native TCP write -> Parameter P${paramId}, value: ${value}`, "debug", adapter);
   }
   await writeRawParameter(adapter, paramId, value);
   if (adapter.currentRawParams) {
     adapter.currentRawParams[paramId] = value;
+    if (!rawParamCacheMetaByAdapter.has(adapter)) {
+      rawParamCacheMetaByAdapter.set(adapter, {
+        capturedAt: Date.now(),
+        source: "write_echo",
+        length: adapter.currentRawParams.length
+      });
+    }
   }
   if (typeof adapter.writeCyclesToday === "number") {
     adapter.writeCyclesToday++;
@@ -258,28 +464,31 @@ function readAllRaw(adapter, command) {
       const client = new net.Socket();
       const untrackSocket = trackTcpSocket(adapter, client);
       let finished = false;
-      let timeout;
+      let disarmDeadline = null;
       const finish = (err, data) => {
         if (finished) {
           return;
         }
         finished = true;
-        if (timeout) {
-          adapter.clearTimeout(timeout);
-          timeout = void 0;
+        if (disarmDeadline) {
+          disarmDeadline();
+          disarmDeadline = null;
         }
         untrackSocket();
-        client.setTimeout(0);
         client.destroy();
         if (err) {
           reject(err);
         } else {
-          resolve(data);
+          const result = data;
+          if (command === CONSTANTS.CMD_READ_PARAM) {
+            markRawParamsSnapshot(adapter, result, "tcp", Date.now());
+          }
+          resolve(result);
         }
       };
-      timeout = adapter.setTimeout(() => {
+      disarmDeadline = armSocketDeadline(adapter, client, CONSTANTS.TIMEOUT_READ, () => {
         finish(new Error(`Timeout reading TCP list ${command}.`));
-      }, CONSTANTS.TIMEOUT_READ);
+      });
       const chunks = [];
       let totalLength = 0;
       client.connect(port, host, () => {
@@ -310,11 +519,14 @@ function readAllRaw(adapter, command) {
   );
 }
 async function writeRawParameter(adapter, paramId, value) {
-  const validated = validateWriteArgs(paramId, value);
+  if (shuttingDownAdapters.has(adapter)) {
+    throw new Error("TCP write aborted: adapter is shutting down.");
+  }
+  const validated = validateWriteArgs(adapter, paramId, value);
   if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
     const isDe = adapter.config.language === "de";
     (0, import_logger.writeLog)(
-      `[SIMULATION] Raw TCP write blocked: Register ${validated.paramId} -> ${validated.value}`,
+      `[SIMULATION] Raw native TCP write blocked: Parameter P${validated.paramId} -> ${validated.value}`,
       "info",
       adapter
     );
@@ -337,18 +549,17 @@ async function writeRawParameter(adapter, paramId, value) {
       const client = new net.Socket();
       const untrackSocket = trackTcpSocket(adapter, client);
       let finished = false;
-      let timeout;
+      let disarmDeadline = null;
       const finish = (err) => {
         if (finished) {
           return;
         }
         finished = true;
-        if (timeout) {
-          adapter.clearTimeout(timeout);
-          timeout = void 0;
+        if (disarmDeadline) {
+          disarmDeadline();
+          disarmDeadline = null;
         }
         untrackSocket();
-        client.setTimeout(0);
         client.destroy();
         if (err) {
           reject(err);
@@ -356,9 +567,9 @@ async function writeRawParameter(adapter, paramId, value) {
           resolve();
         }
       };
-      timeout = adapter.setTimeout(() => {
+      disarmDeadline = armSocketDeadline(adapter, client, CONSTANTS.TIMEOUT_WRITE, () => {
         finish(new Error(`Timeout writing TCP parameter ${validated.paramId}.`));
-      }, CONSTANTS.TIMEOUT_WRITE);
+      });
       const chunks = [];
       let totalLength = 0;
       client.connect(port, host, () => {
@@ -396,7 +607,13 @@ async function writeRawParameter(adapter, paramId, value) {
 async function dumpAllRawToLog(adapter) {
   try {
     const dumpList = async (command, title) => {
-      await (0, import_utils.delay)(adapter, CONSTANTS.DELAY_RECONNECT);
+      if (shuttingDownAdapters.has(adapter)) {
+        return;
+      }
+      const wait = await (0, import_utils.delayWithStatus)(adapter, CONSTANTS.DELAY_RECONNECT);
+      if (!wait.completed || shuttingDownAdapters.has(adapter)) {
+        return;
+      }
       (0, import_logger.writeLog)("=======================================================", "info", adapter);
       (0, import_logger.writeLog)(`START COMPACT RAW DUMP: LIST ${command} (${title}) via TCP`, "info", adapter);
       (0, import_logger.writeLog)("=======================================================", "info", adapter);
@@ -412,12 +629,18 @@ async function dumpAllRawToLog(adapter) {
       }
       (0, import_logger.writeLog)("=======================================================", "info", adapter);
     };
-    await (0, import_utils.delay)(adapter, CONSTANTS.DELAY_RECONNECT);
+    const initialWait = await (0, import_utils.delayWithStatus)(adapter, CONSTANTS.DELAY_RECONNECT);
+    if (!initialWait.completed || shuttingDownAdapters.has(adapter)) {
+      return;
+    }
     await dumpList(CONSTANTS.CMD_READ_PARAM, "PARAMETERS");
     await dumpList(CONSTANTS.CMD_READ_VALUE, "VALUES");
     await dumpList(CONSTANTS.CMD_READ_VISIBILITY, "VISIBILITIES");
-    if (adapter.modbusManager) {
-      await (0, import_utils.delay)(adapter, CONSTANTS.DELAY_RECONNECT);
+    if (adapter.modbusManager && !shuttingDownAdapters.has(adapter)) {
+      const modbusWait = await (0, import_utils.delayWithStatus)(adapter, CONSTANTS.DELAY_RECONNECT);
+      if (!modbusWait.completed || shuttingDownAdapters.has(adapter)) {
+        return;
+      }
       (0, import_logger.writeLog)("=======================================================", "info", adapter);
       (0, import_logger.writeLog)("START MODBUS TCP DIAGNOSTIC DUMP (PORT 502)", "info", adapter);
       (0, import_logger.writeLog)("=======================================================", "info", adapter);
@@ -434,10 +657,13 @@ async function dumpAllRawToLog(adapter) {
   }
 }
 async function queueWrite(adapter, cmd, val) {
-  const { paramId, value } = validateWriteArgs(cmd, val);
+  if (shuttingDownAdapters.has(adapter)) {
+    throw new Error("TCP write aborted: adapter is shutting down.");
+  }
+  const { paramId, value } = validateWriteArgs(adapter, cmd, val);
   if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
     const isDe = adapter.config.language === "de";
-    (0, import_logger.writeLog)(`[SIMULATION] Queued TCP write blocked: Register ${paramId} -> ${value}`, "info", adapter);
+    (0, import_logger.writeLog)(`[SIMULATION] Queued native TCP write blocked: Parameter P${paramId} -> ${value}`, "info", adapter);
     await (0, import_decisionLogger.recordDecision)(adapter, {
       rule: "TCP",
       outcome: "simulated",
@@ -451,31 +677,60 @@ async function queueWrite(adapter, cmd, val) {
   }
   await assertWriteAllowedByFirmware(adapter, paramId);
   return new Promise((resolve, reject) => {
+    if (shuttingDownAdapters.has(adapter)) {
+      reject(new Error("TCP write aborted: adapter is shutting down."));
+      return;
+    }
+    let settled = false;
+    let untrackPending = null;
+    const safeResolve = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      untrackPending == null ? void 0 : untrackPending();
+      resolve();
+    };
+    const safeReject = (err) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      untrackPending == null ? void 0 : untrackPending();
+      reject(err);
+    };
+    untrackPending = trackPendingWrite(adapter, safeReject);
     adapter.writeQueue.push(async () => {
+      if (shuttingDownAdapters.has(adapter)) {
+        safeReject(new Error("TCP write aborted due to adapter shutdown."));
+        return;
+      }
       try {
         await writePumpSafe(adapter, paramId, value);
-        resolve();
+        safeResolve();
       } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
+        safeReject(err instanceof Error ? err : new Error(String(err)));
       }
     });
     void processQueue(adapter);
   });
 }
 async function processQueue(adapter) {
-  if (adapter.isWriting || adapter.writeQueue.length === 0) {
+  if (adapter.isWriting || adapter.writeQueue.length === 0 || shuttingDownAdapters.has(adapter)) {
     return;
   }
   adapter.isWriting = true;
   const isOldFirmware = adapter.systemFirmware && (adapter.systemFirmware.startsWith("1.") || adapter.systemFirmware.startsWith("V1."));
   const delayBetweenWrites = isOldFirmware ? 500 : 100;
   try {
-    while (adapter.writeQueue.length > 0) {
+    while (adapter.writeQueue.length > 0 && !shuttingDownAdapters.has(adapter)) {
       const task = adapter.writeQueue.shift();
       if (task) {
         try {
           await task();
-          await (0, import_utils.delay)(adapter, delayBetweenWrites);
+          if (adapter.writeQueue.length > 0 && !shuttingDownAdapters.has(adapter)) {
+            await (0, import_utils.delayWithStatus)(adapter, delayBetweenWrites);
+          }
         } catch (taskError) {
           const msg = taskError instanceof Error ? taskError.message : String(taskError);
           (0, import_logger.writeLog)(`Error processing specific serial write task sequence in queue: ${msg}`, "error", adapter);
@@ -490,8 +745,14 @@ async function processQueue(adapter) {
 0 && (module.exports = {
   abortAllTcpConnections,
   dumpAllRawToLog,
+  getAllowedNativeWriteIds,
+  getRawParamsCacheMeta,
+  invalidateRawParamsCache,
+  isAllowedNativeWriteParameter,
+  markRawParamsSnapshot,
   queueWrite,
   readAllRaw,
+  resetTcpShutdownState,
   writePumpSafe,
   writeRawParameter
 });

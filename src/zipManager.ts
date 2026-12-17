@@ -571,6 +571,11 @@ async function safeUpdateDisplayState(
 	}
 }
 
+function getZipControlMode(adapter: LuxtronikAdapter): string {
+	const raw = adapter.config.zip_control_mode;
+	return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : 'controller';
+}
+
 /**
  * Aktualisiert den instanzbezogenen Laufzeit- und Recovery-Status und publiziert ihn best-effort
  * als JSON-State (`Information.12_SystemInfo.zip_status_json`) für UI und Diagnose.
@@ -606,7 +611,7 @@ async function publishZipStatus(
 		confirmedRunning: update.state === 'running',
 		unconfirmedStop: update.state === 'unconfirmed_stop',
 		recoveryRequired: update.state === 'unconfirmed_stop' || update.state === 'recovery_error',
-		mode: adapter.config.zip_control_mode || 'controller',
+		mode: getZipControlMode(adapter),
 		generation: getZipRunGeneration(adapter),
 		affectedParameters: update.affectedParameters ?? prev?.affectedParameters ?? [],
 		invalidBackupKeys: update.invalidBackupKeys ?? [],
@@ -1362,7 +1367,7 @@ async function stopZipAndDeaerationInternal(
 		return;
 	}
 
-	const mode = adapter.config.zip_control_mode || 'controller';
+	const mode = getZipControlMode(adapter);
 	const actors = Array.isArray(adapter.config.actors) ? adapter.config.actors : [];
 	const validActors = actors.filter(
 		(a: { zip_external_relay_id?: unknown }) =>
@@ -1665,7 +1670,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		}
 
 		if (isSimulationMode(adapter)) {
-			const mode = adapter.config.zip_control_mode || 'controller';
+			const mode = getZipControlMode(adapter);
 			const durSec =
 				Number.isFinite(durationSeconds) && durationSeconds > 0
 					? clampDurationSeconds(adapter, durationSeconds, 120)
@@ -1690,7 +1695,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			return;
 		}
 
-		const mode = adapter.config.zip_control_mode || 'controller';
+		const mode = getZipControlMode(adapter);
 		const actors = Array.isArray(adapter.config.actors) ? adapter.config.actors : [];
 		const validActors = actors.filter(
 			(a: { zip_external_relay_id?: unknown }) =>
@@ -2278,7 +2283,13 @@ export async function checkAndHandleMotionSensor(
 		const lastZipChange = activateZipState?.lc || 0;
 		const isCurrentlyActive = activateZipState?.val === true;
 
-		if (isCurrentlyActive || now - lastZipChange > (config.zip_last_run_min || 600) * 1000) {
+		const minRunIntervalSec =
+			typeof config.zip_last_run_min === 'number' &&
+			Number.isFinite(config.zip_last_run_min) &&
+			config.zip_last_run_min > 0
+				? config.zip_last_run_min
+				: 600;
+		if (isCurrentlyActive || now - lastZipChange > minRunIntervalSec * 1000) {
 			if (adapter.isDebugLogActive) {
 				writeLog(
 					`Motion registered at sensor '${matchedSensor.name || id}'. Launching or extending circulation pump ZIP macro sequence.`,
