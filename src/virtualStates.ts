@@ -712,23 +712,36 @@ export async function updateStatusStrings(
 			};
 			const bzMap = lang === 'de' ? bzMapDe : bzMapEn;
 
-			const currentStateCode = rawValues[getLuxIdByKey('WP_BZ_akt')];
-			if (typeof currentStateCode === 'number' && Number.isInteger(currentStateCode)) {
-				stateStr =
-					bzMap[currentStateCode] ??
-					`${lang === 'de' ? 'Unbekannter Status' : 'Unknown status'} (${currentStateCode})`;
-				const isRunning = [0, 1, 2, 4, 6, 7].includes(currentStateCode);
-				const line1Text = resolveCode('state_line_1', isRunning ? 0 : 1, lang).label;
-				const line2Text = resolveCode('state_line_2', 0, lang).label;
-				extStateStr = `${line1Text} ${line2Text} ${zeitStringText}`;
-			} else {
-				stateStr = lang === 'de' ? 'Unbekannt' : 'Unknown';
-				extStateStr = lang === 'de' ? 'Unbekannter Betriebszustand' : 'Unknown operating state';
-			}
+			// const currentStateCode = rawValues[getLuxIdByKey('WP_BZ_akt')];
+			// if (typeof currentStateCode === 'number' && Number.isInteger(currentStateCode)) {
+			// 	stateStr =
+			// 		bzMap[currentStateCode] ??
+			// 		`${lang === 'de' ? 'Unbekannter Status' : 'Unknown status'} (${currentStateCode})`;
+			// 	const isRunning = [0, 1, 2, 4, 6, 7].includes(currentStateCode);
+			// 	const line1Text = resolveCode('state_line_1', isRunning ? 0 : 1, lang).label;
+			// 	const line2Text = resolveCode('state_line_2', 0, lang).label;
+			// 	extStateStr = `${line1Text} ${line2Text} ${zeitStringText}`;
+			// } else {
+			// 	stateStr = lang === 'de' ? 'Unbekannt' : 'Unknown';
+			// 	extStateStr = lang === 'de' ? 'Unbekannter Betriebszustand' : 'Unknown operating state';
+			// }
+
+			// const dpDuration = getDpPath('heatpump_duration');
+			// if (isCreatedStateAvailable(adapter, dpDuration)) {
+			// 	await adapter.setStateChangedAsync(dpDuration, { val: zeitStringDuration, ack: true });
+			// }
+			const currentStateCode = rawValues[getLuxIdByKey('WP_BZ_akt')] ?? 5;
+			stateStr = bzMap[currentStateCode] || `Status ${currentStateCode}`;
+
+			const modeDuration = formatDurationDetailed(zeitSec || 0, lang);
+			const sinceWord = lang === 'de' ? 'seit' : 'since';
+
+			// Präziser Text: nennt die tatsächliche Betriebsart statt pauschal „Wärmepumpe läuft“
+			extStateStr = `${stateStr} ${sinceWord} ${modeDuration.text}`;
 
 			const dpDuration = getDpPath('heatpump_duration');
-			if (isCreatedStateAvailable(adapter, dpDuration)) {
-				await adapter.setStateChangedAsync(dpDuration, { val: zeitStringDuration, ack: true });
+			if (dpDuration && (adapter as unknown as { createdStates: Set<string> }).createdStates.has(dpDuration)) {
+				await adapter.setStateChangedAsync(dpDuration, zeitStringDuration, true);
 			}
 		}
 
@@ -740,6 +753,46 @@ export async function updateStatusStrings(
 		const dpState = getDpPath('heatpump_state_string');
 		if (isCreatedStateAvailable(adapter, dpState)) {
 			await adapter.setStateChangedAsync(dpState, { val: extStateStr, ack: true });
+		}
+
+		// Durchgehende Verdichterlaufzeit über Moduswechsel (Heizen <-> WW <-> Abtauen) hinweg
+		const vd1Idx = getLuxIdByKey('VD1out');
+		const vd1Raw = vd1Idx !== undefined ? rawValues[vd1Idx] : undefined;
+		const vd1On = vd1Raw === 1 || String(vd1Raw).toLowerCase() === 'true';
+
+		const vd1Path = getDpPath('VD1out');
+		const vd1State = vd1Path ? await adapter.getStateAsync(vd1Path) : null;
+		const vd1LcSec =
+			vd1State && typeof vd1State.lc === 'number' && vd1State.lc > 0
+				? Math.max(0, Math.floor((Date.now() - vd1State.lc) / 1000))
+				: 0;
+
+		const wpEinIdx = getLuxIdByKey('Time_WPein_akt');
+		const wpEinSec =
+			wpEinIdx !== undefined && typeof rawValues[wpEinIdx] === 'number' && rawValues[wpEinIdx] > 0
+				? rawValues[wpEinIdx]
+				: 0;
+
+		// Wenn Verdichter läuft, den größeren plausiblen Wert aus VD1out.lc und Regler-Timer nehmen
+		const compSec = vd1On ? Math.max(vd1LcSec, wpEinSec) : vd1LcSec;
+		const compFmt = formatDurationDetailed(compSec, lang);
+		const compPrefix =
+			lang === 'de'
+				? vd1On
+					? 'Verdichter läuft seit'
+					: 'Verdichter aus seit'
+				: vd1On
+					? 'Compressor running since'
+					: 'Compressor idle since';
+
+		const dpCompDur = getDpPath('compressor_runtime_current');
+		if (dpCompDur && (adapter as unknown as { createdStates: Set<string> }).createdStates.has(dpCompDur)) {
+			await adapter.setStateChangedAsync(dpCompDur, vd1On ? compFmt.compact : '00:00:00', true);
+		}
+
+		const dpCompStr = getDpPath('compressor_runtime_string');
+		if (dpCompStr && (adapter as unknown as { createdStates: Set<string> }).createdStates.has(dpCompStr)) {
+			await adapter.setStateChangedAsync(dpCompStr, `${compPrefix} ${compFmt.text}`, true);
 		}
 
 		const hotWaterBoilerValve = rawValues[resolveLuxId('BUPout', 38)] ?? 0;
@@ -1097,4 +1150,28 @@ export async function updateSystemInfos(adapter: AdapterInstance, rawValues: num
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`Error updating system information: ${msg}`, 'error', adapter);
 	}
+}
+
+function formatDurationDetailed(totalSeconds: number, lang: 'de' | 'en'): { compact: string; text: string } {
+	const safeSec = Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.floor(totalSeconds) : 0;
+	const d = Math.floor(safeSec / 86400);
+	const h = Math.floor((safeSec % 86400) / 3600);
+	const m = Math.floor((safeSec % 3600) / 60);
+	const s = safeSec % 60;
+
+	const hms = `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+	const compact = d > 0 ? `${d}d ${hms}` : hms;
+
+	const dText = lang === 'de' ? (d === 1 ? 'Tag' : 'Tage') : d === 1 ? 'day' : 'days';
+	const hText = lang === 'de' ? (h === 1 ? 'Stunde' : 'Stunden') : h === 1 ? 'hour' : 'hours';
+	const mText = lang === 'de' ? (m === 1 ? 'Minute' : 'Minuten') : m === 1 ? 'minute' : 'minutes';
+	const sText = lang === 'de' ? (s === 1 ? 'Sekunde' : 'Sekunden') : s === 1 ? 'second' : 'seconds';
+
+	const parts: string[] = [];
+	if (d > 0) {
+		parts.push(`${d} ${dText}`);
+	}
+	parts.push(`${h} ${hText}`, `${m} ${mText}`, `${s} ${sText}`);
+
+	return { compact, text: parts.join(' ') };
 }

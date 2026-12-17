@@ -109,6 +109,12 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- Clarified `Information.08_OperatingState.heatpump_state_string` to state the active operating mode (e.g. "Heizbetrieb seit ...") instead of implying total compressor runtime across mode changes
+- Added `Information.08_OperatingState.compressor_runtime_current` and `compressor_runtime_string` to track continuous compressor runtime across mode transitions (Heating / DHW / Defrost) with day formatting
+
 ### 2.9.0 (2026-12-17)
 
 - Upgraded shared Web Components base class (`admin/webcomponents/luxtronik-base.js`) to the new V2 design system:

@@ -138,10 +138,7 @@ class LuxtronikHydraulicsFlow extends LuxtronikBaseCard {
 
 		const qMeta = this._getStateMeta('liveQualityJson', { staleAfterSec: 0 });
 		const qParsed = qMeta.isMissing || qMeta.isError ? null : this._parseJson(qMeta.confirmedVal, null);
-		const qObj =
-			qParsed && typeof qParsed === 'object' && !Array.isArray(qParsed)
-				? /** @type {Record<string, unknown>} */ (qParsed)
-				: null;
+		const qObj = qParsed && typeof qParsed === 'object' && !Array.isArray(qParsed) ? qParsed : null;
 
 		const liveTh = this._getConfirmedNum('liveThermalPower', { staleAfterSec: 0 });
 		const liveEl = this._getConfirmedNum('liveElectricalPower', { staleAfterSec: 0 });

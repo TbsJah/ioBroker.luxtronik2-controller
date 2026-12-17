@@ -1578,6 +1578,23 @@ export const INFO_MAPPING: Record<string, StateDefinition> = {
 		writePersistence: 'none',
 	},
 
+	compressor_runtime_current: {
+		folder: 'Information.08_OperatingState',
+		name: { en: 'Current compressor runtime (continuous)', de: 'Aktuelle Verdichterlaufzeit (durchgehend)' },
+		role: 'value.interval',
+		type: 'string',
+		isVirtual: true,
+		required: true,
+	},
+	compressor_runtime_string: {
+		folder: 'Information.08_OperatingState',
+		name: { en: 'Compressor runtime text (continuous)', de: 'Verdichterlaufzeit Klartext (durchgehend)' },
+		role: 'text',
+		type: 'string',
+		isVirtual: true,
+		required: true,
+	},
+
 	// ==========================================
 	// Information.09_ThermalEnergy & 10_Energy
 	// ==========================================

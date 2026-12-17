@@ -444,20 +444,14 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
         7: "K\xFChlbetrieb"
       };
       const bzMap = lang === "de" ? bzMapDe : bzMapEn;
-      const currentStateCode2 = rawValues[(0, import_stateMapping.getLuxIdByKey)("WP_BZ_akt")];
-      if (typeof currentStateCode2 === "number" && Number.isInteger(currentStateCode2)) {
-        stateStr = (_l = bzMap[currentStateCode2]) != null ? _l : `${lang === "de" ? "Unbekannter Status" : "Unknown status"} (${currentStateCode2})`;
-        const isRunning = [0, 1, 2, 4, 6, 7].includes(currentStateCode2);
-        const line1Text = (0, import_codes.resolveCode)("state_line_1", isRunning ? 0 : 1, lang).label;
-        const line2Text = (0, import_codes.resolveCode)("state_line_2", 0, lang).label;
-        extStateStr = `${line1Text} ${line2Text} ${zeitStringText}`;
-      } else {
-        stateStr = lang === "de" ? "Unbekannt" : "Unknown";
-        extStateStr = lang === "de" ? "Unbekannter Betriebszustand" : "Unknown operating state";
-      }
+      const currentStateCode2 = (_l = rawValues[(0, import_stateMapping.getLuxIdByKey)("WP_BZ_akt")]) != null ? _l : 5;
+      stateStr = bzMap[currentStateCode2] || `Status ${currentStateCode2}`;
+      const modeDuration = formatDurationDetailed(zeitSec || 0, lang);
+      const sinceWord = lang === "de" ? "seit" : "since";
+      extStateStr = `${stateStr} ${sinceWord} ${modeDuration.text}`;
       const dpDuration = (0, import_stateMapping.getDpPath)("heatpump_duration");
-      if (isCreatedStateAvailable(adapter, dpDuration)) {
-        await adapter.setStateChangedAsync(dpDuration, { val: zeitStringDuration, ack: true });
+      if (dpDuration && adapter.createdStates.has(dpDuration)) {
+        await adapter.setStateChangedAsync(dpDuration, zeitStringDuration, true);
       }
     }
     const dpExtState = (0, import_stateMapping.getDpPath)("heatpump_extendet_state_string");
@@ -467,6 +461,25 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
     const dpState = (0, import_stateMapping.getDpPath)("heatpump_state_string");
     if (isCreatedStateAvailable(adapter, dpState)) {
       await adapter.setStateChangedAsync(dpState, { val: extStateStr, ack: true });
+    }
+    const vd1Idx = (0, import_stateMapping.getLuxIdByKey)("VD1out");
+    const vd1Raw = vd1Idx !== void 0 ? rawValues[vd1Idx] : void 0;
+    const vd1On = vd1Raw === 1 || String(vd1Raw).toLowerCase() === "true";
+    const vd1Path = (0, import_stateMapping.getDpPath)("VD1out");
+    const vd1State = vd1Path ? await adapter.getStateAsync(vd1Path) : null;
+    const vd1LcSec = vd1State && typeof vd1State.lc === "number" && vd1State.lc > 0 ? Math.max(0, Math.floor((Date.now() - vd1State.lc) / 1e3)) : 0;
+    const wpEinIdx = (0, import_stateMapping.getLuxIdByKey)("Time_WPein_akt");
+    const wpEinSec = wpEinIdx !== void 0 && typeof rawValues[wpEinIdx] === "number" && rawValues[wpEinIdx] > 0 ? rawValues[wpEinIdx] : 0;
+    const compSec = vd1On ? Math.max(vd1LcSec, wpEinSec) : vd1LcSec;
+    const compFmt = formatDurationDetailed(compSec, lang);
+    const compPrefix = lang === "de" ? vd1On ? "Verdichter l\xE4uft seit" : "Verdichter aus seit" : vd1On ? "Compressor running since" : "Compressor idle since";
+    const dpCompDur = (0, import_stateMapping.getDpPath)("compressor_runtime_current");
+    if (dpCompDur && adapter.createdStates.has(dpCompDur)) {
+      await adapter.setStateChangedAsync(dpCompDur, vd1On ? compFmt.compact : "00:00:00", true);
+    }
+    const dpCompStr = (0, import_stateMapping.getDpPath)("compressor_runtime_string");
+    if (dpCompStr && adapter.createdStates.has(dpCompStr)) {
+      await adapter.setStateChangedAsync(dpCompStr, `${compPrefix} ${compFmt.text}`, true);
     }
     const hotWaterBoilerValve = (_m = rawValues[resolveLuxId("BUPout", 38)]) != null ? _m : 0;
     const opStateHotWaterOriginal = rawValues[124];
@@ -722,6 +735,25 @@ async function updateSystemInfos(adapter, rawValues) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Error updating system information: ${msg}`, "error", adapter);
   }
+}
+function formatDurationDetailed(totalSeconds, lang) {
+  const safeSec = Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.floor(totalSeconds) : 0;
+  const d = Math.floor(safeSec / 86400);
+  const h = Math.floor(safeSec % 86400 / 3600);
+  const m = Math.floor(safeSec % 3600 / 60);
+  const s = safeSec % 60;
+  const hms = `${h.toString().padStart(2, "0")}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+  const compact = d > 0 ? `${d}d ${hms}` : hms;
+  const dText = lang === "de" ? d === 1 ? "Tag" : "Tage" : d === 1 ? "day" : "days";
+  const hText = lang === "de" ? h === 1 ? "Stunde" : "Stunden" : h === 1 ? "hour" : "hours";
+  const mText = lang === "de" ? m === 1 ? "Minute" : "Minuten" : m === 1 ? "minute" : "minutes";
+  const sText = lang === "de" ? s === 1 ? "Sekunde" : "Sekunden" : s === 1 ? "second" : "seconds";
+  const parts = [];
+  if (d > 0) {
+    parts.push(`${d} ${dText}`);
+  }
+  parts.push(`${h} ${hText}`, `${m} ${mText}`, `${s} ${sText}`);
+  return { compact, text: parts.join(" ") };
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {

@@ -4961,6 +4961,34 @@
 									"md": 3,
 									"lg": 3,
 									"xl": 3
+								},
+								"sync_compressor_runtime_current": {
+									"type": "checkbox",
+									"label": {
+										"en": "Current compressor runtime (continuous) (System critical)",
+										"de": "Aktuelle Verdichterlaufzeit (durchgehend) (Systemrelevant)"
+									},
+									"default": true,
+									"disabled": true,
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_compressor_runtime_string": {
+									"type": "checkbox",
+									"label": {
+										"en": "Compressor runtime text (continuous) (System critical)",
+										"de": "Verdichterlaufzeit Klartext (durchgehend) (Systemrelevant)"
+									},
+									"default": true,
+									"disabled": true,
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
 								}
 							}
 						},
