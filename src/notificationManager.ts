@@ -18,14 +18,18 @@ export interface ErrorHistoryEntry {
 	datum: string;
 	/** The raw Unix timestamp */
 	timestamp?: number;
+	/** Optional language-independent event key produced by `virtualStates.ts` */
+	eventKey?: string;
+	/** Optional domain tag (`'error'` or `'outage'`) */
+	domain?: 'error' | 'outage';
 }
 
-/** Verfügbare Benachrichtigungskanäle des Adapters */
+/** Verfügbare Benachrichtigungskanäle des Adapters. */
 export type NotificationChannel = 'notification_center' | 'telegram';
-/** Zustellstatus eines einzelnen Kanals */
+/** Zustellstatus eines einzelnen Kanals. */
 export type ChannelDeliveryStatus = 'confirmed' | 'accepted_unconfirmed' | 'failed';
 
-/** Fehler- oder Ausstandsdetails für einen nicht bestätigten Kanal */
+/** Fehler- oder Ausstandsdetails für einen nicht bestätigten Kanal. */
 export interface ChannelFailure {
 	/** Betroffener Kanal */
 	channel: NotificationChannel;
@@ -37,7 +41,7 @@ export interface ChannelFailure {
 	error: string;
 }
 
-/** Strukturiertes Ergebnis eines Benachrichtigungsversands über alle angefragten Kanäle */
+/** Strukturiertes Ergebnis eines Benachrichtigungsversands über alle angefragten Kanäle. */
 export interface NotificationDispatchResult {
 	/** Alle angefragten und aktiven Kanäle */
 	attempted: NotificationChannel[];
@@ -51,11 +55,48 @@ export interface NotificationDispatchResult {
 	failed: ChannelFailure[];
 }
 
-/** Optionen für die Alarmprüfung (z. B. Entkopplung vom Polling-Zyklus) */
+/** Optionen für die Alarmprüfung (z. B. Entkopplung vom Polling-Zyklus). */
 export interface NotificationCheckOptions {
 	/** Wenn false, kehrt der Aufruf direkt nach dem Einreihen zurück und liefert im Hintergrund aus (Standard: true) */
 	awaitDelivery?: boolean;
 }
+
+/** Strukturierter Diagnose-Snapshot des Notification-Managers für UI, Diagnosekarten und Tests. */
+export interface NotificationDiagnosticsSnapshot {
+	/** Aktuell konfigurierte und aktive Benachrichtigungskanäle */
+	configuredChannels: NotificationChannel[];
+	/** Anzahl ausstehender Fehler-Alarme in der Queue */
+	errorQueueLength: number;
+	/** Anzahl ausstehender Abschaltungs-Alarme in der Queue */
+	outageQueueLength: number;
+	/** Gesamtlänge aller ausstehenden Alarme */
+	totalQueueLength: number;
+	/** True, solange der Hintergrund-Worker aktuell zustellt */
+	workerRunning: boolean;
+	/** Frühester Zeitpunkt für den nächsten fälligen Retry in Unix-ms oder null */
+	nextRetryAt: number | null;
+	/** Gesamtanzahl vollständig oder teilweise bestätigter Kanalzustellungen seit Start */
+	confirmedDeliveries: number;
+	/** Kanäle mit mindestens einer bestätigten Zustellung in dieser Sitzung */
+	confirmedChannels: NotificationChannel[];
+	/** Anzahl wegen Queue-Überlauf verworfener Aufträge */
+	droppedOverflowCount: number;
+	/** Anzahl nach `MAX_DELIVERY_RETRIES` aufgegebener Aufträge */
+	givenUpCount: number;
+	/** Zeitpunkt der letzten bestätigten Zustellung in Unix-ms oder null */
+	lastConfirmedAt: number | null;
+	/** Zeitpunkt des letzten Zustellfehlers in Unix-ms oder null */
+	lastErrorAt: number | null;
+	/** Letzte Fehlermeldung oder null */
+	lastError: string | null;
+	/** Ob der Manager für den Shutdown gesperrt ist */
+	shuttingDown: boolean;
+	/** Zeitstempel dieses Snapshots in Unix-ms */
+	updatedAt: number;
+}
+
+/** State-ID für die strukturierte Diagnose-Publikation des Notification-Managers. */
+export const NOTIFICATION_STATUS_STATE_ID = 'Information.12_SystemInfo.notification_status_json';
 
 interface PendingAlarmDelivery {
 	eventKey: string;
@@ -64,7 +105,8 @@ interface PendingAlarmDelivery {
 	channelStatus: Partial<Record<NotificationChannel, ChannelDeliveryStatus | 'pending'>>;
 	confirmedChannels: NotificationChannel[];
 	attempts: number;
-	lastAttemptCycle: number;
+	/** Frühester Zeitpunkt (Unix-ms), zu dem der nächste Zustellversuch für diesen Auftrag erfolgen darf */
+	nextAttemptAt: number;
 	isFlowOutage?: boolean;
 }
 
@@ -79,8 +121,18 @@ interface AdapterNotificationState {
 	outageQueue: PendingAlarmDelivery[];
 	highestSettledErrorTimestamp: number | null;
 	highestSettledOutageTimestamp: number | null;
-	deliveryCycle: number;
 	activeWorker: Promise<void> | null;
+	retryTimer: ioBroker.Timeout | ReturnType<typeof global.setTimeout> | undefined;
+	retryTimerUsesAdapter: boolean;
+	abortController: AbortController;
+	confirmedDeliveries: number;
+	confirmedChannelsSet: Set<NotificationChannel>;
+	droppedOverflowCount: number;
+	givenUpCount: number;
+	lastConfirmedAt: number | null;
+	lastErrorAt: number | null;
+	lastError: string | null;
+	lastPublishedDiagFingerprint: string;
 }
 
 const MAX_DELIVERY_RETRIES = 3;
@@ -88,19 +140,47 @@ const MAX_PENDING_QUEUE_SIZE = 20;
 const MAX_SEEN_EVENT_KEYS = 200;
 const FLOW_COOLDOWN_MS = 60 * 60 * 1000;
 const DEFAULT_TELEGRAM_TIMEOUT_MS = 10_000;
+const DEFAULT_NOTIFICATION_CENTER_TIMEOUT_MS = 10_000;
+const DEFAULT_RETRY_BASE_BACKOFF_MS = 15_000;
+const MAX_RETRY_BACKOFF_MS = 120_000;
 
 /** Ausstehende Alarm-Warteschlangen je Adapter-Instanz (Compact-Mode-isoliert) */
 const notificationStateByAdapter = new WeakMap<LuxtronikAdapter, AdapterNotificationState>();
+/** Instanzen im Shutdown (blockieren neue Worker-/Retry-Starts) */
+const shuttingDownAdapters = new WeakSet<LuxtronikAdapter>();
 
 // =========================================================
 // HELPER FUNCTIONS
 // =========================================================
 
 /**
+ * Löscht einen eventuell geplanten Retry-Timer einer Adapter-Instanz sauber.
+ *
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param state - Interner Benachrichtigungszustand.
+ */
+function clearRetryTimer(adapter: LuxtronikAdapter, state: AdapterNotificationState): void {
+	if (!state.retryTimer) {
+		return;
+	}
+	if (state.retryTimerUsesAdapter && typeof adapter.clearTimeout === 'function') {
+		try {
+			adapter.clearTimeout(state.retryTimer as ioBroker.Timeout);
+		} catch {
+			// Adapter bereits im Shutdown
+		}
+	} else {
+		global.clearTimeout(state.retryTimer);
+	}
+	state.retryTimer = undefined;
+	state.retryTimerUsesAdapter = false;
+}
+
+/**
  * Liefert den internen Zustellstatus inklusive Warteschlangen für eine Adapter-Instanz.
  *
- * @param adapter - The extended adapter instance.
- * @returns Per-adapter pending notification state.
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @returns Instanzisolierter Benachrichtigungszustand.
  */
 function getNotificationState(adapter: LuxtronikAdapter): AdapterNotificationState {
 	let state = notificationStateByAdapter.get(adapter);
@@ -116,8 +196,18 @@ function getNotificationState(adapter: LuxtronikAdapter): AdapterNotificationSta
 			outageQueue: [],
 			highestSettledErrorTimestamp: null,
 			highestSettledOutageTimestamp: null,
-			deliveryCycle: 0,
 			activeWorker: null,
+			retryTimer: undefined,
+			retryTimerUsesAdapter: false,
+			abortController: new AbortController(),
+			confirmedDeliveries: 0,
+			confirmedChannelsSet: new Set<NotificationChannel>(),
+			droppedOverflowCount: 0,
+			givenUpCount: 0,
+			lastConfirmedAt: null,
+			lastErrorAt: null,
+			lastError: null,
+			lastPublishedDiagFingerprint: '',
 		};
 		notificationStateByAdapter.set(adapter, state);
 	}
@@ -125,18 +215,62 @@ function getNotificationState(adapter: LuxtronikAdapter): AdapterNotificationSta
 }
 
 /**
- * Setzt ausstehende Alarm-Warteschlangen einer Adapter-Instanz zurück (z. B. für Tests oder Shutdown).
+ * Bricht laufende Alarm-Zustellungen und geplante Retries einer Adapter-Instanz kontrolliert ab
+ * und sperrt neue Worker-Starts während `onUnload()`.
  *
- * @param adapter - The extended adapter instance.
+ * @param adapter - Die beendete Adapter-Instanz.
+ */
+export function prepareNotificationShutdown(adapter: LuxtronikAdapter): void {
+	shuttingDownAdapters.add(adapter);
+	const state = notificationStateByAdapter.get(adapter);
+	if (!state) {
+		return;
+	}
+	clearRetryTimer(adapter, state);
+	if (!state.abortController.signal.aborted) {
+		try {
+			state.abortController.abort(new Error('Notification delivery aborted due to adapter shutdown.'));
+		} catch {
+			// Bereits abgebrochen
+		}
+	}
+}
+
+/**
+ * Hebt eine vorherige Shutdown-Sperre beim Adapterstart wieder auf.
+ *
+ * @param adapter - Die startende Adapter-Instanz.
+ */
+export function resetNotificationShutdownState(adapter: LuxtronikAdapter): void {
+	shuttingDownAdapters.delete(adapter);
+}
+
+/**
+ * Setzt ausstehende Alarm-Warteschlangen einer Adapter-Instanz sauber zurück und bricht
+ * eventuell laufende Zustell-Worker sowie Retry-Timer kontrolliert ab (z. B. für Tests oder Shutdown).
+ *
+ * @param adapter - Die erweiterte Adapter-Instanz.
  */
 export function resetNotificationState(adapter: LuxtronikAdapter): void {
+	const existing = notificationStateByAdapter.get(adapter);
+	if (existing) {
+		clearRetryTimer(adapter, existing);
+		if (!existing.abortController.signal.aborted) {
+			try {
+				existing.abortController.abort(new Error('Notification state reset.'));
+			} catch {
+				// Bereits abgebrochen
+			}
+		}
+	}
 	notificationStateByAdapter.delete(adapter);
+	shuttingDownAdapters.delete(adapter);
 }
 
 /**
  * Wartet auf den Abschluss eines eventuell laufenden Hintergrund-Zustellprozesses einer Adapter-Instanz.
  *
- * @param adapter - The extended adapter instance.
+ * @param adapter - Die erweiterte Adapter-Instanz.
  */
 export async function flushPendingNotifications(adapter: LuxtronikAdapter): Promise<void> {
 	const state = notificationStateByAdapter.get(adapter);
@@ -146,10 +280,10 @@ export async function flushPendingNotifications(adapter: LuxtronikAdapter): Prom
 }
 
 /**
- * Parses a JSON string in a type-safe manner and silently handles parsing errors.
+ * Parst einen JSON-String typsicher und liefert bei Fehlern null.
  *
- * @param value - The JSON string to parse.
- * @returns The parsed object of type T, or null if parsing fails.
+ * @param value - Zu parsender JSON-String.
+ * @returns Geparstes Objekt oder null.
  */
 function safeParse<T>(value: string): T | null {
 	try {
@@ -160,17 +294,27 @@ function safeParse<T>(value: string): T | null {
 }
 
 /**
- * Erzeugt eine eindeutige, stabile Ereigniskennung aus Zeitstempel, Code und Beschreibung,
- * damit unterschiedliche Ereignisse in derselben Sekunde nicht zusammengefasst werden.
+ * Erzeugt eine möglichst sprachunabhängige, stabile Ereigniskennung.
+ * Verwendet vorrangig `entry.eventKey` (aus `virtualStates.ts`), danach `${kind}:${code}:${ts}`
+ * und greift nur ohne gültigen numerischen Code auf die Beschreibung zurück.
  *
  * @param entry - Der Historien-Eintrag.
- * @returns Eindeutige Ereigniskennung.
+ * @param kind - Fachliche Domäne (`'error'` oder `'outage'`).
+ * @returns Stabile, sprachunabhängige Ereigniskennung.
  */
-function buildEventKey(entry: ErrorHistoryEntry): string {
-	const ts = typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp) ? entry.timestamp : 0;
-	const code = typeof entry.code === 'number' && Number.isFinite(entry.code) ? entry.code : String(entry.code ?? '');
+function buildEventKey(entry: ErrorHistoryEntry, kind: 'error' | 'outage'): string {
+	if (typeof entry.eventKey === 'string' && entry.eventKey.trim() !== '') {
+		return entry.eventKey.trim();
+	}
+	const ts =
+		typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp) ? Math.floor(entry.timestamp) : 0;
+	const hasNumericCode = typeof entry.code === 'number' && Number.isFinite(entry.code);
+	if (hasNumericCode && ts > 0) {
+		return `${kind}:${entry.code}:${ts}`;
+	}
+	const codeStr = hasNumericCode ? String(entry.code) : String(entry.code ?? '');
 	const desc = typeof entry.beschreibung === 'string' ? entry.beschreibung.trim().toLowerCase() : '';
-	return `${ts}:${code}:${desc}`;
+	return `${kind}:${codeStr}:${ts}:${desc}`;
 }
 
 /**
@@ -194,10 +338,10 @@ function rememberSeenKey(seenSet: Set<string>, key: string): void {
 }
 
 /**
- * Resolves a configured Telegram instance name or returns null if empty / 'none'.
+ * Löst eine konfigurierte Telegram-Instanz auf oder liefert null bei leerem Wert / `'none'`.
  *
- * @param rawInstance - The raw telegram_instance value from adapter config.
- * @returns Trimmed instance ID or null.
+ * @param rawInstance - Roher `telegram_instance`-Wert aus der Adapter-Konfiguration.
+ * @returns Bereinigte Instanz-ID oder null.
  */
 function getValidTelegramInstance(rawInstance: unknown): string | null {
 	if (typeof rawInstance !== 'string') {
@@ -211,13 +355,13 @@ function getValidTelegramInstance(rawInstance: unknown): string | null {
 }
 
 /**
- * Ermittelt das Timeout für Telegram-Zustellbestätigungen in ms.
+ * Ermittelt das Timeout für Telegram-Zustellbestätigungen in Millisekunden.
  *
- * @param adapter - The extended adapter instance.
- * @returns Timeout in Millisekunden (Standard 10 000 ms).
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @returns Timeout in Millisekunden (Standard: `10 000 ms`).
  */
 function getTelegramTimeoutMs(adapter: LuxtronikAdapter): number {
-	const raw = (adapter.config as unknown as Record<string, unknown>).telegram_timeout_ms;
+	const raw = adapter.config.telegram_timeout_ms;
 	if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 50 && raw <= 60_000) {
 		return Math.round(raw);
 	}
@@ -225,11 +369,45 @@ function getTelegramTimeoutMs(adapter: LuxtronikAdapter): number {
 }
 
 /**
+ * Ermittelt das Timeout für ioBroker-Notification-Center-Aufrufe in Millisekunden.
+ *
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @returns Timeout in Millisekunden (Standard: `10 000 ms`).
+ */
+function getNotificationCenterTimeoutMs(adapter: LuxtronikAdapter): number {
+	const raw = adapter.config.notification_center_timeout_ms;
+	if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 50 && raw <= 60_000) {
+		return Math.round(raw);
+	}
+	return DEFAULT_NOTIFICATION_CENTER_TIMEOUT_MS;
+}
+
+/**
+ * Berechnet die begrenzte exponentielle Retry-Wartezeit je Auftrag (Standard: 15s, 30s, 60s).
+ *
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param attemptNumber - Bisherige Fehlversuchsnummer (`1..MAX_DELIVERY_RETRIES`).
+ * @returns Backoff-Wartezeit in Millisekunden.
+ */
+function computeRetryBackoffMs(adapter: LuxtronikAdapter, attemptNumber: number): number {
+	const rawBase = adapter.config.notification_retry_base_ms;
+	const baseMs =
+		typeof rawBase === 'number' && Number.isFinite(rawBase) && rawBase >= 0 && rawBase <= MAX_RETRY_BACKOFF_MS
+			? Math.round(rawBase)
+			: DEFAULT_RETRY_BASE_BACKOFF_MS;
+	if (baseMs === 0) {
+		return 0;
+	}
+	const exponent = Math.max(0, Math.min(attemptNumber - 1, 4));
+	return Math.min(MAX_RETRY_BACKOFF_MS, baseMs * Math.pow(2, exponent));
+}
+
+/**
  * Ermittelt die aktuell aktivierten Alarm-Kanäle der Adapter-Konfiguration.
  *
- * @param adapter - The extended adapter instance.
- * @param allowBell - Override für Notification Center (Standard: config.notification_bell === true).
- * @param allowTelegram - Override für Telegram (Standard: config.telegram_enabled === true).
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param allowBell - Override für Notification Center (Standard: `config.notification_bell === true`).
+ * @param allowTelegram - Override für Telegram (Standard: `config.telegram_enabled === true`).
  * @returns Liste der aktiven Kanäle.
  */
 export function getConfiguredNotificationChannels(
@@ -250,6 +428,96 @@ export function getConfiguredNotificationChannels(
 		channels.push('telegram');
 	}
 	return channels;
+}
+
+/**
+ * Ermittelt den frühesten geplanten Retry-Zeitpunkt über beide Warteschlangen hinweg.
+ *
+ * @param state - Interner Benachrichtigungszustand.
+ * @returns Frühester `nextAttemptAt` (> 0) oder null.
+ */
+function findEarliestNextRetryAt(state: AdapterNotificationState): number | null {
+	let earliest: number | null = null;
+	for (const item of [...state.errorQueue, ...state.outageQueue]) {
+		if (item.nextAttemptAt > 0 && (earliest === null || item.nextAttemptAt < earliest)) {
+			earliest = item.nextAttemptAt;
+		}
+	}
+	return earliest;
+}
+
+/**
+ * Liefert den aktuellen Diagnose-Snapshot über Queue-Länge, bestätigte Kanäle, Fehler und verworfene Aufträge.
+ *
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @returns Aktueller `NotificationDiagnosticsSnapshot`.
+ */
+export function getNotificationDiagnostics(adapter: LuxtronikAdapter): NotificationDiagnosticsSnapshot {
+	const state = notificationStateByAdapter.get(adapter);
+	const configuredChannels = getConfiguredNotificationChannels(adapter);
+	const errorQueueLength = state?.errorQueue.length ?? 0;
+	const outageQueueLength = state?.outageQueue.length ?? 0;
+	return {
+		configuredChannels,
+		errorQueueLength,
+		outageQueueLength,
+		totalQueueLength: errorQueueLength + outageQueueLength,
+		workerRunning: Boolean(state?.activeWorker),
+		nextRetryAt: state ? findEarliestNextRetryAt(state) : null,
+		confirmedDeliveries: state?.confirmedDeliveries ?? 0,
+		confirmedChannels: state ? Array.from(state.confirmedChannelsSet) : [],
+		droppedOverflowCount: state?.droppedOverflowCount ?? 0,
+		givenUpCount: state?.givenUpCount ?? 0,
+		lastConfirmedAt: state?.lastConfirmedAt ?? null,
+		lastErrorAt: state?.lastErrorAt ?? null,
+		lastError: state?.lastError ?? null,
+		shuttingDown: shuttingDownAdapters.has(adapter),
+		updatedAt: Date.now(),
+	};
+}
+
+/**
+ * Publiziert den aktuellen Diagnose-Snapshot best-effort in `Information.12_SystemInfo.notification_status_json`.
+ *
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ */
+async function publishNotificationDiagnostics(adapter: LuxtronikAdapter): Promise<void> {
+	if (shuttingDownAdapters.has(adapter) || typeof adapter.setStateChangedAsync !== 'function') {
+		return;
+	}
+	const state = notificationStateByAdapter.get(adapter);
+	const snapshot = getNotificationDiagnostics(adapter);
+	const { updatedAt: _ignoredTs, ...stablePayload } = snapshot;
+	const fingerprint = JSON.stringify(stablePayload);
+
+	if (state && state.lastPublishedDiagFingerprint === fingerprint) {
+		return;
+	}
+	if (state) {
+		state.lastPublishedDiagFingerprint = fingerprint;
+	}
+
+	try {
+		if (typeof adapter.setObjectNotExistsAsync === 'function') {
+			await adapter.setObjectNotExistsAsync(NOTIFICATION_STATUS_STATE_ID, {
+				type: 'state',
+				common: {
+					name: { en: 'Notification delivery diagnostics (JSON)', de: 'Alarm-Zustellungsdiagnose (JSON)' },
+					type: 'string',
+					role: 'json',
+					read: true,
+					write: false,
+				},
+				native: {},
+			});
+		}
+		await adapter.setStateChangedAsync(NOTIFICATION_STATUS_STATE_ID, {
+			val: JSON.stringify(snapshot),
+			ack: true,
+		});
+	} catch {
+		// Diagnose-State ist best-effort und darf Alarmierung nie blockieren
+	}
 }
 
 /**
@@ -375,33 +643,50 @@ function evaluateTelegramResponse(response: unknown): { status: ChannelDeliveryS
 }
 
 /**
- * Sendet eine Telegram-Nachricht über `sendToAsync` oder `sendTo`-Callback mit Timeout
- * und prüft die Rückmeldung auf eine tatsächliche Zustellbestätigung.
+ * Sendet eine Nachricht an das ioBroker Notification Center mit eigener Fristabsicherung und `AbortSignal`,
+ * sodass ein dauerhaft hängendes Notification Center den Zustell-Worker niemals blockiert.
  *
- * @param adapter - The extended adapter instance.
- * @param telegramInstance - Ziel-Instanz (z. B. `telegram.0`).
- * @param sendObj - Telegram-Payload.
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param category - Benachrichtigungskategorie (`'lwpError'` oder `'lwpSystem'`).
+ * @param message - Nachrichtentext.
+ * @param signal - Optionales Shutdown-Abbruchsignal.
  * @returns Zustellstatus (`confirmed`, `accepted_unconfirmed` oder `failed`).
  */
-async function sendTelegramWithConfirmation(
+async function sendNotificationCenterWithConfirmation(
 	adapter: LuxtronikAdapter,
-	telegramInstance: string,
-	sendObj: Record<string, unknown>,
+	category: 'lwpError' | 'lwpSystem',
+	message: string,
+	signal?: AbortSignal,
 ): Promise<{ status: ChannelDeliveryStatus; error?: string }> {
-	const timeoutMs = getTelegramTimeoutMs(adapter);
+	if (signal?.aborted) {
+		return { status: 'accepted_unconfirmed', error: 'Notification Center delivery aborted due to shutdown' };
+	}
+	if (typeof adapter.registerNotification !== 'function') {
+		return { status: 'failed', error: 'ioBroker notification center unavailable' };
+	}
+
+	const timeoutMs = getNotificationCenterTimeoutMs(adapter);
 	let timeoutHandle: ioBroker.Timeout | ReturnType<typeof global.setTimeout> | undefined;
 	let usedAdapterTimer = false;
+	let onAbort: (() => void) | null = null;
 
-	const clearTimer = (): void => {
-		if (!timeoutHandle) {
-			return;
+	const cleanup = (): void => {
+		if (timeoutHandle) {
+			if (usedAdapterTimer && typeof adapter.clearTimeout === 'function') {
+				try {
+					adapter.clearTimeout(timeoutHandle as ioBroker.Timeout);
+				} catch {
+					// Adapter im Shutdown
+				}
+			} else {
+				global.clearTimeout(timeoutHandle);
+			}
+			timeoutHandle = undefined;
 		}
-		if (usedAdapterTimer && typeof adapter.clearTimeout === 'function') {
-			adapter.clearTimeout(timeoutHandle as ioBroker.Timeout);
-		} else {
-			global.clearTimeout(timeoutHandle);
+		if (signal && onAbort) {
+			signal.removeEventListener('abort', onAbort);
+			onAbort = null;
 		}
-		timeoutHandle = undefined;
 	};
 
 	return new Promise<{ status: ChannelDeliveryStatus; error?: string }>(resolve => {
@@ -411,7 +696,112 @@ async function sendTelegramWithConfirmation(
 				return;
 			}
 			settled = true;
-			clearTimer();
+			cleanup();
+			resolve(outcome);
+		};
+
+		const onTimeout = (): void => {
+			finish({
+				status: 'accepted_unconfirmed',
+				error: `Notification Center call timed out after ${timeoutMs}ms`,
+			});
+		};
+
+		onAbort = (): void => {
+			finish({
+				status: 'accepted_unconfirmed',
+				error: 'Notification Center delivery aborted due to shutdown',
+			});
+		};
+
+		if (signal) {
+			signal.addEventListener('abort', onAbort, { once: true });
+		}
+
+		if (typeof adapter.setTimeout === 'function') {
+			usedAdapterTimer = true;
+			timeoutHandle = adapter.setTimeout(onTimeout, timeoutMs);
+		}
+		if (!timeoutHandle) {
+			usedAdapterTimer = false;
+			const fallback = global.setTimeout(onTimeout, timeoutMs);
+			if (
+				typeof fallback === 'object' &&
+				fallback !== null &&
+				typeof (fallback as { unref?: () => void }).unref === 'function'
+			) {
+				(fallback as { unref: () => void }).unref();
+			}
+			timeoutHandle = fallback;
+		}
+
+		try {
+			void Promise.resolve(adapter.registerNotification('luxtronik2-controller', category, message)).then(
+				() => finish({ status: 'confirmed' }),
+				(err: unknown) => {
+					const msg = err instanceof Error ? err.message : String(err);
+					finish({ status: 'failed', error: msg });
+				},
+			);
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			finish({ status: 'failed', error: msg });
+		}
+	});
+}
+
+/**
+ * Sendet eine Telegram-Nachricht über `sendToAsync` oder `sendTo`-Callback mit Timeout und `AbortSignal`
+ * und prüft die Rückmeldung auf eine tatsächliche Zustellbestätigung.
+ *
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param telegramInstance - Ziel-Instanz (z. B. `telegram.0`).
+ * @param sendObj - Telegram-Payload.
+ * @param signal - Optionales Shutdown-Abbruchsignal.
+ * @returns Zustellstatus (`confirmed`, `accepted_unconfirmed` oder `failed`).
+ */
+async function sendTelegramWithConfirmation(
+	adapter: LuxtronikAdapter,
+	telegramInstance: string,
+	sendObj: Record<string, unknown>,
+	signal?: AbortSignal,
+): Promise<{ status: ChannelDeliveryStatus; error?: string }> {
+	if (signal?.aborted) {
+		return { status: 'accepted_unconfirmed', error: 'Telegram delivery aborted due to shutdown' };
+	}
+
+	const timeoutMs = getTelegramTimeoutMs(adapter);
+	let timeoutHandle: ioBroker.Timeout | ReturnType<typeof global.setTimeout> | undefined;
+	let usedAdapterTimer = false;
+	let onAbort: (() => void) | null = null;
+
+	const cleanup = (): void => {
+		if (timeoutHandle) {
+			if (usedAdapterTimer && typeof adapter.clearTimeout === 'function') {
+				try {
+					adapter.clearTimeout(timeoutHandle as ioBroker.Timeout);
+				} catch {
+					// Adapter im Shutdown
+				}
+			} else {
+				global.clearTimeout(timeoutHandle);
+			}
+			timeoutHandle = undefined;
+		}
+		if (signal && onAbort) {
+			signal.removeEventListener('abort', onAbort);
+			onAbort = null;
+		}
+	};
+
+	return new Promise<{ status: ChannelDeliveryStatus; error?: string }>(resolve => {
+		let settled = false;
+		const finish = (outcome: { status: ChannelDeliveryStatus; error?: string }): void => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			cleanup();
 			resolve(outcome);
 		};
 
@@ -421,6 +811,17 @@ async function sendTelegramWithConfirmation(
 				error: `Telegram send request accepted, but no delivery confirmation received within ${timeoutMs}ms`,
 			});
 		};
+
+		onAbort = (): void => {
+			finish({
+				status: 'accepted_unconfirmed',
+				error: 'Telegram delivery aborted due to shutdown',
+			});
+		};
+
+		if (signal) {
+			signal.addEventListener('abort', onAbort, { once: true });
+		}
 
 		if (typeof adapter.setTimeout === 'function') {
 			usedAdapterTimer = true;
@@ -433,7 +834,15 @@ async function sendTelegramWithConfirmation(
 				return;
 			}
 		} else {
-			timeoutHandle = global.setTimeout(onTimeout, timeoutMs);
+			const fallback = global.setTimeout(onTimeout, timeoutMs);
+			if (
+				typeof fallback === 'object' &&
+				fallback !== null &&
+				typeof (fallback as { unref?: () => void }).unref === 'function'
+			) {
+				(fallback as { unref: () => void }).unref();
+			}
+			timeoutHandle = fallback;
 		}
 
 		try {
@@ -460,17 +869,17 @@ async function sendTelegramWithConfirmation(
 }
 
 /**
- * Sends a notification message via the requested channels independently and in parallel
- * so that a failure or timeout in one channel never blocks delivery to the other channel.
+ * Sendet eine Nachricht isoliert und parallel über die angeforderten Kanäle mit eigener Frist je Kanal.
  *
- * @param adapter - The extended adapter instance.
- * @param message - The message text to send.
- * @param options - Optional channel filter, category, and config overrides.
- * @param options.channels - Explicit subset of channels to attempt (e.g. only unconfirmed channels).
- * @param options.category - Notification Center category ('lwpError' or 'lwpSystem').
- * @param options.allowBell - Override whether Notification Center is enabled.
- * @param options.allowTelegram - Override whether Telegram is enabled.
- * @returns Structured delivery result separating confirmed, unconfirmed, and failed channels.
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param message - Nachrichtentext.
+ * @param options - Optionale Kanalfilter, Kategorie, Konfig-Overrides und `AbortSignal`.
+ * @param options.channels - Explizite Teilmenge von Kanälen.
+ * @param options.category - Notification-Center-Kategorie (`'lwpError'` oder `'lwpSystem'`).
+ * @param options.allowBell - Override für Notification Center.
+ * @param options.allowTelegram - Override für Telegram.
+ * @param options.signal - Optionales Shutdown-Abbruchsignal.
+ * @returns Strukturiertes Zustellergebnis pro Kanal.
  */
 async function dispatchNotification(
 	adapter: LuxtronikAdapter,
@@ -480,6 +889,7 @@ async function dispatchNotification(
 		category?: 'lwpError' | 'lwpSystem';
 		allowBell?: boolean;
 		allowTelegram?: boolean;
+		signal?: AbortSignal;
 	} = {},
 ): Promise<NotificationDispatchResult> {
 	const config = adapter.config;
@@ -497,53 +907,60 @@ async function dispatchNotification(
 
 	const tasks: Promise<void>[] = [];
 
-	// 1. ioBroker Notification Center (isoliert & parallel zu Telegram)
+	// 1. ioBroker Notification Center (isoliert, parallel & mit eigener Zeitfrist)
 	if (targetChannels.includes('notification_center')) {
 		result.attempted.push('notification_center');
 		tasks.push(
 			(async () => {
-				if (typeof adapter.registerNotification === 'function') {
-					try {
-						await adapter.registerNotification('luxtronik2-controller', category, message);
-						writeLog('Notification confirmed by ioBroker notification center.', 'info', adapter);
-						result.confirmed.push('notification_center');
-						result.confirmedLabels.push('Notification Center');
-					} catch (err: unknown) {
-						const msg = err instanceof Error ? err.message : String(err);
-						writeLog(
-							`Failed to send notification to ioBroker notification center: ${msg}`,
-							'error',
-							adapter,
-						);
-						result.failed.push({
-							channel: 'notification_center',
-							label: 'Notification Center',
-							status: 'failed',
-							error: msg,
-						});
-					}
+				const outcome = await sendNotificationCenterWithConfirmation(
+					adapter,
+					category,
+					message,
+					options.signal,
+				);
+				if (outcome.status === 'confirmed') {
+					writeLog('Notification confirmed by ioBroker notification center.', 'info', adapter);
+					result.confirmed.push('notification_center');
+					result.confirmedLabels.push('Notification Center');
+				} else if (outcome.status === 'accepted_unconfirmed') {
+					writeLog(
+						`ioBroker notification center delivery unconfirmed: ${outcome.error ?? 'timeout'}`,
+						'warn',
+						adapter,
+					);
+					result.unconfirmed.push({
+						channel: 'notification_center',
+						label: 'Notification Center',
+						status: 'accepted_unconfirmed',
+						error: outcome.error ?? 'unconfirmed',
+					});
 				} else {
-					const unavailableMsg = 'ioBroker notification center unavailable';
-					writeLog(`🚨 ${unavailableMsg}. Message: ${message}`, 'warn', adapter);
+					const errText = outcome.error ?? 'unknown error';
+					writeLog(
+						`Failed to send notification to ioBroker notification center: ${errText}`,
+						typeof adapter.registerNotification === 'function' ? 'error' : 'warn',
+						adapter,
+					);
 					result.failed.push({
 						channel: 'notification_center',
 						label: 'Notification Center',
 						status: 'failed',
-						error: unavailableMsg,
+						error: errText,
 					});
 				}
 			})(),
 		);
 	}
 
-	// 2. Telegram (isoliert & mit strikter Antwortprüfung + Timeout)
+	// 2. Telegram (isoliert, mit strikter Antwortprüfung, Timeout & AbortSignal)
 	const telegramInstance = getValidTelegramInstance(config.telegram_instance);
 	if (targetChannels.includes('telegram') && telegramInstance) {
 		result.attempted.push('telegram');
 		tasks.push(
 			(async () => {
 				const sendObj: Record<string, unknown> = { text: message };
-				const receiver = config.telegram_receiver?.trim();
+				const rawReceiver = config.telegram_receiver;
+				const receiver = typeof rawReceiver === 'string' ? rawReceiver.trim() : '';
 
 				if (receiver) {
 					if (/^-?\d+$/.test(receiver)) {
@@ -553,7 +970,7 @@ async function dispatchNotification(
 					}
 				}
 
-				const outcome = await sendTelegramWithConfirmation(adapter, telegramInstance, sendObj);
+				const outcome = await sendTelegramWithConfirmation(adapter, telegramInstance, sendObj, options.signal);
 				if (outcome.status === 'confirmed') {
 					writeLog(`Telegram delivery confirmed by ${telegramInstance}.`, 'info', adapter);
 					result.confirmed.push('telegram');
@@ -592,14 +1009,14 @@ async function dispatchNotification(
 }
 
 /**
- * Erstellt einen neuen Warteschlangen-Eintrag mit eindeutiger Ereigniskennung und kanalbezogenem Zustellstatus.
+ * Erstellt einen neuen Warteschlangen-Eintrag mit stabiler Ereigniskennung und kanalbezogenem Status.
  *
- * @param eventKey - Eindeutige Ereigniskennung (`timestamp:code:desc`).
+ * @param eventKey - Sprachunabhängige Ereigniskennung.
  * @param timestamp - Unix-Zeitstempel des Alarms.
  * @param message - Nachrichtentext.
  * @param configuredChannels - Aktuell konfigurierte Kanäle.
- * @param isFlowOutage - True bei Durchfluss-Warnungen (unterliegen dem 60-Minuten-Cooldown).
- * @returns Initialisierter Warteschlangen-Eintrag.
+ * @param isFlowOutage - True bei Durchfluss-Warnungen (60-Minuten-Cooldown).
+ * @returns Initialisierter Warteschlangen-Eintrag (sofort fällig: `nextAttemptAt = 0`).
  */
 function createPendingAlarm(
 	eventKey: string,
@@ -619,22 +1036,24 @@ function createPendingAlarm(
 		channelStatus,
 		confirmedChannels: [],
 		attempts: 0,
-		lastAttemptCycle: -1,
+		nextAttemptAt: 0,
 		isFlowOutage,
 	};
 }
 
 /**
- * Reiht einen neuen Alarm unter Einhaltung der maximalen Warteschlangengröße ein (ohne bestehende zu verdrängen).
+ * Reiht einen neuen Alarm unter Einhaltung der maximalen Warteschlangengröße ein.
  *
- * @param adapter - The extended adapter instance.
- * @param kind - Art des Alarms ('error' oder 'outage').
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param state - Interner Benachrichtigungszustand.
+ * @param kind - Art des Alarms (`'error'` oder `'outage'`).
  * @param queue - Ziel-Warteschlange.
  * @param entry - Neuer Alarm-Eintrag.
- * @param onDroppedOverflow - Callback, falls bei Überlauf der älteste Eintrag verworfen werden muss.
+ * @param onDroppedOverflow - Callback bei Verdrängung des ältesten Eintrags wegen Überlauf.
  */
 function enqueueAlarmBounded(
 	adapter: LuxtronikAdapter,
+	state: AdapterNotificationState,
 	kind: 'error' | 'outage',
 	queue: PendingAlarmDelivery[],
 	entry: PendingAlarmDelivery,
@@ -646,6 +1065,7 @@ function enqueueAlarmBounded(
 	while (queue.length >= MAX_PENDING_QUEUE_SIZE) {
 		const dropped = queue.shift();
 		if (dropped) {
+			state.droppedOverflowCount += 1;
 			writeLog(
 				`[Notification] ${kind} delivery queue reached limit (${MAX_PENDING_QUEUE_SIZE}). Dropping oldest pending alarm (${dropped.eventKey}).`,
 				'warn',
@@ -685,31 +1105,84 @@ function computeCommittedWatermark(
 }
 
 /**
- * Verarbeitet alle fälligen Einträge einer Alarm-Warteschlange für den aktuellen Lieferzyklus (`cycleTarget`):
- * - Wiederholt nur noch nicht bestätigte Kanäle.
- * - Merkt bereits bestätigte Kanäle dauerhaft im Auftrag.
- * - Setzt den Durchfluss-Cooldown sofort bei der ersten bestätigten Zustellung.
+ * Plant einen einzelnen kompakten Retry-Timer auf den frühesten `nextAttemptAt` ausstehender Aufträge.
  *
- * @param adapter - The extended adapter instance.
- * @param kind - Art des Alarms ('error' oder 'outage').
- * @param queue - Aktuelle Warteschlange (wird in-place um abgeschlossene Einträge bereinigt, sodass zwischenzeitlich neu eingereihte Alarme erhalten bleiben).
- * @param cycleTarget - Lieferzyklus-Nummer dieses Durchlaufs.
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param state - Interner Benachrichtigungszustand.
+ * @param onDue - Callback beim Erreichen des frühesten Retry-Zeitpunkts.
+ */
+function scheduleNextRetryTimer(adapter: LuxtronikAdapter, state: AdapterNotificationState, onDue: () => void): void {
+	clearRetryTimer(adapter, state);
+	if (shuttingDownAdapters.has(adapter) || state.abortController.signal.aborted) {
+		return;
+	}
+
+	const earliest = findEarliestNextRetryAt(state);
+	if (earliest === null) {
+		return;
+	}
+
+	const delayMs = Math.max(50, earliest - Date.now());
+	const fire = (): void => {
+		state.retryTimer = undefined;
+		state.retryTimerUsesAdapter = false;
+		if (
+			!shuttingDownAdapters.has(adapter) &&
+			!state.abortController.signal.aborted &&
+			notificationStateByAdapter.get(adapter) === state
+		) {
+			onDue();
+		}
+	};
+
+	if (typeof adapter.setTimeout === 'function') {
+		const handle = adapter.setTimeout(fire, delayMs);
+		if (handle) {
+			state.retryTimer = handle;
+			state.retryTimerUsesAdapter = true;
+			return;
+		}
+	}
+
+	const fallback = global.setTimeout(fire, delayMs);
+	if (
+		typeof fallback === 'object' &&
+		fallback !== null &&
+		typeof (fallback as { unref?: () => void }).unref === 'function'
+	) {
+		(fallback as { unref: () => void }).unref();
+	}
+	state.retryTimer = fallback;
+	state.retryTimerUsesAdapter = false;
+}
+
+/**
+ * Verarbeitet alle aktuell fälligen Einträge (`item.nextAttemptAt <= nowMs`) einer Alarm-Warteschlange:
+ * - Wiederholt nur noch nicht bestätigte Kanäle.
+ * - Setzt bei Teilfehlern `item.nextAttemptAt` mit begrenztem Backoff statt sofortigem Doppelversuch.
+ * - Beachtet Shutdown-/Reset-Abbruchsignale zwischen und während Zustellungen.
+ *
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param state - Interner Benachrichtigungszustand.
+ * @param kind - Art des Alarms (`'error'` oder `'outage'`).
+ * @param queue - Aktuelle Warteschlange.
+ * @param nowMs - Aktueller Zeitstempel in Unix-Millisekunden.
  * @param hooks - Callbacks für Ersterfolg und Abschluss eines Alarms.
- * @param hooks.onFirstConfirmedDelivery - Wird bei jeder neuen Kanalbestätigung eines Alarms aufgerufen.
- * @param hooks.onSettled - Wird aufgerufen, wenn ein Alarm vollständig zugestellt oder nach MAX_DELIVERY_RETRIES abgeschlossen ist.
+ * @param hooks.onFirstConfirmedDelivery - Wird bei neuer Kanalbestätigung eines Alarms aufgerufen.
+ * @param hooks.onSettled - Wird aufgerufen, wenn ein Alarm vollständig zugestellt oder aufgegeben wurde.
  */
 async function processAlarmQueuePass(
 	adapter: LuxtronikAdapter,
+	state: AdapterNotificationState,
 	kind: 'error' | 'outage',
 	queue: PendingAlarmDelivery[],
-	cycleTarget: number,
+	nowMs: number,
 	hooks: {
 		onFirstConfirmedDelivery?: (item: PendingAlarmDelivery) => void;
 		onSettled: (item: PendingAlarmDelivery) => void;
 	},
 ): Promise<void> {
-	// Snapshot der aktuell fälligen Einträge; während der asynchronen Zustellung neu eingereihte Alarme bleiben unberührt
-	const dueItems = queue.filter(item => item.lastAttemptCycle < cycleTarget);
+	const dueItems = queue.filter(item => item.nextAttemptAt <= nowMs);
 	const configuredNow = getConfiguredNotificationChannels(adapter);
 
 	const removeFromQueue = (target: PendingAlarmDelivery): void => {
@@ -720,12 +1193,16 @@ async function processAlarmQueuePass(
 	};
 
 	for (const item of dueItems) {
-		if (!queue.includes(item)) {
-			continue;
+		if (
+			shuttingDownAdapters.has(adapter) ||
+			state.abortController.signal.aborted ||
+			notificationStateByAdapter.get(adapter) !== state ||
+			!queue.includes(item)
+		) {
+			break;
 		}
-		item.lastAttemptCycle = cycleTarget;
 
-		// Falls ein noch komplett unbestätigter Durchfluss-Alarm inzwischen im 60-Minuten-Cooldown liegt, unterdrücken
+		// Durchfluss-Cooldown für noch komplett unbestätigte Durchfluss-Alarme prüfen
 		if (
 			kind === 'outage' &&
 			item.isFlowOutage === true &&
@@ -743,10 +1220,8 @@ async function processAlarmQueuePass(
 			continue;
 		}
 
-		// Nur Kanäle ansteuern, die für diesen Alarm noch nicht bestätigt wurden und aktuell aktiv sind
-		const channelsToTry = configuredNow.filter(
-			ch => item.channelStatus[ch] !== 'confirmed' && ch in item.channelStatus,
-		);
+		// Aktive, noch nicht bestätigte Kanäle ansteuern (bei Kanalwechsel neu aktivierte Kanäle sauber mitnehmen)
+		const channelsToTry = configuredNow.filter(ch => item.channelStatus[ch] !== 'confirmed');
 
 		if (channelsToTry.length === 0) {
 			removeFromQueue(item);
@@ -757,19 +1232,32 @@ async function processAlarmQueuePass(
 		const dispatchResult = await dispatchNotification(adapter, item.message, {
 			channels: channelsToTry,
 			category: 'lwpError',
+			signal: state.abortController.signal,
 		});
+
+		if (
+			shuttingDownAdapters.has(adapter) ||
+			state.abortController.signal.aborted ||
+			notificationStateByAdapter.get(adapter) !== state
+		) {
+			break;
+		}
 
 		for (const ch of dispatchResult.confirmed) {
 			item.channelStatus[ch] = 'confirmed';
 			if (!item.confirmedChannels.includes(ch)) {
 				item.confirmedChannels.push(ch);
 			}
+			state.confirmedDeliveries += 1;
+			state.confirmedChannelsSet.add(ch);
+			state.lastConfirmedAt = Date.now();
 		}
 		for (const issue of [...dispatchResult.unconfirmed, ...dispatchResult.failed]) {
 			item.channelStatus[issue.channel] = issue.status;
+			state.lastError = `${issue.label} (${issue.status}): ${issue.error}`;
+			state.lastErrorAt = Date.now();
 		}
 
-		// Cooldown sofort bei der ERSTEN bestätigten Kanalzustellung setzen (nicht erst nach allen Retries!)
 		if (dispatchResult.confirmed.length > 0 && hooks.onFirstConfirmedDelivery) {
 			hooks.onFirstConfirmedDelivery(item);
 		}
@@ -783,6 +1271,7 @@ async function processAlarmQueuePass(
 
 		item.attempts += 1;
 		if (item.attempts >= MAX_DELIVERY_RETRIES) {
+			state.givenUpCount += 1;
 			const failedSummary = outstandingIssues.map(f => `${f.label} (${f.status}): ${f.error}`).join('; ');
 			writeLog(
 				`[Notification] ${kind} alarm (${item.eventKey}) incomplete after ${MAX_DELIVERY_RETRIES} attempt(s) (${failedSummary}). Giving up remaining retries.`,
@@ -794,37 +1283,63 @@ async function processAlarmQueuePass(
 			continue;
 		}
 
+		const backoffMs = computeRetryBackoffMs(adapter, item.attempts);
+		item.nextAttemptAt = Date.now() + backoffMs;
 		const failedNames = outstandingIssues.map(f => `${f.label} (${f.status})`).join(', ');
 		writeLog(
-			`[Notification] ${kind} alarm (${item.eventKey}) incomplete (${failedNames}, attempt ${item.attempts}/${MAX_DELIVERY_RETRIES}). Keeping in queue for retry.`,
+			`[Notification] ${kind} alarm (${item.eventKey}) incomplete (${failedNames}, attempt ${item.attempts}/${MAX_DELIVERY_RETRIES}). Next retry in ${Math.round(backoffMs / 1000)}s.`,
 			'warn',
 			adapter,
 		);
 	}
 }
 
+/**
+ * Startet den instanzbezogenen Hintergrund-Worker für alle fälligen Alarme (`nextAttemptAt <= now`)
+ * und plant anschließend genau einen Retry-Timer für eventuell im Backoff verbleibende Aufträge.
+ *
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @returns Promise auf den laufenden Worker-Durchlauf.
+ */
 function triggerDeliveryWorker(adapter: LuxtronikAdapter): Promise<void> {
-	const state = getNotificationState(adapter);
-	state.deliveryCycle += 1;
+	if (shuttingDownAdapters.has(adapter)) {
+		return Promise.resolve();
+	}
 
+	const state = getNotificationState(adapter);
 	if (state.activeWorker) {
 		return state.activeWorker;
+	}
+
+	const nowMs = Date.now();
+	const hasDueAny =
+		state.errorQueue.some(item => item.nextAttemptAt <= nowMs) ||
+		state.outageQueue.some(item => item.nextAttemptAt <= nowMs);
+	if (!hasDueAny) {
+		scheduleNextRetryTimer(adapter, state, () => {
+			void triggerDeliveryWorker(adapter);
+		});
+		return Promise.resolve();
 	}
 
 	let worker: Promise<void> | null = null;
 	worker = (async () => {
 		try {
-			while (notificationStateByAdapter.get(adapter) === state) {
-				const targetCycle = state.deliveryCycle;
-				const hasDueErrors = state.errorQueue.some(item => item.lastAttemptCycle < targetCycle);
-				const hasDueOutages = state.outageQueue.some(item => item.lastAttemptCycle < targetCycle);
+			while (
+				!shuttingDownAdapters.has(adapter) &&
+				!state.abortController.signal.aborted &&
+				notificationStateByAdapter.get(adapter) === state
+			) {
+				const passNow = Date.now();
+				const hasDueErrors = state.errorQueue.some(item => item.nextAttemptAt <= passNow);
+				const hasDueOutages = state.outageQueue.some(item => item.nextAttemptAt <= passNow);
 
 				if (!hasDueErrors && !hasDueOutages) {
 					break;
 				}
 
 				if (hasDueErrors) {
-					await processAlarmQueuePass(adapter, 'error', state.errorQueue, targetCycle, {
+					await processAlarmQueuePass(adapter, state, 'error', state.errorQueue, passNow, {
 						onSettled: item => {
 							state.highestSettledErrorTimestamp = Math.max(
 								state.highestSettledErrorTimestamp ?? 0,
@@ -839,8 +1354,16 @@ function triggerDeliveryWorker(adapter: LuxtronikAdapter): Promise<void> {
 					);
 				}
 
+				if (
+					shuttingDownAdapters.has(adapter) ||
+					state.abortController.signal.aborted ||
+					notificationStateByAdapter.get(adapter) !== state
+				) {
+					break;
+				}
+
 				if (hasDueOutages) {
-					await processAlarmQueuePass(adapter, 'outage', state.outageQueue, targetCycle, {
+					await processAlarmQueuePass(adapter, state, 'outage', state.outageQueue, passNow, {
 						onFirstConfirmedDelivery: item => {
 							if (item.isFlowOutage === true) {
 								adapter.lastFlowNotificationTime = Date.now();
@@ -862,11 +1385,23 @@ function triggerDeliveryWorker(adapter: LuxtronikAdapter): Promise<void> {
 			}
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
+			state.lastError = msg;
+			state.lastErrorAt = Date.now();
 			writeLog(`[Notification] Error in delivery worker: ${msg}`, 'error', adapter);
 		}
 	})().finally(() => {
 		if (state.activeWorker === worker) {
 			state.activeWorker = null;
+		}
+		if (
+			!shuttingDownAdapters.has(adapter) &&
+			!state.abortController.signal.aborted &&
+			notificationStateByAdapter.get(adapter) === state
+		) {
+			scheduleNextRetryTimer(adapter, state, () => {
+				void triggerDeliveryWorker(adapter);
+			});
+			void publishNotificationDiagnostics(adapter);
 		}
 	});
 
@@ -879,24 +1414,24 @@ function triggerDeliveryWorker(adapter: LuxtronikAdapter): Promise<void> {
 // =========================================================
 
 /**
- * Backwards-compatible wrapper to send notifications via configured channels.
+ * Abwärtskompatibler Wrapper zum sofortigen Versand über alle aktivierten Kanäle.
  *
- * @param adapter - The extended adapter instance.
- * @param message - The message text to send.
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param message - Der Nachrichtentext.
  */
 export function sendTelegramNotification(adapter: LuxtronikAdapter, message: string): void {
-	void dispatchNotification(adapter, message).catch((err: unknown) => {
+	const state = notificationStateByAdapter.get(adapter);
+	void dispatchNotification(adapter, message, { signal: state?.abortController.signal }).catch((err: unknown) => {
 		const msg = err instanceof Error ? err.message : String(err);
 		writeLog(`Failed to dispatch notification: ${msg}`, 'error', adapter);
 	});
 }
 
 /**
- * Handles the 'testTelegram' message from the ioBroker Admin UI.
+ * Verarbeitet den `'testTelegram'`-Aufruf aus der ioBroker-Admin-UI.
  *
- * @param adapter - The extended adapter instance.
- * @param obj - The standardized ioBroker message structure.
- * @returns A promise resolving when the test message has been processed.
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param obj - Standardisierte ioBroker-Message.
  */
 export async function handleTestMessage(adapter: LuxtronikAdapter, obj: ioBroker.Message): Promise<void> {
 	try {
@@ -943,7 +1478,8 @@ export async function handleTestMessage(adapter: LuxtronikAdapter, obj: ioBroker
 				'✅ *Successful Test*\n\nThis is a generated test message. Communication via Telegram and ioBroker works perfectly! (There are currently no real heat pump errors).';
 		}
 
-		const dispatchResult = await dispatchNotification(adapter, msg);
+		const state = notificationStateByAdapter.get(adapter);
+		const dispatchResult = await dispatchNotification(adapter, msg, { signal: state?.abortController.signal });
 		const issues = [...dispatchResult.unconfirmed, ...dispatchResult.failed];
 
 		if (obj.callback) {
@@ -965,7 +1501,7 @@ export async function handleTestMessage(adapter: LuxtronikAdapter, obj: ioBroker
 					obj.callback,
 				);
 			} else {
-				const issueSummary = issues.map(f => `${f.label} (${f.status}): ${f.error}`).join('; ');
+				const issueSummary = issues.map(f => `${f.label} (${f.status}: ${f.error})`).join('; ');
 				adapter.sendTo(
 					obj.from,
 					obj.command,
@@ -984,15 +1520,13 @@ export async function handleTestMessage(adapter: LuxtronikAdapter, obj: ioBroker
 }
 
 /**
- * Checks for changes in the error log, initializes silently even on empty `[]` snapshots,
- * distinguishes multiple errors sharing the same second via composite event keys,
- * and dispatches pending alarms through a per-adapter serialized delivery worker.
+ * Prüft Änderungen am Fehlerspeicher, initialisiert auch bei leerer Historie `[]`,
+ * identifiziert Ereignisse sprachunabhängig und liefert fällige Alarme mit begrenztem Backoff aus.
  *
- * @param adapter - The extended adapter instance.
- * @param oldFehlerVal - The previous state of the error memory as a JSON string.
- * @param newFehlerVal - The new state of the error memory as a JSON string.
- * @param options - Optional execution settings (e.g. `awaitDelivery: false` to decouple from polling).
- * @returns A promise resolving immediately after queueing (when decoupled) or after the worker pass completes.
+ * @param adapter - Die erweiterte Adapter-Instanz.
+ * @param oldFehlerVal - Vorheriger JSON-Wert des Fehlerspeichers.
+ * @param newFehlerVal - Neuer JSON-Wert des Fehlerspeichers.
+ * @param options - Optionale Ausführungssteuerung (`awaitDelivery: false` für nicht-blockierendes Polling).
  */
 export async function checkAndSendErrorNotifications(
 	adapter: LuxtronikAdapter,
@@ -1000,13 +1534,16 @@ export async function checkAndSendErrorNotifications(
 	newFehlerVal: string | undefined,
 	options: NotificationCheckOptions = {},
 ): Promise<void> {
+	if (shuttingDownAdapters.has(adapter)) {
+		return;
+	}
+
 	const state = getNotificationState(adapter);
 	const configuredChannels = getConfiguredNotificationChannels(adapter);
 
 	if (newFehlerVal !== undefined) {
 		const newList = safeParse<ErrorHistoryEntry[]>(newFehlerVal);
 		if (Array.isArray(newList)) {
-			// Initialisierung beim ersten gültigen Snapshot — ausdrücklich auch bei leerer Historie `[]`
 			if (!state.errorInitialized) {
 				state.errorInitialized = true;
 				if (adapter.lastKnownErrorTimestamp !== undefined && adapter.lastKnownErrorTimestamp !== null) {
@@ -1021,7 +1558,7 @@ export async function checkAndSendErrorNotifications(
 							Number.isFinite(entry.timestamp) &&
 							entry.code !== 0
 						) {
-							rememberSeenKey(state.seenErrorKeys, buildEventKey(entry));
+							rememberSeenKey(state.seenErrorKeys, buildEventKey(entry, 'error'));
 							if (entry.timestamp > maxTs) {
 								maxTs = entry.timestamp;
 							}
@@ -1057,19 +1594,19 @@ export async function checkAndSendErrorNotifications(
 						if (entry.timestamp < baseline) {
 							return false;
 						}
-						return !state.seenErrorKeys.has(buildEventKey(entry));
+						return !state.seenErrorKeys.has(buildEventKey(entry, 'error'));
 					})
 					.sort((a, b) => (a.timestamp as number) - (b.timestamp as number));
 
 				for (const entry of newEntries) {
 					const ts = entry.timestamp as number;
-					const eventKey = buildEventKey(entry);
+					const eventKey = buildEventKey(entry, 'error');
 					rememberSeenKey(state.seenErrorKeys, eventKey);
 					state.errorBaselineTimestamp = Math.max(state.errorBaselineTimestamp, ts);
 
 					const msg = `🚨 *Heat Pump Malfunction!*\nAn error was registered on the heat pump:\n\n*Code:* ${entry.code}\n*Error:* ${entry.beschreibung}\n*Date:* ${entry.datum}`;
 					const pending = createPendingAlarm(eventKey, ts, msg, configuredChannels, false);
-					enqueueAlarmBounded(adapter, 'error', state.errorQueue, pending, droppedTs => {
+					enqueueAlarmBounded(adapter, state, 'error', state.errorQueue, pending, droppedTs => {
 						state.highestSettledErrorTimestamp = Math.max(
 							state.highestSettledErrorTimestamp ?? 0,
 							droppedTs,
@@ -1092,13 +1629,13 @@ export async function checkAndSendErrorNotifications(
 
 /**
  * Überwacht den Abschalt-Speicher gezielt auf kritische Störungen und Durchfluss-Probleme,
- * initialisiert auch bei leerer Historie `[]`, unterscheidet gleichzeitige Ereignisse per Verbundschlüssel
- * und verarbeitet ausstehende Zustellungen über den serialisierten Hintergrund-Worker.
+ * initialisiert auch bei leerer Historie `[]`, identifiziert Ereignisse sprachunabhängig
+ * und verarbeitet ausstehende Zustellungen mit per-Item-Backoff über den Hintergrund-Worker.
  *
  * @param adapter - Die erweiterte Adapter-Instanz.
  * @param oldOutageVal - Der vorherige State der Abschaltungen (JSON).
  * @param newOutageVal - Der neue State der Abschaltungen (JSON).
- * @param options - Optionale Ausführungssteuerung (z. B. `awaitDelivery: false` für nicht-blockierendes Polling).
+ * @param options - Optionale Ausführungssteuerung (`awaitDelivery: false` für nicht-blockierendes Polling).
  */
 export async function checkAndSendOutageNotifications(
 	adapter: LuxtronikAdapter,
@@ -1106,13 +1643,16 @@ export async function checkAndSendOutageNotifications(
 	newOutageVal: string | undefined,
 	options: NotificationCheckOptions = {},
 ): Promise<void> {
+	if (shuttingDownAdapters.has(adapter)) {
+		return;
+	}
+
 	const state = getNotificationState(adapter);
 	const configuredChannels = getConfiguredNotificationChannels(adapter);
 
 	if (newOutageVal !== undefined) {
 		const newList = safeParse<ErrorHistoryEntry[]>(newOutageVal);
 		if (Array.isArray(newList)) {
-			// Initialisierung beim ersten gültigen Snapshot — ausdrücklich auch bei leerer Historie `[]`
 			if (!state.outageInitialized) {
 				state.outageInitialized = true;
 				if (adapter.lastKnownOutageTimestamp !== undefined && adapter.lastKnownOutageTimestamp !== null) {
@@ -1122,7 +1662,7 @@ export async function checkAndSendOutageNotifications(
 					let maxTs = 0;
 					for (const entry of newList) {
 						if (entry && typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp)) {
-							rememberSeenKey(state.seenOutageKeys, buildEventKey(entry));
+							rememberSeenKey(state.seenOutageKeys, buildEventKey(entry, 'outage'));
 							if (entry.timestamp > maxTs) {
 								maxTs = entry.timestamp;
 							}
@@ -1153,13 +1693,13 @@ export async function checkAndSendOutageNotifications(
 						if (entry.timestamp < baseline) {
 							return false;
 						}
-						return !state.seenOutageKeys.has(buildEventKey(entry));
+						return !state.seenOutageKeys.has(buildEventKey(entry, 'outage'));
 					})
 					.sort((a, b) => (a.timestamp as number) - (b.timestamp as number));
 
 				for (const entry of newEntries) {
 					const ts = entry.timestamp as number;
-					const eventKey = buildEventKey(entry);
+					const eventKey = buildEventKey(entry, 'outage');
 					rememberSeenKey(state.seenOutageKeys, eventKey);
 					state.outageBaselineTimestamp = Math.max(state.outageBaselineTimestamp, ts);
 
@@ -1182,7 +1722,7 @@ export async function checkAndSendOutageNotifications(
 					}
 
 					const now = Date.now();
-					// 60-Minuten-Cooldown NUR für Durchfluss-Warnungen anwenden, niemals für echte Störungen
+					// 60-Minuten-Cooldown NUR für Durchfluss-Warnungen, niemals für echte Störungen
 					if (
 						!isMalfunction &&
 						adapter.lastFlowNotificationTime &&
@@ -1202,7 +1742,7 @@ export async function checkAndSendOutageNotifications(
 						: `⚠️ *Warnung: Durchfluss-Problem!*\nDie Wärmepumpe hat sich wegen geringem Durchfluss abgeschaltet:\n\n*Grund:* ${entry.beschreibung}\n*Code:* ${entry.code}\n*Datum:* ${entry.datum}\n\n_Hinweis: Die Anlage versucht meist einen Neustart. Bitte Heizkreis-Druck und Stellventile prüfen._`;
 
 					const pending = createPendingAlarm(eventKey, ts, msg, configuredChannels, !isMalfunction);
-					enqueueAlarmBounded(adapter, 'outage', state.outageQueue, pending, droppedTs => {
+					enqueueAlarmBounded(adapter, state, 'outage', state.outageQueue, pending, droppedTs => {
 						state.highestSettledOutageTimestamp = Math.max(
 							state.highestSettledOutageTimestamp ?? 0,
 							droppedTs,
@@ -1230,11 +1770,11 @@ export async function checkAndSendOutageNotifications(
 
 /**
  * Sendet eine Benachrichtigung über ein neues Firmware-Update (Glocke und/oder Telegram)
- * mit isolierter Kanalbehandlung und Antwortprüfung und liefert das strukturierte Ergebnis zurück.
+ * mit isolierter Kanalbehandlung, Fristabsicherung je Kanal und Antwortprüfung.
  *
  * @param adapter - Die erweiterte Adapter-Instanz.
  * @param message - Der Nachrichtentext.
- * @param channels - Optionale Teilmenge von Kanälen (z. B. nur noch nicht bestätigte Kanäle).
+ * @param channels - Optionale Teilmenge von Kanälen.
  * @returns Strukturiertes Zustellergebnis pro Kanal.
  */
 export async function sendUpdateNotification(
@@ -1242,11 +1782,13 @@ export async function sendUpdateNotification(
 	message: string,
 	channels?: NotificationChannel[],
 ): Promise<NotificationDispatchResult> {
-	const config = adapter.config as unknown as Record<string, unknown>;
+	const config = adapter.config;
+	const state = notificationStateByAdapter.get(adapter);
 	return dispatchNotification(adapter, message, {
 		channels,
 		category: 'lwpSystem',
 		allowBell: config.update_check_notification === true,
 		allowTelegram: config.update_check_telegram === true,
+		signal: state?.abortController.signal,
 	});
 }

@@ -261,6 +261,20 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Published diagnostics (`modbus_status_json`) with queue depth, availability, retry schedule, last error, and recovery state
     - Added per-operation deadlines and shutdown cancellation (`abortPendingOperations`)
 
+* `notificationManager.ts`
+    - Replaced `deliveryCycle` with per-alarm `nextAttemptAt` and bounded exponential backoff to avoid duplicate retries within the same poll pass
+    - Added per-channel timeout and `AbortSignal` support for ioBroker Notification Center
+    - Added controlled shutdown/reset cancellation (`prepareNotificationShutdown`, `resetNotificationShutdownState`)
+    - Published structured notification diagnostics (`notification_status_json` & `getNotificationDiagnostics()`)
+    - Made alarm event keys language-independent (`entry.eventKey` / `<domain>:<code>:<timestamp>`)
+
+* `objectManager.ts`
+    - Enforced strict custom factor parsing (`parseCustomFactorStrict`) rejecting trailing text and multi-part fractions with field-referenced warnings
+    - Added central validation of custom `source`, `type`, register bounds, reserved IDs, and read-only native counter parameters
+    - Confirmed DB deletions before evicting objects from local caches in cleanup routines and added `migrateObsoleteManagerObjects()`
+    - Protected all `DYNAMIC_STATE_SCHEMA` and manager diagnostic states during cleanup
+    - Preserved `common.custom` and user metadata during object repairs and aligned `write` flags with state channel capabilities
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:

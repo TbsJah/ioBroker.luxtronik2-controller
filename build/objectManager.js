@@ -24,13 +24,23 @@ __export(objectManager_exports, {
   ensureAllObjectsExist: () => ensureAllObjectsExist,
   ensureCustomObjectsExist: () => ensureCustomObjectsExist,
   getValidatedCustomStates: () => getValidatedCustomStates,
+  isProtectedDynamicId: () => isProtectedDynamicId,
   isStateEnabled: () => isStateEnabled,
+  migrateObsoleteManagerObjects: () => migrateObsoleteManagerObjects,
   parseCustomFactor: () => parseCustomFactor,
-  sanitizeName: () => sanitizeName
+  parseCustomFactorStrict: () => parseCustomFactorStrict,
+  sanitizeName: () => sanitizeName,
+  validateCustomStates: () => validateCustomStates
 });
 module.exports = __toCommonJS(objectManager_exports);
 var import_logger = require("./logger");
 var import_stateMapping = require("./stateMapping");
+const MAX_CUSTOM_LUX_ID = 8999;
+const FORBIDDEN_CUSTOM_PARAMETER_IDS = /* @__PURE__ */ new Set([3e3, 3001, 3002, 3003, 3004, 3005]);
+const STRICT_FACTOR_NUMBER_REGEX = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+const ALLOWED_CUSTOM_SOURCES = /* @__PURE__ */ new Set(["parameter", "value"]);
+const ALLOWED_CUSTOM_TYPES = /* @__PURE__ */ new Set(["number", "boolean", "datetime", "string"]);
+const PRESERVED_USER_COMMON_KEYS = ["custom", "smartName", "alias", "color", "icon", "desc"];
 const PROTECTED_DYNAMIC_PREFIXES = [
   "Custom.",
   "hidden.",
@@ -43,34 +53,105 @@ const PROTECTED_DYNAMIC_ROOTS = /* @__PURE__ */ new Set([
   "Information.18_HeatingCircuits",
   "Information.16_Efficiency.Live"
 ]);
+const PROTECTED_DYNAMIC_EXACT_IDS = /* @__PURE__ */ new Set([
+  ...import_stateMapping.DYNAMIC_STATE_SCHEMA.map((entry) => entry.path),
+  "Information.12_SystemInfo.modbus_status_json",
+  "Information.12_SystemInfo.notification_status_json"
+]);
+const OBSOLETE_MANAGER_OBJECT_IDS = [];
+const READONLY_NATIVE_PARAM_IDS = (() => {
+  const ids = /* @__PURE__ */ new Set();
+  for (const def of Object.values(import_stateMapping.STATE_MAPPING)) {
+    if (def.dataSource === "raw_parameter" && def.write !== true && def.luxWriteId && /^\d+$/.test(def.luxWriteId.trim())) {
+      const num = parseInt(def.luxWriteId.trim(), 10);
+      if (Number.isInteger(num) && num >= 0) {
+        ids.add(num);
+      }
+    }
+  }
+  return ids;
+})();
 function isProtectedDynamicId(localId) {
-  if (PROTECTED_DYNAMIC_ROOTS.has(localId)) {
+  if (PROTECTED_DYNAMIC_ROOTS.has(localId) || PROTECTED_DYNAMIC_EXACT_IDS.has(localId)) {
     return true;
   }
   return PROTECTED_DYNAMIC_PREFIXES.some((prefix) => localId.startsWith(prefix));
 }
-function parseCustomFactor(rawFactor) {
+function isNotFoundError(err) {
+  if (!err) {
+    return false;
+  }
+  const rec = err;
+  const code = typeof rec.code === "string" ? rec.code.toUpperCase() : "";
+  if (code === "ENOENT" || code === "NOT_FOUND") {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : typeof rec.message === "string" ? rec.message : typeof err === "string" ? err : "";
+  return /not exist|not found|does not exist|no such/i.test(msg);
+}
+function parseCustomFactorStrict(rawFactor) {
+  if (rawFactor === void 0 || rawFactor === null) {
+    return { ok: true, value: null };
+  }
   if (typeof rawFactor === "number") {
-    return isFinite(rawFactor) && rawFactor !== 0 ? rawFactor : 1;
+    if (!Number.isFinite(rawFactor) || rawFactor === 0) {
+      return { ok: false, error: `Invalid numeric factor '${String(rawFactor)}' (must be finite and non-zero).` };
+    }
+    return { ok: true, value: rawFactor };
   }
   if (typeof rawFactor !== "string") {
-    return 1;
+    return { ok: false, error: `Unsupported factor type '${typeof rawFactor}'.` };
   }
-  const cleaned = rawFactor.trim().replace(",", ".");
-  if (!cleaned) {
-    return 1;
+  const trimmed = rawFactor.trim();
+  if (trimmed === "") {
+    return { ok: true, value: null };
   }
-  if (cleaned.includes("/")) {
-    const [numStr, denStr] = cleaned.split("/");
-    const num = parseFloat(numStr);
-    const den = parseFloat(denStr);
-    if (isFinite(num) && isFinite(den) && num !== 0 && den !== 0) {
-      return num / den;
+  const normalized = trimmed.replace(/,/g, ".");
+  if (normalized.includes("/")) {
+    const parts = normalized.split("/");
+    if (parts.length !== 2) {
+      return {
+        ok: false,
+        error: `Invalid fraction '${trimmed}': only a single division 'a/b' is permitted.`
+      };
     }
-    return 1;
+    const numStr = parts[0].trim();
+    const denStr = parts[1].trim();
+    if (!STRICT_FACTOR_NUMBER_REGEX.test(numStr) || !STRICT_FACTOR_NUMBER_REGEX.test(denStr)) {
+      return {
+        ok: false,
+        error: `Invalid fraction '${trimmed}': numerator and denominator must be strict numbers.`
+      };
+    }
+    const num = Number(numStr);
+    const den = Number(denStr);
+    if (!Number.isFinite(num) || !Number.isFinite(den) || num === 0 || den === 0) {
+      return {
+        ok: false,
+        error: `Invalid fraction '${trimmed}': numerator and denominator must be finite and non-zero.`
+      };
+    }
+    const quotient = num / den;
+    if (!Number.isFinite(quotient) || quotient === 0) {
+      return { ok: false, error: `Fraction '${trimmed}' evaluates to an invalid factor.` };
+    }
+    return { ok: true, value: quotient };
   }
-  const parsed = parseFloat(cleaned);
-  return isFinite(parsed) && parsed !== 0 ? parsed : 1;
+  if (!STRICT_FACTOR_NUMBER_REGEX.test(normalized)) {
+    return {
+      ok: false,
+      error: `Invalid factor '${trimmed}': trailing characters or malformed number syntax are not allowed.`
+    };
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed === 0) {
+    return { ok: false, error: `Invalid factor '${trimmed}': must be finite and non-zero.` };
+  }
+  return { ok: true, value: parsed };
+}
+function parseCustomFactor(rawFactor) {
+  const parsed = parseCustomFactorStrict(rawFactor);
+  return parsed.ok ? parsed.value : null;
 }
 const CHAR_MAP = {
   \u00E4: "ae",
@@ -84,59 +165,170 @@ const CHAR_MAP = {
 function sanitizeName(name) {
   return name.replace(/[äöüÄÖÜß]/g, (match) => CHAR_MAP[match]).replace(/[^a-zA-Z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
 }
-function getValidatedCustomStates(rawCustomStates, options = {}) {
+function validateCustomStates(rawCustomStates, options = {}) {
   if (!Array.isArray(rawCustomStates)) {
-    return [];
+    return { valid: [], issues: [] };
   }
-  const result = [];
+  const valid = [];
+  const issues = [];
   const seenCustomIds = /* @__PURE__ */ new Map();
-  for (const entry of rawCustomStates) {
-    const custom = entry;
-    if (!custom || !custom.active || typeof custom.luxId !== "number" && typeof custom.luxId !== "string" || typeof custom.name !== "string" || !custom.name.trim()) {
+  const recordIssue = (issue) => {
+    issues.push(issue);
+    if (options.logWarnings) {
+      (0, import_logger.writeLog)(`[Custom] (${issue.field}) ${issue.message}`, "warn", options.adapter);
+    }
+  };
+  for (let index = 0; index < rawCustomStates.length; index++) {
+    const rawEntry = rawCustomStates[index];
+    if (!rawEntry || typeof rawEntry !== "object" || rawEntry.active !== true) {
       continue;
     }
-    const rawLuxId = String(custom.luxId).trim();
-    if (!/^\d+$/.test(rawLuxId)) {
+    const sourceRaw = typeof rawEntry.source === "string" ? rawEntry.source.trim() : "";
+    if (!ALLOWED_CUSTOM_SOURCES.has(sourceRaw)) {
+      recordIssue({
+        index,
+        field: `custom_states[${index}].source`,
+        severity: "error",
+        code: "INVALID_SOURCE",
+        message: `Invalid data source '${String(rawEntry.source)}' (expected 'parameter' or 'value'). Skipping entry.`
+      });
       continue;
     }
-    const luxId = Number(rawLuxId);
-    if (!Number.isSafeInteger(luxId)) {
+    const source = sourceRaw;
+    const typeRaw = typeof rawEntry.type === "string" ? rawEntry.type.trim() : "";
+    if (!ALLOWED_CUSTOM_TYPES.has(typeRaw)) {
+      recordIssue({
+        index,
+        field: `custom_states[${index}].type`,
+        severity: "error",
+        code: "INVALID_TYPE",
+        message: `Invalid datatype '${String(rawEntry.type)}' (expected 'number', 'boolean', 'datetime', or 'string'). Skipping entry.`
+      });
       continue;
     }
-    const sanitized = sanitizeName(custom.name);
+    const type = typeRaw;
+    const nameRaw = typeof rawEntry.name === "string" ? rawEntry.name.trim() : "";
+    if (!nameRaw) {
+      recordIssue({
+        index,
+        field: `custom_states[${index}].name`,
+        severity: "error",
+        code: "INVALID_NAME",
+        message: "Missing custom datapoint name. Skipping entry."
+      });
+      continue;
+    }
+    const sanitized = sanitizeName(nameRaw);
     if (!sanitized) {
-      if (options.logWarnings) {
-        (0, import_logger.writeLog)(
-          `[Custom] Skipping custom datapoint '${custom.name}' because sanitized ID is empty.`,
-          "warn",
-          options.adapter
-        );
-      }
+      recordIssue({
+        index,
+        field: `custom_states[${index}].name`,
+        severity: "error",
+        code: "INVALID_NAME",
+        message: `Custom datapoint name '${nameRaw}' resolves to an empty ID. Skipping entry.`
+      });
+      continue;
+    }
+    const rawLuxIdVal = rawEntry.luxId;
+    if (typeof rawLuxIdVal !== "number" && typeof rawLuxIdVal !== "string") {
+      recordIssue({
+        index,
+        field: `custom_states[${index}].luxId`,
+        severity: "error",
+        code: "INVALID_LUX_ID",
+        message: `Missing or non-numeric luxId for '${nameRaw}'. Skipping entry.`
+      });
+      continue;
+    }
+    const rawLuxIdStr = String(rawLuxIdVal).trim();
+    if (!/^\d+$/.test(rawLuxIdStr)) {
+      recordIssue({
+        index,
+        field: `custom_states[${index}].luxId`,
+        severity: "error",
+        code: "INVALID_LUX_ID",
+        message: `Invalid luxId '${rawLuxIdStr}' for '${nameRaw}' (must be a non-negative integer). Skipping entry.`
+      });
+      continue;
+    }
+    const luxId = Number(rawLuxIdStr);
+    if (!Number.isSafeInteger(luxId) || luxId < 0 || luxId > MAX_CUSTOM_LUX_ID) {
+      recordIssue({
+        index,
+        field: `custom_states[${index}].luxId`,
+        severity: "error",
+        code: "FORBIDDEN_REGISTER",
+        message: `Register ID ${luxId} for '${nameRaw}' is outside valid range (0..${MAX_CUSTOM_LUX_ID}). Skipping entry.`
+      });
+      continue;
+    }
+    if (source === "parameter" && FORBIDDEN_CUSTOM_PARAMETER_IDS.has(luxId)) {
+      recordIssue({
+        index,
+        field: `custom_states[${index}].luxId`,
+        severity: "error",
+        code: "FORBIDDEN_REGISTER",
+        message: `Register ID ${luxId} for '${nameRaw}' is a reserved Luxtronik TCP command and cannot be used as a custom parameter. Skipping entry.`
+      });
+      continue;
+    }
+    const factorResult = parseCustomFactorStrict(rawEntry.factor);
+    if (!factorResult.ok) {
+      recordIssue({
+        index,
+        field: `custom_states[${index}].factor`,
+        severity: "error",
+        code: "INVALID_FACTOR",
+        message: `Skipping '${nameRaw}': ${factorResult.error}`
+      });
       continue;
     }
     const stateId = `Custom.${sanitized}`;
     const prevName = seenCustomIds.get(stateId);
     if (prevName !== void 0) {
-      if (options.logWarnings) {
-        (0, import_logger.writeLog)(
-          `[Custom] Naming collision detected: '${custom.name}' and '${prevName}' both resolve to '${stateId}'. Skipping duplicate entry!`,
-          "warn",
-          options.adapter
-        );
-      }
+      recordIssue({
+        index,
+        field: `custom_states[${index}].name`,
+        severity: "error",
+        code: "NAME_COLLISION",
+        message: `Naming collision detected: '${nameRaw}' and '${prevName}' both resolve to '${stateId}'. Skipping duplicate entry.`
+      });
       continue;
     }
-    seenCustomIds.set(stateId, custom.name);
-    const parsedFactor = custom.factor !== void 0 && custom.factor !== null && custom.factor !== "" ? parseCustomFactor(custom.factor) : null;
-    result.push({
-      config: custom,
+    seenCustomIds.set(stateId, nameRaw);
+    let isWritable = source === "parameter";
+    if (isWritable && READONLY_NATIVE_PARAM_IDS.has(luxId)) {
+      isWritable = false;
+      recordIssue({
+        index,
+        field: `custom_states[${index}].luxId`,
+        severity: "warning",
+        code: "READONLY_PARAMETER_FORCED",
+        message: `Parameter P${luxId} ('${nameRaw}') is a known read-only counter/system parameter; forcing read-only mode.`
+      });
+    }
+    const normalizedConfig = {
+      active: true,
+      luxId,
+      name: nameRaw,
+      source,
+      type,
+      factor: rawEntry.factor,
+      unit: typeof rawEntry.unit === "string" ? rawEntry.unit : ""
+    };
+    valid.push({
+      config: normalizedConfig,
       sanitized,
       stateId,
       luxId,
-      parsedFactor
+      parsedFactor: factorResult.value,
+      isWritable
     });
   }
-  return result;
+  return { valid, issues };
+}
+function getValidatedCustomStates(rawCustomStates, options = {}) {
+  return validateCustomStates(rawCustomStates, options).valid;
 }
 const PREFIX_MAPPING = [
   ["HZ_MoSo_", "sync_heatingOperationTimerTableWeek"],
@@ -174,15 +366,16 @@ function isStateEnabled(key, definition, config, visibilities = []) {
   if (definition.required) {
     return true;
   }
+  const isExplicitFalse = (val) => val === false || typeof val === "string" && val === "false";
   const parts = definition.folder.split(".");
   const mainCategory = parts.length > 1 ? `${parts[0]}.${parts[1]}` : parts[0];
   const catId = mainCategory.replace(/[^a-zA-Z0-9]/g, "_").toLowerCase();
   const masterKey = `sync_category_${catId}`;
-  if (Object.prototype.hasOwnProperty.call(config, masterKey) && (config[masterKey] === false || String(config[masterKey]) === "false")) {
+  if (Object.prototype.hasOwnProperty.call(config, masterKey) && isExplicitFalse(config[masterKey])) {
     return false;
   }
   const configKey = `sync_${key}`;
-  if (Object.prototype.hasOwnProperty.call(config, configKey) && (config[configKey] === false || String(config[configKey]) === "false")) {
+  if (Object.prototype.hasOwnProperty.call(config, configKey) && isExplicitFalse(config[configKey])) {
     return false;
   }
   for (const [prefix, mapKey] of PREFIX_MAPPING) {
@@ -207,9 +400,68 @@ function isStateEnabled(key, definition, config, visibilities = []) {
   }
   return true;
 }
+async function deleteStateAndObjectConfirmed(adapter, localId) {
+  try {
+    await adapter.delStateAsync(localId);
+  } catch (stateErr) {
+    if (!isNotFoundError(stateErr)) {
+      const msg = stateErr instanceof Error ? stateErr.message : String(stateErr);
+      (0, import_logger.writeLog)(`[ObjectManager] Failed to delete state value for '${localId}': ${msg}`, "warn", adapter);
+    }
+  }
+  try {
+    await adapter.delObjectAsync(localId);
+    return true;
+  } catch (objErr) {
+    if (isNotFoundError(objErr)) {
+      return true;
+    }
+    const msg = objErr instanceof Error ? objErr.message : String(objErr);
+    (0, import_logger.writeLog)(
+      `[ObjectManager] DB object deletion failed for '${localId}' (kept in cache): ${msg}`,
+      "error",
+      adapter
+    );
+    return false;
+  }
+}
+async function deleteObjectConfirmed(adapter, localId) {
+  try {
+    await adapter.delObjectAsync(localId);
+    return true;
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      return true;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    (0, import_logger.writeLog)(
+      `[ObjectManager] Failed to delete folder '${localId}' from DB (kept in cache): ${msg}`,
+      "error",
+      adapter
+    );
+    return false;
+  }
+}
+async function safeExtendObject(adapter, stateId, patch) {
+  if (typeof adapter.extendObjectAsync === "function") {
+    await adapter.extendObjectAsync(stateId, patch);
+  } else {
+    await Promise.resolve(adapter.extendObject(stateId, patch));
+  }
+}
+function mergeCommonPreservingUserMetadata(existingCommon, targetCommon) {
+  const merged = { ...targetCommon };
+  for (const key of PRESERVED_USER_COMMON_KEYS) {
+    if (existingCommon[key] !== void 0) {
+      merged[key] = existingCommon[key];
+    }
+  }
+  return merged;
+}
 async function cleanupStates(adapter, cachedObjects) {
   const config = adapter.config;
   const activeStateIds = /* @__PURE__ */ new Set();
+  const result = { deleted: 0, failed: 0, skippedProtected: 0 };
   for (const [key, definition] of Object.entries(import_stateMapping.STATE_MAPPING)) {
     if (isStateEnabled(key, definition, config, adapter.currentVisibilities || [])) {
       activeStateIds.add(`${definition.folder}.${key}`);
@@ -217,39 +469,73 @@ async function cleanupStates(adapter, cachedObjects) {
   }
   try {
     const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
-    let deletedCount = 0;
     for (const fullId in objects) {
       const obj = objects[fullId];
       if (obj && obj.type === "state") {
         const localId = fullId.replace(`${adapter.namespace}.`, "");
         if (isProtectedDynamicId(localId)) {
+          result.skippedProtected++;
           continue;
         }
         if (!activeStateIds.has(localId)) {
-          try {
-            await adapter.delStateAsync(localId);
-          } catch {
+          const deletedOk = await deleteStateAndObjectConfirmed(adapter, localId);
+          if (deletedOk) {
+            delete objects[fullId];
+            adapter.createdStates.delete(localId);
+            (0, import_logger.writeLog)(`Datapoint '${localId}' rigorously removed.`, "debug", adapter);
+            result.deleted++;
+          } else {
+            result.failed++;
           }
-          try {
-            await adapter.delObjectAsync(localId);
-          } catch {
-          }
-          delete objects[fullId];
-          adapter.createdStates.delete(localId);
-          (0, import_logger.writeLog)(`Datapoint '${localId}' rigorously removed.`, "debug", adapter);
-          deletedCount++;
         }
       }
     }
-    if (deletedCount > 0) {
-      (0, import_logger.writeLog)(`${deletedCount} old datapoints cleaned up.`, "info", adapter);
+    if (result.deleted > 0) {
+      (0, import_logger.writeLog)(`${result.deleted} old datapoints cleaned up.`, "info", adapter);
+    }
+    if (result.failed > 0) {
+      (0, import_logger.writeLog)(`${result.failed} old datapoints could not be deleted from DB.`, "warn", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Error cleaning up old datapoints: ${msg}`, "error", adapter);
   }
+  return result;
+}
+async function migrateObsoleteManagerObjects(adapter, cachedObjects, obsoleteIds = OBSOLETE_MANAGER_OBJECT_IDS) {
+  const result = { deleted: 0, failed: 0, skippedProtected: 0 };
+  if (obsoleteIds.length === 0) {
+    return result;
+  }
+  try {
+    const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
+    for (const localId of obsoleteIds) {
+      if (!localId || PROTECTED_DYNAMIC_EXACT_IDS.has(localId)) {
+        result.skippedProtected++;
+        continue;
+      }
+      const fullId = `${adapter.namespace}.${localId}`;
+      if (!objects[fullId]) {
+        continue;
+      }
+      const deletedOk = await deleteStateAndObjectConfirmed(adapter, localId);
+      if (deletedOk) {
+        delete objects[fullId];
+        adapter.createdStates.delete(localId);
+        (0, import_logger.writeLog)(`[Migration] Obsolete manager object '${localId}' removed.`, "info", adapter);
+        result.deleted++;
+      } else {
+        result.failed++;
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    (0, import_logger.writeLog)(`[Migration] Error migrating obsolete manager objects: ${msg}`, "error", adapter);
+  }
+  return result;
 }
 async function cleanupEmptyFolders(adapter, cachedObjects) {
+  const result = { deleted: 0, failed: 0, skippedProtected: 0 };
   try {
     const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
     const folderIds = Object.keys(objects).filter((id) => {
@@ -258,41 +544,43 @@ async function cleanupEmptyFolders(adapter, cachedObjects) {
       return type === "channel" || type === "folder" || type === "device";
     });
     folderIds.sort((a, b) => b.length - a.length);
-    let deletedCount = 0;
     for (const fullId of folderIds) {
       if (fullId === adapter.namespace) {
         continue;
       }
       const localId = fullId.replace(`${adapter.namespace}.`, "");
       if (isProtectedDynamicId(localId)) {
+        result.skippedProtected++;
         continue;
       }
       const prefix = `${fullId}.`;
       const hasChildren = Object.keys(objects).some((id) => id.startsWith(prefix));
       if (!hasChildren) {
-        try {
-          await adapter.delObjectAsync(localId);
-        } catch {
+        const deletedOk = await deleteObjectConfirmed(adapter, localId);
+        if (deletedOk) {
+          delete objects[fullId];
+          (0, import_logger.writeLog)(`Empty folder '${localId}' cleaned up.`, "debug", adapter);
+          result.deleted++;
+        } else {
+          result.failed++;
         }
-        delete objects[fullId];
-        (0, import_logger.writeLog)(`Empty folder '${localId}' cleaned up.`, "debug", adapter);
-        deletedCount++;
       }
     }
-    if (deletedCount > 0) {
-      (0, import_logger.writeLog)(`${deletedCount} empty folders removed from object tree.`, "info", adapter);
+    if (result.deleted > 0) {
+      (0, import_logger.writeLog)(`${result.deleted} empty folders removed from object tree.`, "info", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Error cleaning up empty folders: ${msg}`, "error", adapter);
   }
+  return result;
 }
 async function cleanupCustomStates(adapter, cachedObjects) {
   const validated = getValidatedCustomStates(adapter.config.custom_states);
   const activeIds = new Set(validated.map((v) => v.stateId));
+  const result = { deleted: 0, failed: 0, skippedProtected: 0 };
   try {
     const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
-    let deletedCount = 0;
     for (const id in objects) {
       if (id.startsWith(`${adapter.namespace}.Custom.`)) {
         const shortId = id.replace(`${adapter.namespace}.`, "");
@@ -300,30 +588,32 @@ async function cleanupCustomStates(adapter, cachedObjects) {
           continue;
         }
         if (!activeIds.has(shortId)) {
-          try {
-            await adapter.delStateAsync(shortId);
-          } catch {
+          const deletedOk = await deleteStateAndObjectConfirmed(adapter, shortId);
+          if (deletedOk) {
+            delete objects[id];
+            adapter.createdStates.delete(shortId);
+            (0, import_logger.writeLog)(`Custom datapoint '${shortId}' removed.`, "debug", adapter);
+            result.deleted++;
+          } else {
+            result.failed++;
           }
-          try {
-            await adapter.delObjectAsync(shortId);
-          } catch {
-          }
-          delete objects[id];
-          adapter.createdStates.delete(shortId);
-          (0, import_logger.writeLog)(`Custom datapoint '${shortId}' removed.`, "debug", adapter);
-          deletedCount++;
         }
       }
     }
-    if (deletedCount > 0) {
-      (0, import_logger.writeLog)(`${deletedCount} custom values cleaned up.`, "info", adapter);
+    if (result.deleted > 0) {
+      (0, import_logger.writeLog)(`${result.deleted} custom values cleaned up.`, "info", adapter);
+    }
+    if (result.failed > 0) {
+      (0, import_logger.writeLog)(`${result.failed} custom values could not be deleted from DB.`, "warn", adapter);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Error cleaning up custom values: ${msg}`, "error", adapter);
   }
+  return result;
 }
 async function ensureAllObjectsExist(adapter, cachedObjects) {
+  var _a;
   const config = adapter.config;
   const lang = config.language === "de" ? "de" : "en";
   try {
@@ -340,14 +630,12 @@ async function ensureAllObjectsExist(adapter, cachedObjects) {
       }
       const stateId = `${definition.folder}.${key}`;
       const fullId = `${adapter.namespace}.${stateId}`;
-      let targetType = definition.type === "json" ? "string" : definition.type;
-      if (definition.role && ["value.datetime", "value.time", "date"].includes(definition.role)) {
-        targetType = "string";
-      }
-      let resolvedStates = void 0;
+      const targetType = definition.type === "json" ? "string" : definition.type;
+      let resolvedStates;
       if (definition.states) {
         if ("en" in definition.states || "de" in definition.states) {
-          resolvedStates = definition.states[lang] || definition.states.en;
+          const localized = definition.states;
+          resolvedStates = (_a = localized[lang]) != null ? _a : localized.en;
         } else {
           resolvedStates = definition.states;
         }
@@ -366,7 +654,15 @@ async function ensureAllObjectsExist(adapter, cachedObjects) {
           };
         }
       }
-      const isWritableState = Boolean(definition.write || isModbusEnabled);
+      const capability = (0, import_stateMapping.resolveStateCapability)(definition);
+      let isWritableState = false;
+      if (definition.write === true && definition.isDerivedJson !== true) {
+        if (capability === "modbus_only") {
+          isWritableState = isModbusEnabled;
+        } else {
+          isWritableState = true;
+        }
+      }
       const commonDef = {
         name: finalName,
         type: targetType,
@@ -374,9 +670,9 @@ async function ensureAllObjectsExist(adapter, cachedObjects) {
         unit: definition.unit || "",
         read: definition.role === "button" ? false : true,
         write: isWritableState,
-        min: definition.min,
-        max: definition.max,
-        states: resolvedStates
+        ...definition.min !== void 0 ? { min: definition.min } : {},
+        ...definition.max !== void 0 ? { max: definition.max } : {},
+        ...resolvedStates !== void 0 ? { states: resolvedStates } : {}
       };
       const existingObj = existingObjects[fullId];
       if (!existingObj) {
@@ -402,15 +698,17 @@ async function ensureAllObjectsExist(adapter, cachedObjects) {
         await adapter.setObjectNotExistsAsync(stateId, stateObj);
         existingObjects[fullId] = { ...stateObj, _id: fullId };
       } else {
-        let needsUpdate = false;
-        const existingCommon = existingObj.common;
-        if (existingCommon.type !== targetType || existingCommon.role !== definition.role || (existingCommon.unit || "") !== (definition.unit || "") || JSON.stringify(existingCommon.name) !== JSON.stringify(commonDef.name) || existingCommon.read !== commonDef.read || existingCommon.write !== isWritableState || existingCommon.min !== definition.min || existingCommon.max !== definition.max || JSON.stringify(existingCommon.states) !== JSON.stringify(resolvedStates)) {
-          needsUpdate = true;
-        }
+        const existingCommon = existingObj.common || {};
+        const needsUpdate = existingCommon.type !== targetType || existingCommon.role !== definition.role || (typeof existingCommon.unit === "string" ? existingCommon.unit : "") !== (definition.unit || "") || JSON.stringify(existingCommon.name) !== JSON.stringify(commonDef.name) || existingCommon.read !== commonDef.read || existingCommon.write !== isWritableState || existingCommon.min !== definition.min || existingCommon.max !== definition.max || JSON.stringify(existingCommon.states) !== JSON.stringify(resolvedStates);
         if (needsUpdate) {
-          await adapter.extendObject(stateId, { type: "state", common: commonDef });
-          existingObj.common = { ...existingObj.common, ...commonDef };
-          (0, import_logger.writeLog)(`Properties of '${stateId}' synchronized (Repair).`, "debug", adapter);
+          const mergedCommon = mergeCommonPreservingUserMetadata(existingCommon, commonDef);
+          await safeExtendObject(adapter, stateId, { type: "state", common: mergedCommon });
+          existingObj.common = { ...existingObj.common, ...mergedCommon };
+          (0, import_logger.writeLog)(
+            `Properties of '${stateId}' synchronized (Repair, user metadata preserved).`,
+            "debug",
+            adapter
+          );
         }
       }
       if (isWritableState) {
@@ -454,11 +752,10 @@ async function ensureCustomObjectsExist(adapter, cachedObjects) {
     }
   }
   for (const entry of validatedStates) {
-    const { config: custom, stateId, luxId, parsedFactor } = entry;
+    const { config: custom, stateId, luxId, parsedFactor, isWritable } = entry;
     const fullId = `${adapter.namespace}.${stateId}`;
     let role = "state";
     const targetType = custom.type === "datetime" ? "string" : custom.type;
-    const isWritable = custom.source === "parameter";
     if (custom.type === "number") {
       role = "value";
     } else if (custom.type === "string") {
@@ -468,22 +765,24 @@ async function ensureCustomObjectsExist(adapter, cachedObjects) {
     } else if (custom.type === "datetime") {
       role = "value.time";
     }
+    const targetCommon = {
+      name: custom.name,
+      type: targetType,
+      role,
+      unit: custom.unit || "",
+      read: true,
+      write: isWritable
+    };
+    const targetNative = {
+      luxId,
+      source: custom.source,
+      factor: parsedFactor,
+      customType: custom.type
+    };
     const objDef = {
       type: "state",
-      common: {
-        name: custom.name,
-        type: targetType,
-        role,
-        unit: custom.unit || "",
-        read: true,
-        write: isWritable
-      },
-      native: {
-        luxId,
-        source: custom.source,
-        factor: parsedFactor,
-        customType: custom.type
-      }
+      common: targetCommon,
+      native: targetNative
     };
     const existingObj = existingObjects[fullId];
     if (!existingObj) {
@@ -492,12 +791,13 @@ async function ensureCustomObjectsExist(adapter, cachedObjects) {
     } else {
       const exCommon = existingObj.common || {};
       const exNative = existingObj.native || {};
-      const needsUpdate = exCommon.name !== objDef.common.name || exCommon.type !== objDef.common.type || exCommon.role !== objDef.common.role || (exCommon.unit || "") !== objDef.common.unit || exCommon.read !== objDef.common.read || exCommon.write !== objDef.common.write || exNative.luxId !== objDef.native.luxId || exNative.source !== objDef.native.source || exNative.factor !== objDef.native.factor || exNative.customType !== objDef.native.customType;
+      const needsUpdate = exCommon.name !== targetCommon.name || exCommon.type !== targetCommon.type || exCommon.role !== targetCommon.role || (typeof exCommon.unit === "string" ? exCommon.unit : "") !== targetCommon.unit || exCommon.read !== targetCommon.read || exCommon.write !== targetCommon.write || exNative.luxId !== targetNative.luxId || exNative.source !== targetNative.source || exNative.factor !== targetNative.factor || exNative.customType !== targetNative.customType;
       if (needsUpdate) {
-        await adapter.extendObject(stateId, { common: objDef.common, native: objDef.native });
-        existingObj.common = { ...existingObj.common, ...objDef.common };
-        existingObj.native = { ...existingObj.native, ...objDef.native };
-        (0, import_logger.writeLog)(`[Custom] Properties of '${stateId}' updated.`, "debug", adapter);
+        const mergedCommon = mergeCommonPreservingUserMetadata(exCommon, targetCommon);
+        await safeExtendObject(adapter, stateId, { common: mergedCommon, native: targetNative });
+        existingObj.common = { ...existingObj.common, ...mergedCommon };
+        existingObj.native = { ...existingObj.native, ...targetNative };
+        (0, import_logger.writeLog)(`[Custom] Properties of '${stateId}' updated (user metadata preserved).`, "debug", adapter);
       }
     }
     adapter.createdStates.add(stateId);
@@ -514,8 +814,12 @@ async function ensureCustomObjectsExist(adapter, cachedObjects) {
   ensureAllObjectsExist,
   ensureCustomObjectsExist,
   getValidatedCustomStates,
+  isProtectedDynamicId,
   isStateEnabled,
+  migrateObsoleteManagerObjects,
   parseCustomFactor,
-  sanitizeName
+  parseCustomFactorStrict,
+  sanitizeName,
+  validateCustomStates
 });
 //# sourceMappingURL=objectManager.js.map
