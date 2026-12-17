@@ -262,7 +262,7 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 							invalid = true;
 						}
 					} else if (entry && typeof entry === 'object') {
-						const obj = /** @type {Record<string, unknown>} */ (entry);
+						const obj = entry;
 						const s = obj.on ?? obj.start ?? obj.from ?? obj.von ?? obj.Start;
 						const e = obj.off ?? obj.end ?? obj.to ?? obj.bis ?? obj.End ?? obj.Ende;
 						addPair(s, e);
@@ -272,7 +272,7 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 				}
 			}
 		} else if (data && typeof data === 'object') {
-			const obj = /** @type {Record<string, unknown>} */ (data);
+			const obj = data;
 			const keys = Object.keys(obj);
 			let matchedSlot = false;
 			for (let i = 1; i <= 5; i++) {
@@ -316,7 +316,7 @@ class LuxtronikScheduleRadar extends LuxtronikBaseCard {
 				merged.push([cur[0], cur[1]]);
 			}
 		}
-		return /** @type {Array<[number, number]>} */ (merged);
+		return merged;
 	}
 
 	/**

@@ -1,18 +1,30 @@
 /**
  * <luxtronik-cop-cockpit>
- * Moderne COP-, EER-, JAZ- & Kosten-Übersicht (zeitgewichtete Stromkosten, ct/kWh Wärme,
- * Vergleich Heizen vs. Warmwasser) für `@iobroker/web-components`.
+ * V2-Effizienz-, COP-/EER-, JAZ- & Kosten-Übersicht für `@iobroker/web-components`.
+ * Nutzt `live_quality_json` für gemessene vs. geschätzte Leistung inkl. Messfenster,
+ * schaltet auf schmalen Kacheln automatisch auf eine kompakte Einzelzeitraum-Ansicht um
+ * und unterstützt negative Strompreise, Fallback-Tarife sowie Kühlbetrieb (EER / Kälte).
  */
-import { LuxtronikBaseCard } from './luxtronik-base.js';
+import {
+	LUX_COLORS,
+	LUX_DESIGN_STYLES,
+	LuxtronikBaseCard,
+	luxAgeText,
+	luxBadge,
+	luxEsc,
+	luxFmt,
+	luxIcon,
+	luxPower,
+} from './luxtronik-base.js';
 
 const MATRIX_ROWS = [
-	{ key: 'total', label: 'Gesamt', icon: '⚡', color: '#22c55e', isWater: false, optional: false },
-	{ key: 'heating', label: 'Heizen', icon: '🔥', color: '#f97316', isWater: false, optional: false },
-	{ key: 'water', label: 'Warmwasser', icon: '💧', color: '#3b82f6', isWater: true, optional: false },
-	{ key: 'cooling', label: 'Kühlen (EER)', icon: '❄️', color: '#38bdf8', isWater: false, optional: true },
+	{ key: 'total', label: 'Gesamt', color: LUX_COLORS.emerald, isWater: false, optional: false },
+	{ key: 'heating', label: 'Heizen', color: LUX_COLORS.heat, isWater: false, optional: false },
+	{ key: 'water', label: 'Warmwasser', color: LUX_COLORS.water, isWater: true, optional: false },
+	{ key: 'cooling', label: 'Kühlen (EER)', color: LUX_COLORS.defrost, isWater: false, optional: true },
 ];
 
-const MATRIX_COLS = [
+const PERIODS = [
 	{ key: 'today', label: 'Heute' },
 	{ key: '7d', label: '7 Tage' },
 	{ key: 'month', label: 'Monat' },
@@ -20,8 +32,14 @@ const MATRIX_COLS = [
 ];
 
 class LuxtronikCopCockpit extends LuxtronikBaseCard {
+	static get defaultAccent() {
+		return 'blue';
+	}
+
 	static get stateMap() {
 		return {
+			connected: 'info.connection',
+			lastUpdate: 'info.lastUpdate',
 			total_today: 'Information.16_Efficiency.Total.cop_total_today',
 			total_7d: 'Information.16_Efficiency.Total.cop_total_7d',
 			total_month: 'Information.16_Efficiency.Total.cop_total_month',
@@ -41,6 +59,7 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 			liveThermalPower: 'Information.16_Efficiency.Live.live_thermal_power',
 			liveElectricalPower: 'Information.16_Efficiency.Live.live_electrical_power',
 			liveCop: 'Information.16_Efficiency.Live.live_cop',
+			liveQualityJson: 'Information.16_Efficiency.Live.live_quality_json',
 			lifetimeJaz: 'Information.16_Efficiency.Live.lifetime_jaz',
 			costSummaryJson: 'Information.16_Efficiency.Costs.cost_summary_json',
 			energyCooling: 'Information.13_Cooling.energy_cooling',
@@ -55,561 +74,962 @@ class LuxtronikCopCockpit extends LuxtronikBaseCard {
 		};
 	}
 
-	_copColor(val, isWater) {
+	constructor() {
+		super();
+		this._activePeriod = 'today';
+		this._freshnessTimer = null;
+	}
+
+	connectedCallback() {
+		super.connectedCallback();
+		if (this._freshnessTimer) {
+			globalThis.clearInterval(this._freshnessTimer);
+		}
+		this._freshnessTimer = globalThis.setInterval(() => {
+			if (this._connected && this._rendered) {
+				this._scheduleUpdate();
+			}
+		}, 15000);
+	}
+
+	disconnectedCallback() {
+		if (this._freshnessTimer) {
+			globalThis.clearInterval(this._freshnessTimer);
+			this._freshnessTimer = null;
+		}
+		super.disconnectedCallback();
+	}
+
+	/**
+	 * Parst einen Zeitstempel (`info.lastUpdate` oder JSON-Timestamp) in Millisekunden.
+	 *
+	 * @param {unknown} raw - Zeitstempel-Rohwert.
+	 * @returns {number | null} Unix-Zeitstempel in ms oder null.
+	 */
+	_parseTimestampMs(raw) {
+		if (raw === null || raw === undefined || raw === '') {
+			return null;
+		}
+		if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+			return raw < 1e12 ? raw * 1000 : raw;
+		}
+		const text = String(raw).trim();
+		if (/^\d+$/.test(text)) {
+			const n = Number(text);
+			return Number.isFinite(n) && n > 0 ? (n < 1e12 ? n * 1000 : n) : null;
+		}
+		const parsed = Date.parse(text);
+		return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+	}
+
+	/**
+	 * Liefert Farbe und Klartext-Einordnung für einen COP-/EER-Wert (Zugänglichkeit nicht allein über Farben).
+	 *
+	 * @param {number | null} val - COP/EER-Wert.
+	 * @param {boolean} isWater - True für Warmwasser-Skala.
+	 * @returns {{ color: string, rating: string }} Balkenfarbe und Textbewertung.
+	 */
+	_evaluateCop(val, isWater) {
 		if (val === null || val <= 0) {
-			return 'rgba(148, 163, 184, 0.35)';
+			return { color: 'transparent', rating: 'keine Daten' };
 		}
 		if (isWater) {
 			if (val < 2.0) {
-				return '#ef4444';
+				return { color: LUX_COLORS.bad, rating: 'niedrig' };
 			}
 			if (val < 2.6) {
-				return '#f59e0b';
+				return { color: LUX_COLORS.heat, rating: 'mittel' };
 			}
 			if (val < 3.3) {
-				return '#22c55e';
+				return { color: LUX_COLORS.emerald, rating: 'gut' };
 			}
-			return '#06b6d4';
+			return { color: LUX_COLORS.defrost, rating: 'sehr gut' };
 		}
 		if (val < 2.5) {
-			return '#ef4444';
+			return { color: LUX_COLORS.bad, rating: 'niedrig' };
 		}
 		if (val < 3.4) {
-			return '#f59e0b';
+			return { color: LUX_COLORS.heat, rating: 'mittel' };
 		}
 		if (val < 4.3) {
-			return '#22c55e';
+			return { color: LUX_COLORS.emerald, rating: 'gut' };
 		}
-		return '#06b6d4';
+		return { color: LUX_COLORS.defrost, rating: 'sehr gut' };
 	}
 
+	/**
+	 * Formatiert Euro-Beträge inkl. sauberem Vorzeichen für negative Kosten/Vergütungen.
+	 *
+	 * @param {unknown} val - Betrag in EUR.
+	 * @returns {string} Formatierter Betrag oder Gedankenstrich.
+	 */
 	_fmtEur(val) {
 		const n = this._toNum(val);
 		if (n === null) {
-			return '–';
+			return '\u2013';
 		}
-		return `${n.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+		const sign = n < 0 ? '\u2212' : '';
+		return `${sign}${luxFmt(Math.abs(n), 2, '€')}`;
 	}
 
+	/**
+	 * Formatiert ct/kWh-Preise inkl. negativer Börsenpreise.
+	 *
+	 * @param {unknown} val - Preis in ct/kWh.
+	 * @returns {string} Formatierter Preis oder Gedankenstrich.
+	 */
 	_fmtCt(val) {
 		const n = this._toNum(val);
 		if (n === null) {
-			return '–';
+			return '\u2013';
 		}
-		return `${n.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ct/kWh`;
+		const sign = n < 0 ? '\u2212' : '';
+		return `${sign}${luxFmt(Math.abs(n), 1, 'ct/kWh')}`;
+	}
+
+	/**
+	 * Liest Qualitäts- und Messfenster-Informationen aus `live_quality_json`.
+	 *
+	 * @returns {{
+	 *   hasJson: boolean,
+	 *   thermalEstimated: boolean,
+	 *   electricalEstimated: boolean,
+	 *   windowSec: number | null,
+	 *   methodLabel: string,
+	 *   measurementStart: string,
+	 *   quality: string
+	 * }} Geparste Live-Qualität.
+	 */
+	_readLiveQuality() {
+		const meta = this._getStateMeta('liveQualityJson', { staleAfterSec: 0 });
+		const parsed = meta.isMissing || meta.isError ? null : this._parseJson(meta.confirmedVal, null);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			return {
+				hasJson: false,
+				thermalEstimated: false,
+				electricalEstimated: false,
+				windowSec: null,
+				methodLabel: 'Live-Messung',
+				measurementStart: '',
+				quality: meta.isError ? 'error' : 'confirmed',
+			};
+		}
+
+		const obj = parsed;
+		const thSrc = String(obj.thermalSource || obj.thermalMethod || obj.thermal_source || '').toLowerCase();
+		const elSrc = String(obj.electricalSource || obj.electricalMethod || obj.electrical_source || '').toLowerCase();
+
+		const thermalEstimated =
+			obj.thermalEstimated === true ||
+			obj.isEstimated === true ||
+			obj.estimated === true ||
+			thSrc.includes('est') ||
+			thSrc.includes('approx') ||
+			thSrc.includes('delta') ||
+			thSrc.includes('schätz') ||
+			thSrc.includes('hydraulic');
+
+		const electricalEstimated =
+			obj.electricalEstimated === true ||
+			elSrc.includes('est') ||
+			elSrc.includes('approx') ||
+			elSrc.includes('delta') ||
+			elSrc.includes('schätz');
+
+		const windowSec =
+			this._toNum(obj.windowSec) ??
+			this._toNum(obj.sampleWindowSec) ??
+			this._toNum(obj.measurementWindowSec) ??
+			this._toNum(obj.window_sec);
+
+		const startTs = this._parseTimestampMs(
+			obj.jazStartTs ?? obj.measurementStartTs ?? obj.startedAt ?? obj.sinceTs ?? obj.since,
+		);
+		const measurementStart = startTs
+			? new Date(startTs).toLocaleDateString('de-DE')
+			: typeof obj.measurementStart === 'string'
+				? obj.measurementStart.trim()
+				: '';
+
+		const isEstimated = thermalEstimated || electricalEstimated;
+		const winSuffix = windowSec !== null && windowSec > 0 ? ` · Fenster ${Math.round(windowSec)} s` : '';
+		const methodLabel = `${isEstimated ? 'Geschätzt' : 'Gemessen'}${winSuffix}`;
+
+		return {
+			hasJson: true,
+			thermalEstimated,
+			electricalEstimated,
+			windowSec,
+			methodLabel,
+			measurementStart,
+			quality: isEstimated ? 'estimated' : 'confirmed',
+		};
 	}
 
 	_renderBase() {
-		const headerCols = MATRIX_COLS.map(c => `<div class="col-head">${c.label}</div>`).join('');
-		const rowCards = MATRIX_ROWS.map(row => {
-			const cells = MATRIX_COLS.map(col => {
+		const periodButtons = PERIODS.map(
+			p => `<button type="button" data-period="${p.key}" aria-pressed="${p.key === 'today'}">${p.label}</button>`,
+		).join('');
+
+		const matrixHeads = PERIODS.map(
+			p => `<div class="cop-col-head" data-ref="colHead_${p.key}">${p.label}</div>`,
+		).join('');
+
+		const matrixRowsHtml = MATRIX_ROWS.map(row => {
+			const cells = PERIODS.map(col => {
 				const id = `${row.key}_${col.key}`;
 				return `
-					<div class="cell">
-						<div class="cell-val" data-ref="val_${id}">–</div>
-						<div class="bar-track"><div class="bar-fill" data-ref="bar_${id}"></div></div>
+					<div class="cop-cell" data-ref="cell_${id}">
+						<strong class="cop-cell-val" data-ref="val_${id}">\u2013</strong>
+						<div class="cop-bar-track"><i data-ref="bar_${id}"></i></div>
 					</div>
 				`;
 			}).join('');
-			const cls = row.optional ? 'row-card hidden' : 'row-card';
 			return `
-				<div class="${cls}" data-ref="row_${row.key}" style="--row-accent:${row.color}">
-					<div class="row-label">
-						<span class="row-icon">${row.icon}</span>
-						<span>${row.label}</span>
+				<div class="cop-matrix-row${row.optional ? ' hidden' : ''}" data-ref="mrow_${row.key}">
+					<div class="cop-row-label">
+						<i class="lux-swatch" style="background:${row.color}"></i>
+						<span>${luxEsc(row.label)}</span>
 					</div>
 					${cells}
 				</div>
 			`;
 		}).join('');
 
+		const compactRowsHtml = MATRIX_ROWS.map(
+			row => `
+				<div class="cop-compact-item${row.optional ? ' hidden' : ''}" data-ref="crow_${row.key}">
+					<div class="lux-split">
+						<span class="cop-row-label">
+							<i class="lux-swatch" style="background:${row.color}"></i>
+							<span>${luxEsc(row.label)}</span>
+						</span>
+						<span class="cop-compact-right">
+							<strong data-ref="cval_${row.key}">\u2013</strong>
+							<span class="lux-tiny lux-muted" data-ref="crating_${row.key}"></span>
+						</span>
+					</div>
+					<div class="cop-bar-track"><i data-ref="cbar_${row.key}"></i></div>
+				</div>
+			`,
+		).join('');
+
 		const tpl = document.createElement('template');
 		tpl.innerHTML = `
 			<style>
-				:host {
-					--lux-surface: rgba(127, 127, 127, 0.11);
-					--lux-surface-soft: rgba(127, 127, 127, 0.07);
-					--lux-border: rgba(127, 127, 127, 0.22);
-					--lux-pv: #eab308;
-					--lux-ok: #22c55e;
-					--lux-cool: #38bdf8;
-					--lux-hz: #f97316;
-					--lux-ww: #3b82f6;
-					display: block;
-					width: 100%;
-					height: 100%;
-					box-sizing: border-box;
-					font-family: inherit;
-					color: inherit;
+				${LUX_DESIGN_STYLES}
+
+				.cop-toolbar {
+					margin-bottom: 14px;
 				}
 
-				.card {
-					width: 100%;
-					height: 100%;
-					box-sizing: border-box;
-					display: flex;
-					flex-direction: column;
-					gap: 10px;
-					padding: 12px;
-					overflow: auto;
-				}
-
-				.header {
-					display: flex;
-					justify-content: space-between;
-					align-items: center;
-					gap: 8px;
-					flex-wrap: wrap;
-				}
-
-				.title { font-size: 0.98rem; font-weight: 600; }
-				.subtitle { font-size: 0.74rem; opacity: 0.72; }
-				.badges { display: flex; gap: 6px; align-items: center; }
-
-				.pill {
-					padding: 3px 9px;
-					border-radius: 999px;
-					font-size: 0.73rem;
-					font-weight: 700;
-					background: var(--lux-surface);
-					border: 1px solid var(--lux-border);
-					font-variant-numeric: tabular-nums;
-				}
-
-				.pill.live { color: var(--lux-ok); border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.14); }
-				.pill.cool { color: var(--lux-cool); border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.14); }
-				.pill.pv { color: var(--lux-pv); border-color: rgba(234, 179, 8, 0.45); background: rgba(234, 179, 8, 0.14); }
-				.hidden { display: none !important; }
-
-				.hero-grid {
+				.cop-live-strip {
 					display: grid;
 					grid-template-columns: repeat(3, minmax(0, 1fr));
-					gap: 8px;
+					gap: 10px;
+					margin-bottom: 14px;
 				}
 
-				.kpi {
-					background: var(--lux-surface);
-					border: 1px solid var(--lux-border);
-					border-radius: 10px;
-					padding: 8px 10px;
+				.cop-matrix-wrap {
+					margin-top: 14px;
 					display: flex;
 					flex-direction: column;
-					gap: 2px;
+					gap: 7px;
 				}
 
-				.kpi.highlight {
-					border-color: rgba(34, 197, 94, 0.4);
-					background: rgba(34, 197, 94, 0.1);
-				}
-
-				.kpi-lbl {
-					font-size: 0.68rem;
-					font-weight: 600;
-					text-transform: uppercase;
-					letter-spacing: 0.04em;
-					opacity: 0.7;
-				}
-
-				.kpi-val {
-					font-size: 1.05rem;
-					font-weight: 700;
-					font-variant-numeric: tabular-nums;
-				}
-
-				.kpi.highlight .kpi-val { color: var(--lux-ok); }
-
-				.col-heads {
+				.cop-matrix-heads {
 					display: grid;
-					grid-template-columns: minmax(104px, 1.25fr) repeat(4, minmax(52px, 1fr));
+					grid-template-columns: minmax(104px, 1.3fr) repeat(4, minmax(56px, 1fr));
 					gap: 6px;
 					padding: 0 10px;
 				}
 
-				.col-head {
-					font-size: 0.68rem;
+				.cop-col-head {
+					font-size: 10px;
 					font-weight: 700;
-					opacity: 0.65;
 					text-transform: uppercase;
+					letter-spacing: 0.4px;
+					color: var(--lux-muted);
 					text-align: center;
-					letter-spacing: 0.04em;
+				}
+				.cop-col-head.active {
+					color: var(--lux-accent);
 				}
 
-				.rows-wrap {
-					display: flex;
-					flex-direction: column;
-					gap: 8px;
-				}
-
-				.row-card {
+				.cop-matrix-row {
 					display: grid;
-					grid-template-columns: minmax(104px, 1.25fr) repeat(4, minmax(52px, 1fr));
+					grid-template-columns: minmax(104px, 1.3fr) repeat(4, minmax(56px, 1fr));
 					gap: 6px;
 					align-items: center;
-					background: var(--lux-surface);
-					border: 1px solid var(--lux-border);
-					border-left: 3px solid var(--row-accent);
-					border-radius: 10px;
+					background: var(--lux-soft);
+					border: 1px solid var(--lux-line);
+					border-radius: 12px;
 					padding: 8px 10px;
 				}
 
-				.row-label {
-					display: flex;
+				.cop-row-label {
+					display: inline-flex;
 					align-items: center;
-					gap: 6px;
-					font-size: 0.82rem;
-					font-weight: 600;
+					gap: 7px;
+					font-size: 12px;
+					font-weight: 650;
+					min-width: 0;
 				}
 
-				.row-icon { font-size: 0.88rem; }
-
-				.cell {
-					background: var(--lux-surface-soft);
+				.cop-cell {
+					background: var(--lux-surface);
+					border: 1px solid transparent;
 					border-radius: 8px;
 					padding: 6px 6px 5px;
 					display: flex;
 					flex-direction: column;
-					gap: 4px;
 					align-items: center;
+					gap: 4px;
+					min-width: 0;
+				}
+				.cop-cell.active-col {
+					border-color: color-mix(in srgb, var(--lux-accent) 45%, transparent);
 				}
 
-				.cell-val {
-					font-size: 0.94rem;
-					font-weight: 700;
+				.cop-cell-val {
+					font-size: 13px;
+					font-weight: 720;
 					font-variant-numeric: tabular-nums;
 				}
 
-				.bar-track {
+				.cop-bar-track {
 					width: 100%;
-					height: 4px;
+					height: 5px;
 					border-radius: 999px;
-					background: rgba(127, 127, 127, 0.22);
+					background: var(--lux-line);
 					overflow: hidden;
 				}
-
-				.bar-fill {
+				.cop-bar-track > i {
+					display: block;
 					height: 100%;
 					width: 0%;
 					border-radius: 999px;
-					transition: width 0.35s ease, background-color 0.35s ease;
+					transition: width 0.3s ease, background-color 0.3s ease;
 				}
 
-				.cost-section {
-					border-top: 1px solid var(--lux-border);
-					padding-top: 9px;
-					display: flex;
+				.cop-compact-wrap {
+					display: none;
 					flex-direction: column;
-					gap: 7px;
-				}
-
-				.cost-head {
-					display: flex;
-					justify-content: space-between;
-					align-items: center;
 					gap: 8px;
-					flex-wrap: wrap;
-					font-size: 0.72rem;
+					margin-top: 14px;
 				}
-
-				.cost-title { font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.78; }
-				.cost-tariff { opacity: 0.76; font-variant-numeric: tabular-nums; }
-
-				.cost-grid {
-					display: grid;
-					grid-template-columns: repeat(3, minmax(0, 1fr));
-					gap: 7px;
-				}
-
-				.cost-card {
-					background: var(--lux-surface);
-					border: 1px solid var(--lux-border);
-					border-radius: 9px;
-					padding: 7px 9px;
+				.cop-compact-item {
+					background: var(--lux-soft);
+					border: 1px solid var(--lux-line);
+					border-radius: 12px;
+					padding: 10px 12px;
 					display: flex;
 					flex-direction: column;
-					gap: 2px;
+					gap: 7px;
 				}
-
-				.cost-sub {
-					font-size: 0.69rem;
-					opacity: 0.74;
+				.cop-compact-right {
+					display: inline-flex;
+					align-items: baseline;
+					gap: 6px;
 					font-variant-numeric: tabular-nums;
 				}
+				.cop-compact-right strong {
+					font-size: 15px;
+					font-weight: 730;
+				}
 
-				.compare-grid {
+				/* Kostenbereich */
+				.cop-cost-section {
+					margin-top: 16px;
+					padding-top: 14px;
+					border-top: 1px solid var(--lux-line);
+					display: flex;
+					flex-direction: column;
+					gap: 10px;
+				}
+				.cop-cost-title {
+					font-size: 12px;
+					font-weight: 700;
+				}
+				.cop-cost-compare {
 					display: grid;
 					grid-template-columns: repeat(2, minmax(0, 1fr));
-					gap: 7px;
-				}
-
-				.compare-card {
-					background: var(--lux-surface);
-					border: 1px solid var(--lux-border);
-					border-left: 3px solid var(--cmp-accent);
-					border-radius: 9px;
-					padding: 6px 9px;
-					display: flex;
-					justify-content: space-between;
-					align-items: center;
 					gap: 8px;
-					font-size: 0.74rem;
+				}
+				.cop-cost-box {
+					background: var(--lux-soft);
+					border: 1px solid var(--lux-line);
+					border-radius: 11px;
+					padding: 9px 11px;
+					display: flex;
+					flex-direction: column;
+					gap: 3px;
+					min-width: 0;
+				}
+				.cop-cost-box strong {
+					font-size: 14px;
 					font-variant-numeric: tabular-nums;
 				}
+				.cop-neg { color: var(--lux-green); }
 
-				.compare-left { font-weight: 600; }
-				.compare-right { text-align: right; display: flex; flex-direction: column; gap: 1px; }
+				table.cop-table {
+					width: 100%;
+					border-collapse: collapse;
+					font-size: 11px;
+					margin-top: 6px;
+					font-variant-numeric: tabular-nums;
+				}
+				table.cop-table th,
+				table.cop-table td {
+					padding: 6px 5px;
+					border-bottom: 1px solid var(--lux-line);
+					text-align: right;
+				}
+				table.cop-table th:first-child,
+				table.cop-table td:first-child {
+					text-align: left;
+				}
+
+				/* Kompaktmodus oder schmale Kachel: Matrix gegen Einzelzeitraum-Karten tauschen */
+				:host([data-compact="true"]) .cop-matrix-wrap { display: none; }
+				:host([data-compact="true"]) .cop-compact-wrap { display: flex; }
+
+				@container (max-width: 460px) {
+					.cop-matrix-wrap { display: none; }
+					.cop-compact-wrap { display: flex; }
+					.cop-cost-compare { grid-template-columns: 1fr; }
+				}
+				@container (max-width: 340px) {
+					.cop-live-strip { grid-template-columns: 1fr; }
+				}
 			</style>
 
-			<div class="card">
-				<div class="header">
-					<div>
-						<div class="title" data-ref="title">Effizienz / COP</div>
-						<div class="subtitle" data-ref="subtitle">Arbeitszahlen nach Zeitraum</div>
+			<article class="lux-card">
+				<header class="lux-header">
+					<div class="lux-symbol">${luxIcon('chart')}</div>
+					<div class="lux-head">
+						<h2 data-ref="title">Energie & Effizienz</h2>
+						<p class="lux-sub" data-ref="subtitle">Gleicher Zeitraum, getrennte Einheiten und Quellen</p>
 					</div>
-					<div class="badges">
-						<span class="pill pv hidden" data-ref="pvBadge">PV-Boost</span>
-						<span class="pill" data-ref="liveCopBadge">Standby</span>
+					<div class="lux-head-right" data-ref="headerBadges"></div>
+				</header>
+
+				<div class="lux-split cop-toolbar">
+					<div class="lux-segments" role="group" aria-label="Effizienz-Zeitraum" data-ref="periodGroup">${periodButtons}</div>
+					<div data-ref="qualityBadgeWrap">${luxBadge('missing', 'Warte auf Daten')}</div>
+				</div>
+
+				<div class="lux-metrics">
+					<div class="lux-metric">
+						<span class="lux-metric-label" data-ref="kpiJazLabel">Gesamt-JAZ</span>
+						<strong data-ref="kpiJazVal">\u2013</strong>
+						<span class="lux-caption" data-ref="kpiJazCap">\u03a3 Wärme / \u03a3 Strom</span>
+					</div>
+					<div class="lux-metric">
+						<span class="lux-metric-label" data-ref="kpiThermalLabel">Wärme gesamt</span>
+						<strong data-ref="kpiThermalVal">\u2013</strong>
+						<span class="lux-caption" data-ref="kpiThermalCap">Zählerstand</span>
+					</div>
+					<div class="lux-metric">
+						<span class="lux-metric-label">Strom gesamt</span>
+						<strong data-ref="kpiElecVal">\u2013</strong>
+						<span class="lux-caption" data-ref="kpiElecCap">Zählerstand</span>
 					</div>
 				</div>
 
-				<div class="hero-grid">
-					<div class="kpi highlight">
-						<span class="kpi-lbl">Gesamt-JAZ</span>
-						<span class="kpi-val" data-ref="lifetimeJaz">–</span>
-					</div>
-					<div class="kpi">
-						<span class="kpi-lbl">Wärme ges.</span>
-						<span class="kpi-val" data-ref="thermalTotal">–</span>
-					</div>
-					<div class="kpi">
-						<span class="kpi-lbl">Strom ges.</span>
-						<span class="kpi-val" data-ref="energyTotal">–</span>
-					</div>
+				<div class="lux-note" style="margin-top:12px" data-ref="liveSummaryBox">
+					<strong data-ref="liveSummaryTitle">Live-Status:</strong>
+					<span data-ref="liveSummaryText">Warte auf Messwerte …</span>
 				</div>
 
-				<div class="col-heads">
-					<div></div>
-					${headerCols}
+				<!-- Desktop-Matrix -->
+				<div class="cop-matrix-wrap" data-ref="matrixWrap">
+					<div class="cop-matrix-heads">
+						<div></div>
+						${matrixHeads}
+					</div>
+					${matrixRowsHtml}
 				</div>
 
-				<div class="rows-wrap">${rowCards}</div>
-
-				<div class="cost-section hidden" data-ref="costSection">
-					<div class="cost-head">
-						<span class="cost-title">Strom- & Wärmekosten</span>
-						<span class="cost-tariff" data-ref="costTariff">–</span>
-					</div>
-
-					<div class="cost-grid">
-						<div class="cost-card">
-							<span class="kpi-lbl">Heute</span>
-							<span class="kpi-val" data-ref="costToday">–</span>
-							<span class="cost-sub" data-ref="costTodayHeat">Wärme: –</span>
-						</div>
-						<div class="cost-card">
-							<span class="kpi-lbl">Monat</span>
-							<span class="kpi-val" data-ref="costMonth">–</span>
-							<span class="cost-sub" data-ref="costMonthHeat">Wärme: –</span>
-						</div>
-						<div class="cost-card">
-							<span class="kpi-lbl">Jahr</span>
-							<span class="kpi-val" data-ref="costYear">–</span>
-							<span class="cost-sub" data-ref="costYearHeat">Wärme: –</span>
-						</div>
-					</div>
-
-					<div class="compare-grid">
-						<div class="compare-card" style="--cmp-accent: var(--lux-hz)">
-							<span class="compare-left">🔥 Heizen (Monat)</span>
-							<div class="compare-right">
-								<strong data-ref="cmpHzEur">–</strong>
-								<span class="cost-sub" data-ref="cmpHzHeat">–</span>
-							</div>
-						</div>
-						<div class="compare-card" style="--cmp-accent: var(--lux-ww)">
-							<span class="compare-left">💧 Warmwasser (Monat)</span>
-							<div class="compare-right">
-								<strong data-ref="cmpWwEur">–</strong>
-								<span class="cost-sub" data-ref="cmpWwHeat">–</span>
-							</div>
-						</div>
-					</div>
+				<!-- Kompakt- & Mobil-Ansicht (kein horizontaler Überlauf bei ~300 px) -->
+				<div class="cop-compact-wrap" data-ref="compactWrap">
+					${compactRowsHtml}
 				</div>
-			</div>
+
+				<!-- Strom- & Wärmekosten -->
+				<section class="cop-cost-section hidden" data-ref="costSection">
+					<div class="lux-split">
+						<span class="cop-cost-title" data-ref="costSectionTitle">Strom- & Wärmekosten</span>
+						<div data-ref="tariffBadgeWrap"></div>
+					</div>
+					<p class="lux-sub" style="margin-top:0" data-ref="costTariffLine">\u2013</p>
+
+					<div class="lux-metrics">
+						<div class="lux-metric">
+							<span class="lux-metric-label">Heute</span>
+							<strong data-ref="costToday">\u2013</strong>
+							<span class="lux-caption" data-ref="costTodayHeat">Wärme: \u2013</span>
+						</div>
+						<div class="lux-metric">
+							<span class="lux-metric-label">Monat</span>
+							<strong data-ref="costMonth">\u2013</strong>
+							<span class="lux-caption" data-ref="costMonthHeat">Wärme: \u2013</span>
+						</div>
+						<div class="lux-metric">
+							<span class="lux-metric-label">Jahr</span>
+							<strong data-ref="costYear">\u2013</strong>
+							<span class="lux-caption" data-ref="costYearHeat">Wärme: \u2013</span>
+						</div>
+					</div>
+
+					<div class="cop-cost-compare">
+						<div class="cop-cost-box">
+							<span class="lux-tiny lux-muted">Heizen (Monat / Heute)</span>
+							<strong data-ref="cmpHzEur">\u2013</strong>
+							<span class="lux-tiny lux-muted" data-ref="cmpHzHeat">Wärme: \u2013</span>
+						</div>
+						<div class="cop-cost-box">
+							<span class="lux-tiny lux-muted">Warmwasser (Monat / Heute)</span>
+							<strong data-ref="cmpWwEur">\u2013</strong>
+							<span class="lux-tiny lux-muted" data-ref="cmpWwHeat">Wärme: \u2013</span>
+						</div>
+					</div>
+				</section>
+
+				<details class="lux-details" data-ref="tableDetails">
+					<summary>Arbeitszahlen als Tabelle anzeigen</summary>
+					<div data-ref="tableWrap"></div>
+				</details>
+
+				<footer class="lux-footer">
+					<span>\u03a3 Wärme / \u03a3 Strom · keine Mittelung einzelner COP-Werte</span>
+					<span data-ref="footerAge">Messwertalter \u2013</span>
+				</footer>
+			</article>
 		`;
 		this.shadowRoot.appendChild(tpl.content.cloneNode(true));
 	}
 
-	_updateCosts() {
+	_collectRefs() {
+		super._collectRefs();
 		const r = this._refs;
-		if (!r.costSection) {
+		if (r.periodGroup) {
+			r.periodGroup.addEventListener('click', ev => {
+				const btn = ev.target?.closest?.('button[data-period]');
+				if (!btn) {
+					return;
+				}
+				const next = btn.dataset.period;
+				if (next && PERIODS.some(p => p.key === next) && next !== this._activePeriod) {
+					this._activePeriod = next;
+					this._scheduleUpdate();
+				}
+			});
+		}
+	}
+
+	/**
+	 * Aktualisiert den Kostenbereich inkl. Fallback-Tarif, negativen Preisen und unbekannter PV-Deckung.
+	 *
+	 * @param {boolean} isOffline - Offline-Flag.
+	 * @param {boolean} isCoolingMode - True im Kühlbetrieb (Modus 7).
+	 */
+	_updateCosts(isOffline, isCoolingMode) {
+		const r = this._refs;
+		if (!r?.costSection) {
 			return;
 		}
-		if (this._settings?.showCosts === false) {
+		if (this._settings?.showCosts === false || isOffline) {
 			r.costSection.classList.add('hidden');
 			return;
 		}
 
-		const data = this._parseJson(this._values.costSummaryJson, null);
-		if (!data || typeof data !== 'object' || !data.enabled || !data.categories?.Total) {
+		const costMeta = this._getStateMeta('costSummaryJson', { staleAfterSec: 0 });
+		const parsed = costMeta.isMissing || costMeta.isError ? null : this._parseJson(costMeta.confirmedVal, null);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			r.costSection.classList.add('hidden');
+			return;
+		}
+		const data = parsed;
+		const categories = data.categories && typeof data.categories === 'object' ? data.categories : null;
+		const tot = categories?.Total && typeof categories.Total === 'object' ? categories.Total : null;
+
+		if (data.enabled !== true || !tot) {
 			r.costSection.classList.add('hidden');
 			return;
 		}
 
 		r.costSection.classList.remove('hidden');
 
+		const energyUnitLabel = isCoolingMode ? 'Kälte' : 'Wärme';
+		if (r.costSectionTitle) {
+			r.costSectionTitle.textContent = isCoolingMode ? 'Strom- & Kältekosten' : 'Strom- & Wärmekosten';
+		}
+
 		const p = data.pricing && typeof data.pricing === 'object' ? data.pricing : {};
 		const effPrice = this._toNum(p.effectivePriceEurPerKwh);
-		const effCt = effPrice !== null ? (effPrice * 100).toFixed(1).replace('.', ',') : '–';
+		const effCt = effPrice !== null ? this._fmtCt(effPrice * 100) : '\u2013';
 		const feedInPrice = this._toNum(p.feedInTariffEurPerKwh);
 		const pvShare = this._toNum(p.currentPvShare);
-		const pvSuffix =
-			p.pvTariffActive && pvShare !== null && pvShare > 0 && feedInPrice !== null
-				? ` (PV ${Math.round(pvShare * 100)} % @ ${(feedInPrice * 100).toFixed(1).replace('.', ',')} ct)`
-				: '';
-		const srcLabel = p.source === 'external' ? (p.usedFallbackPrice ? 'Fallback' : 'Dynamisch') : 'Fix';
-		if (r.costTariff) {
-			r.costTariff.textContent = `Tarif (${srcLabel}): ${effCt} ct/kWh${pvSuffix}`;
+		const usedFallback = p.usedFallbackPrice === true;
+		const isExternalTariff = p.source === 'external';
+
+		let pvSuffix = '';
+		if (p.pvTariffActive === true) {
+			if (p.pvCoverageUnknown === true || pvShare === null) {
+				pvSuffix = ' · PV-Deckung unbekannt';
+			} else if (pvShare > 0 && feedInPrice !== null) {
+				pvSuffix = ` · PV ${Math.round(pvShare * 100)} % @ ${this._fmtCt(feedInPrice * 100)}`;
+			} else {
+				pvSuffix = ' · PV 0 %';
+			}
 		}
 
-		const tot = data.categories.Total;
-		if (r.costToday) {
-			r.costToday.textContent = this._fmtEur(tot.today?.costEur);
+		if (r.tariffBadgeWrap) {
+			if (usedFallback) {
+				r.tariffBadgeWrap.innerHTML = luxBadge('pending', 'Fallback-Tarif aktiv');
+			} else if (effPrice !== null && effPrice < 0) {
+				r.tariffBadgeWrap.innerHTML = luxBadge('confirmed', 'Negativer Strompreis');
+			} else {
+				r.tariffBadgeWrap.innerHTML = luxBadge('info', isExternalTariff ? 'Dynamischer Tarif' : 'Fester Tarif');
+			}
 		}
+
+		if (r.costTariffLine) {
+			const srcLabel = isExternalTariff ? (usedFallback ? 'Fallback' : 'Dynamisch') : 'Fix';
+			r.costTariffLine.textContent = `Tarif (${srcLabel}): ${effCt}${pvSuffix}`;
+		}
+
+		const readBucket = (catObj, periodKey) => {
+			if (!catObj || typeof catObj !== 'object') {
+				return {};
+			}
+			const sub = catObj[periodKey];
+			return sub && typeof sub === 'object' ? sub : {};
+		};
+
+		const totToday = readBucket(tot, 'today');
+		const totMonth = readBucket(tot, 'month');
+		const totYear = readBucket(tot, 'year');
+
+		const applyEur = (el, rawVal) => {
+			if (!el) {
+				return;
+			}
+			const n = this._toNum(rawVal);
+			el.textContent = this._fmtEur(n);
+			el.classList.toggle('cop-neg', n !== null && n < 0);
+		};
+
+		applyEur(r.costToday, totToday.costEur);
 		if (r.costTodayHeat) {
-			r.costTodayHeat.textContent = `Wärme: ${this._fmtCt(tot.today?.heatCostCtPerKwh)}`;
+			r.costTodayHeat.textContent = `${energyUnitLabel}: ${this._fmtCt(totToday.heatCostCtPerKwh)}`;
 		}
-
-		if (r.costMonth) {
-			r.costMonth.textContent = this._fmtEur(tot.month?.costEur);
-		}
+		applyEur(r.costMonth, totMonth.costEur);
 		if (r.costMonthHeat) {
-			r.costMonthHeat.textContent = `Wärme: ${this._fmtCt(tot.month?.heatCostCtPerKwh)}`;
+			r.costMonthHeat.textContent = `${energyUnitLabel}: ${this._fmtCt(totMonth.heatCostCtPerKwh)}`;
 		}
-
-		if (r.costYear) {
-			r.costYear.textContent = this._fmtEur(tot.year?.costEur);
-		}
+		applyEur(r.costYear, totYear.costEur);
 		if (r.costYearHeat) {
-			r.costYearHeat.textContent = `Wärme: ${this._fmtCt(tot.year?.heatCostCtPerKwh)}`;
+			r.costYearHeat.textContent = `${energyUnitLabel}: ${this._fmtCt(totYear.heatCostCtPerKwh)}`;
 		}
 
-		const hzMonth = data.categories.Heating?.month;
-		const wwMonth = data.categories.HotWater?.month;
+		const hzMonth = readBucket(categories?.Heating, 'month');
+		const hzToday = readBucket(categories?.Heating, 'today');
+		const wwMonth = readBucket(categories?.HotWater, 'month');
+		const wwToday = readBucket(categories?.HotWater, 'today');
 
 		if (r.cmpHzEur) {
-			r.cmpHzEur.textContent = `${this._fmtEur(hzMonth?.costEur)} (Heute ${this._fmtEur(data.categories.Heating?.today?.costEur)})`;
+			r.cmpHzEur.textContent = `${this._fmtEur(hzMonth.costEur)} · Heute ${this._fmtEur(hzToday.costEur)}`;
 		}
 		if (r.cmpHzHeat) {
-			r.cmpHzHeat.textContent = `Wärme: ${this._fmtCt(hzMonth?.heatCostCtPerKwh)}`;
+			r.cmpHzHeat.textContent = `Wärme: ${this._fmtCt(hzMonth.heatCostCtPerKwh)}`;
 		}
-
 		if (r.cmpWwEur) {
-			r.cmpWwEur.textContent = `${this._fmtEur(wwMonth?.costEur)} (Heute ${this._fmtEur(data.categories.HotWater?.today?.costEur)})`;
+			r.cmpWwEur.textContent = `${this._fmtEur(wwMonth.costEur)} · Heute ${this._fmtEur(wwToday.costEur)}`;
 		}
 		if (r.cmpWwHeat) {
-			r.cmpWwHeat.textContent = `Wärme: ${this._fmtCt(wwMonth?.heatCostCtPerKwh)}`;
+			r.cmpWwHeat.textContent = `Wärme: ${this._fmtCt(wwMonth.heatCostCtPerKwh)}`;
 		}
 	}
 
 	_updateView() {
 		const r = this._refs;
-		if (!r.title) {
+		if (!r?.title) {
 			return;
 		}
 
-		const v = this._values;
-		const maxScale = Math.max(3, this._toNum(this._settings?.maxScale) ?? 5.5);
-		const allowCooling = this._settings?.showCooling !== false;
-		const isCoolingMode = this._toNum(v.mode) === 7;
+		const cfg = this._settings || {};
+		const prefix = this._getInstancePrefix();
+		const maxScale = Math.max(3, this._toNum(cfg.maxScale) ?? 5.5);
+		const allowCooling = cfg.showCooling !== false;
 
-		r.title.textContent = this._settings?.title || 'Effizienz / COP';
-		if (r.pvBadge) {
-			r.pvBadge.classList.toggle('hidden', !this._toBool(v.pvBoost));
+		r.title.textContent = String(cfg.title || 'Energie & Effizienz');
+
+		const connState = this._getBoolTriState('connected', { staleAfterSec: 0 });
+		const isOffline = !prefix || !this._socket || connState === false;
+
+		const now = Date.now();
+		const lastUpdateMs = this._parseTimestampMs(
+			this._getStateMeta('lastUpdate', { staleAfterSec: 0 }).confirmedVal,
+		);
+		const coreQual = this._getOverallQuality(['liveCop', 'total_today', 'thermalTotal', 'energyTotal'], {
+			staleAfterSec: 0,
+		});
+		const pollAgeSec = lastUpdateMs !== null ? Math.max(0, (now - lastUpdateMs) / 1000) : coreQual.maxAgeSec;
+		const isStale =
+			!isOffline && lastUpdateMs !== null && now - lastUpdateMs > this.constructor.defaultStaleAfterSec * 1000;
+
+		const modeCode = isOffline ? null : this._getConfirmedNum('mode', { staleAfterSec: 0 });
+		const isCoolingMode = modeCode === 7;
+		const isDefrostMode = modeCode === 4;
+		const vd1 = isOffline ? null : this._getBoolTriState('vd1', { staleAfterSec: 0 });
+		const zw1 = isOffline ? null : this._getBoolTriState('zw1', { staleAfterSec: 0 });
+		const pvBoost = isOffline ? null : this._getBoolTriState('pvBoost', { staleAfterSec: 0 });
+
+		const liveQual = this._readLiveQuality();
+		const heatW = isOffline ? null : this._getConfirmedNum('liveThermalPower', { staleAfterSec: 0 });
+		const elecW = isOffline ? null : this._getConfirmedNum('liveElectricalPower', { staleAfterSec: 0 });
+		const liveRatio = isOffline ? null : this._getConfirmedNum('liveCop', { staleAfterSec: 0 });
+
+		const isRunning = vd1 === true || zw1 === true;
+		const isZweOnly = zw1 === true && vd1 === false;
+
+		// Zeitraum-Buttons synchronisieren
+		if (r.periodGroup) {
+			r.periodGroup.querySelectorAll('button[data-period]').forEach(btn => {
+				const active = btn.dataset.period === this._activePeriod;
+				btn.setAttribute('aria-pressed', String(active));
+				btn.classList.toggle('active', active);
+			});
 		}
-
-		const vd1 = this._toBool(v.vd1);
-		const zw1 = this._toBool(v.zw1);
-		const isRunning = vd1 || zw1;
-
-		const heatW = this._toNum(v.liveThermalPower);
-		const elecW = this._toNum(v.liveElectricalPower);
-		const liveRatio = this._toNum(v.liveCop);
-
-		if (r.liveCopBadge && r.subtitle) {
-			if (isRunning && liveRatio !== null && liveRatio > 0) {
-				if (isCoolingMode) {
-					r.liveCopBadge.textContent = `Live EER ${liveRatio.toFixed(2)}`;
-					r.liveCopBadge.className = 'pill cool';
-					r.subtitle.textContent = `${((heatW ?? 0) / 1000).toFixed(2)} kW Kälte / ${((elecW ?? 0) / 1000).toFixed(2)} kW el.`;
-				} else {
-					r.liveCopBadge.textContent = `Live COP ${liveRatio.toFixed(2)}`;
-					r.liveCopBadge.className = 'pill live';
-					r.subtitle.textContent = `${((heatW ?? 0) / 1000).toFixed(2)} kW th. / ${((elecW ?? 0) / 1000).toFixed(2)} kW el.`;
-				}
-			} else if (isCoolingMode) {
-				r.liveCopBadge.textContent = 'Kühlbetrieb aktiv';
-				r.liveCopBadge.className = 'pill cool';
-				r.subtitle.textContent = 'Arbeitszahlen nach Zeitraum (Kühlen / EER)';
-			} else {
-				r.liveCopBadge.textContent = vd1 ? 'Verdichter aktiv' : 'Standby';
-				r.liveCopBadge.className = 'pill';
-				r.subtitle.textContent = 'Arbeitszahlen nach Zeitraum';
+		for (const p of PERIODS) {
+			if (r[`colHead_${p.key}`]) {
+				r[`colHead_${p.key}`].classList.toggle('active', p.key === this._activePeriod);
 			}
 		}
 
-		const hasCoolingData =
-			isCoolingMode ||
-			[
-				this._toNum(v.cooling_today),
-				this._toNum(v.cooling_7d),
-				this._toNum(v.cooling_month),
-				this._toNum(v.cooling_year),
-				this._toNum(v.energyCooling),
-				this._toNum(v.thermalCooling),
-				this._toNum(v.hoursCooling),
-			].some(val => val !== null && val > 0);
-
-		if (r.row_cooling) {
-			r.row_cooling.classList.toggle('hidden', !(allowCooling && hasCoolingData));
+		// Header-Untertitel & Badges
+		if (r.subtitle) {
+			if (!prefix) {
+				r.subtitle.textContent = 'Bitte Adapter-Instanz in den Einstellungen wählen';
+			} else if (connState === false) {
+				r.subtitle.textContent = `${prefix} · Keine Verbindung zur Wärmepumpe`;
+			} else if (isCoolingMode) {
+				r.subtitle.textContent = 'Kühlbetrieb (EER & Kälte) · getrennte Einheiten und Quellen';
+			} else {
+				r.subtitle.textContent = 'Gleicher Zeitraum, getrennte Einheiten und Quellen';
+			}
 		}
 
+		if (r.headerBadges) {
+			const badges = [];
+			if (pvBoost === true) {
+				badges.push(luxBadge('warn', 'PV-Boost'));
+			}
+			if (isOffline) {
+				badges.push(luxBadge('missing', 'Offline'));
+			} else if (isDefrostMode) {
+				badges.push(luxBadge('info', 'Abtauen'));
+			} else if (isZweOnly) {
+				badges.push(luxBadge('pending', 'Heizstab (ZWE1)'));
+			} else if (isRunning && liveRatio !== null && liveRatio > 0) {
+				const badgeQual = liveQual.quality === 'estimated' ? 'estimated' : 'confirmed';
+				const prefixLbl = isCoolingMode ? 'Live-EER' : 'Live-COP';
+				const tilde = liveQual.quality === 'estimated' ? '~' : '';
+				badges.push(luxBadge(badgeQual, `${prefixLbl} ${tilde}${luxFmt(liveRatio, 2)}`));
+			} else if (isCoolingMode) {
+				badges.push(luxBadge('info', 'Kühlen aktiv'));
+			} else if (vd1 === true) {
+				badges.push(luxBadge('confirmed', 'Verdichter aktiv'));
+			} else if (vd1 === false) {
+				badges.push(luxBadge('missing', 'Standby'));
+			} else {
+				badges.push(luxBadge('missing', 'Status unbekannt'));
+			}
+			r.headerBadges.innerHTML = badges.join('');
+		}
+
+		if (r.qualityBadgeWrap) {
+			if (isOffline) {
+				r.qualityBadgeWrap.innerHTML = luxBadge('missing', 'Keine Verbindung');
+			} else if (coreQual.quality === 'error') {
+				r.qualityBadgeWrap.innerHTML = luxBadge('error', 'Messfehler');
+			} else if (isStale) {
+				r.qualityBadgeWrap.innerHTML = luxBadge('stale', 'Daten veraltet');
+			} else if (liveQual.hasJson) {
+				r.qualityBadgeWrap.innerHTML = luxBadge(liveQual.quality, liveQual.methodLabel);
+			} else {
+				r.qualityBadgeWrap.innerHTML = luxBadge(
+					coreQual.quality === 'missing' ? 'missing' : 'confirmed',
+					coreQual.quality === 'missing' ? 'Keine Zählerdaten' : 'Zählerdaten bestätigt',
+				);
+			}
+		}
+
+		// Hero-Kennzahlen (Gesamt-JAZ, Wärme/Kälte, Strom)
+		const thTotal = isOffline ? null : this._getConfirmedNum('thermalTotal', { staleAfterSec: 0 });
+		const elTotal = isOffline ? null : this._getConfirmedNum('energyTotal', { staleAfterSec: 0 });
+		const jazVal = isOffline
+			? null
+			: (this._getConfirmedNum('lifetimeJaz', { staleAfterSec: 0 }) ??
+				this._getConfirmedNum('total_year', { staleAfterSec: 0 }));
+
+		if (r.kpiJazVal) {
+			r.kpiJazVal.textContent = jazVal !== null && jazVal > 0 ? luxFmt(jazVal, 2) : '\u2013';
+		}
+		if (r.kpiJazCap) {
+			r.kpiJazCap.textContent = liveQual.measurementStart
+				? `seit ${liveQual.measurementStart}`
+				: '\u03a3 Wärme / \u03a3 Strom';
+		}
+		if (r.kpiThermalLabel) {
+			r.kpiThermalLabel.textContent = isCoolingMode ? 'Wärme / Kälte ges.' : 'Wärme gesamt';
+		}
+		if (r.kpiThermalVal) {
+			r.kpiThermalVal.textContent = thTotal !== null ? luxFmt(thTotal, 0, 'kWh') : '\u2013';
+		}
+		if (r.kpiThermalCap) {
+			const thCool = isOffline ? null : this._getConfirmedNum('thermalCooling', { staleAfterSec: 0 });
+			r.kpiThermalCap.textContent =
+				isCoolingMode && thCool !== null && thCool > 0
+					? `Kälte: ${luxFmt(thCool, 0, 'kWh')}`
+					: 'Wärmemengenzähler';
+		}
+		if (r.kpiElecVal) {
+			r.kpiElecVal.textContent = elTotal !== null ? luxFmt(elTotal, 0, 'kWh') : '\u2013';
+		}
+
+		// Live-Leistungs- & Betriebs-Erklärbox
+		if (r.liveSummaryBox && r.liveSummaryTitle && r.liveSummaryText) {
+			if (isOffline) {
+				r.liveSummaryBox.className = 'lux-note warn';
+				r.liveSummaryTitle.textContent = 'Offline:';
+				r.liveSummaryText.textContent =
+					'Keine Live-Verbindung. Fehlende Zählerstände sind kein Verbrauch von 0 kWh.';
+			} else if (isDefrostMode) {
+				r.liveSummaryBox.className = 'lux-note info';
+				r.liveSummaryTitle.textContent = 'Abtauen aktiv:';
+				r.liveSummaryText.textContent = `Elektrische Aufnahme ${luxPower(elecW)}. Während der Abtauung wird kein regulärer Heiz-COP ausgewiesen.`;
+			} else if (isZweOnly) {
+				r.liveSummaryBox.className = 'lux-note warn';
+				r.liveSummaryTitle.textContent = 'Heizstab (ZWE1) ohne Verdichter:';
+				r.liveSummaryText.textContent = `Thermisch ${luxPower(heatW)} / Elektrisch ${luxPower(elecW)} (direkte elektrische Nachheizung).`;
+			} else if (isRunning && (heatW !== null || elecW !== null)) {
+				const unitType = isCoolingMode ? 'Kälte' : 'Wärme';
+				const ratioLbl = isCoolingMode ? 'Live-EER' : 'Live-COP';
+				const srcNote = liveQual.hasJson ? ` (${liveQual.methodLabel})` : '';
+				r.liveSummaryBox.className = `lux-note ${liveQual.quality === 'estimated' ? 'info' : 'good'}`;
+				r.liveSummaryTitle.textContent = `${ratioLbl}:`;
+				r.liveSummaryText.textContent = `${luxPower(heatW)} ${unitType} / ${luxPower(elecW)} Strom${
+					liveRatio !== null && liveRatio > 0 ? ` = ${luxFmt(liveRatio, 2)}` : ''
+				}${srcNote}.`;
+			} else {
+				const activePeriodObj = PERIODS.find(p => p.key === this._activePeriod) || PERIODS[0];
+				const periodCop = this._getConfirmedNum(`total_${this._activePeriod}`, { staleAfterSec: 0 });
+				r.liveSummaryBox.className = 'lux-note';
+				r.liveSummaryTitle.textContent = vd1 === false ? 'Standby:' : 'Zeitraum-COP:';
+				r.liveSummaryText.textContent =
+					periodCop !== null && periodCop > 0
+						? `Verdichter im Leerlauf. Gesamt-Arbeitszahl (${activePeriodObj.label}): ${luxFmt(periodCop, 2)}.`
+						: 'Verdichter im Leerlauf. Für den gewählten Zeitraum liegen noch keine vollständigen Arbeitszahlen vor.';
+			}
+		}
+
+		// Kühlzeile nur bei vorhandenen Kühlungsdaten einblenden
+		const hasCoolingData =
+			!isOffline &&
+			(isCoolingMode ||
+				[
+					this._getConfirmedNum('cooling_today', { staleAfterSec: 0 }),
+					this._getConfirmedNum('cooling_7d', { staleAfterSec: 0 }),
+					this._getConfirmedNum('cooling_month', { staleAfterSec: 0 }),
+					this._getConfirmedNum('cooling_year', { staleAfterSec: 0 }),
+					this._getConfirmedNum('energyCooling', { staleAfterSec: 0 }),
+					this._getConfirmedNum('thermalCooling', { staleAfterSec: 0 }),
+					this._getConfirmedNum('hoursCooling', { staleAfterSec: 0 }),
+				].some(val => val !== null && val > 0));
+
+		const showCoolRow = allowCooling && hasCoolingData;
+		if (r.mrow_cooling) {
+			r.mrow_cooling.classList.toggle('hidden', !showCoolRow);
+		}
+		if (r.crow_cooling) {
+			r.crow_cooling.classList.toggle('hidden', !showCoolRow);
+		}
+
+		// Matrix & Kompaktansicht füllen
+		const tableRows = [];
 		for (const row of MATRIX_ROWS) {
-			for (const col of MATRIX_COLS) {
+			const rowHidden = row.optional && !showCoolRow;
+			const scale = row.isWater ? Math.min(maxScale, 4.2) : maxScale;
+			const rowCells = [];
+
+			for (const col of PERIODS) {
 				const id = `${row.key}_${col.key}`;
-				const num = this._toNum(v[id]);
+				const rawNum = isOffline ? null : this._getConfirmedNum(id, { staleAfterSec: 0 });
+				const validNum = rawNum !== null && rawNum > 0 ? rawNum : null;
+				const evalRes = this._evaluateCop(validNum, row.isWater);
+
+				const cellEl = r[`cell_${id}`];
 				const valEl = r[`val_${id}`];
 				const barEl = r[`bar_${id}`];
 
+				if (cellEl) {
+					cellEl.classList.toggle('active-col', col.key === this._activePeriod);
+				}
 				if (valEl && barEl) {
-					if (num !== null && num > 0) {
-						valEl.textContent = num.toFixed(2);
-						const scale = row.isWater ? Math.min(maxScale, 4.2) : maxScale;
-						const pct = Math.max(5, Math.min(100, (num / scale) * 100));
+					if (validNum !== null) {
+						valEl.textContent = luxFmt(validNum, 2);
+						const pct = Math.max(6, Math.min(100, (validNum / scale) * 100));
 						barEl.style.width = `${pct.toFixed(0)}%`;
-						barEl.style.backgroundColor = this._copColor(num, row.isWater);
+						barEl.style.backgroundColor = evalRes.color;
 					} else {
-						valEl.textContent = '–';
+						valEl.textContent = '\u2013';
 						barEl.style.width = '0%';
 						barEl.style.backgroundColor = 'transparent';
 					}
 				}
+
+				if (col.key === this._activePeriod) {
+					const cVal = r[`cval_${row.key}`];
+					const cRating = r[`crating_${row.key}`];
+					const cBar = r[`cbar_${row.key}`];
+					if (cVal) {
+						cVal.textContent = validNum !== null ? luxFmt(validNum, 2) : '\u2013';
+					}
+					if (cRating) {
+						cRating.textContent = validNum !== null ? evalRes.rating : 'keine Daten';
+					}
+					if (cBar) {
+						const pct = validNum !== null ? Math.max(6, Math.min(100, (validNum / scale) * 100)) : 0;
+						cBar.style.width = `${pct.toFixed(0)}%`;
+						cBar.style.backgroundColor = evalRes.color;
+					}
+				}
+
+				rowCells.push(validNum !== null ? luxFmt(validNum, 2) : '\u2013');
+			}
+
+			if (!rowHidden) {
+				tableRows.push({ label: row.label, cells: rowCells });
 			}
 		}
 
-		const th = this._toNum(v.thermalTotal);
-		const el = this._toNum(v.energyTotal);
-		const jaz = this._toNum(v.lifetimeJaz) ?? this._toNum(v.total_year);
-		if (r.thermalTotal) {
-			r.thermalTotal.textContent = th !== null ? `${Math.round(th).toLocaleString('de-DE')} kWh` : '–';
-		}
-		if (r.energyTotal) {
-			r.energyTotal.textContent = el !== null ? `${Math.round(el).toLocaleString('de-DE')} kWh` : '–';
-		}
-		if (r.lifetimeJaz) {
-			r.lifetimeJaz.textContent = jaz !== null && jaz > 0 ? jaz.toFixed(2) : '–';
+		// Barrierefreie Tabelle unter <details>
+		if (r.tableWrap) {
+			r.tableWrap.innerHTML = `<table class="cop-table">
+				<thead><tr><th>Bereich</th>${PERIODS.map(p => `<th>${luxEsc(p.label)}</th>`).join('')}</tr></thead>
+				<tbody>${tableRows.map(tr => `<tr><td>${luxEsc(tr.label)}</td>${tr.cells.map(c => `<td>${luxEsc(c)}</td>`).join('')}</tr>`).join('')}</tbody>
+			</table>`;
 		}
 
-		this._updateCosts();
+		this._updateCosts(isOffline, isCoolingMode);
+
+		if (r.footerAge) {
+			r.footerAge.textContent =
+				pollAgeSec !== null ? `Messwertalter ${luxAgeText(pollAgeSec)}` : 'Messwertalter \u2013';
+		}
 	}
 }
 

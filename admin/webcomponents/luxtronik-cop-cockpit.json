@@ -7,8 +7,8 @@
 		"de": "Luxtronik COP- & Effizienz-Cockpit"
 	},
 	"size": {
-		"width": 460,
-		"height": 420
+		"width": 520,
+		"height": 540
 	},
 	"settings": {
 		"type": "panel",
@@ -23,10 +23,59 @@
 			},
 			"title": {
 				"type": "text",
-				"default": "Effizienz / COP",
+				"default": "Energie & Effizienz",
 				"label": {
 					"en": "Title",
 					"de": "Titel"
+				}
+			},
+			"cardTheme": {
+				"type": "select",
+				"default": "auto",
+				"options": [
+					{
+						"label": { "en": "Auto (Host / System)", "de": "Automatisch (Dashboard / System)" },
+						"value": "auto"
+					},
+					{ "label": { "en": "Light (V2)", "de": "Hell (V2)" }, "value": "light" },
+					{ "label": { "en": "Dark (V2)", "de": "Dunkel (V2)" }, "value": "dark" },
+					{
+						"label": { "en": "Transparent (Host Theme)", "de": "Transparent (Dashboard-Theme)" },
+						"value": "transparent"
+					}
+				],
+				"label": {
+					"en": "Card design",
+					"de": "Karten-Design"
+				}
+			},
+			"accentColor": {
+				"type": "select",
+				"default": "blue",
+				"options": [
+					{
+						"label": { "en": "Blue (Hot Water / Energy)", "de": "Blau (Warmwasser / Energie)" },
+						"value": "blue"
+					},
+					{ "label": { "en": "Emerald (Operation)", "de": "Smaragdgrün (Betrieb)" }, "value": "emerald" },
+					{ "label": { "en": "Amber (Cycles / Schedule)", "de": "Amber (Takte / Zeit)" }, "value": "amber" },
+					{
+						"label": { "en": "Violet (Circuits / Curve)", "de": "Violett (Heizkreise / Kurve)" },
+						"value": "violet"
+					},
+					{ "label": { "en": "Slate (Service)", "de": "Schiefer (Service)" }, "value": "slate" }
+				],
+				"label": {
+					"en": "Accent color",
+					"de": "Akzentfarbe"
+				}
+			},
+			"compact": {
+				"type": "checkbox",
+				"default": false,
+				"label": {
+					"en": "Compact card layout",
+					"de": "Kompakte Kartenansicht erzwingen"
 				}
 			},
 			"maxScale": {

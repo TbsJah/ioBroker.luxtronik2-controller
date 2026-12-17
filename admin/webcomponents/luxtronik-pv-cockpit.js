@@ -117,7 +117,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		this._lastRawJson = raw;
 		const parsed = this._parseJson(raw, null);
 		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-			const obj = /** @type {Record<string, unknown>} */ (parsed);
+			const obj = parsed;
 			this._lastSnapshot = obj.surplus && typeof obj.surplus === 'object' ? obj : null;
 		} else {
 			this._lastSnapshot = null;
@@ -219,10 +219,8 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			return;
 		}
 
-		const timers =
-			data.timers && typeof data.timers === 'object' ? /** @type {Record<string, unknown>} */ (data.timers) : {};
-		const boost =
-			data.boost && typeof data.boost === 'object' ? /** @type {Record<string, unknown>} */ (data.boost) : {};
+		const timers = data.timers && typeof data.timers === 'object' ? data.timers : {};
+		const boost = data.boost && typeof data.boost === 'object' ? data.boost : {};
 		const phase = String(data.phase || 'idle');
 		const now = Date.now();
 
@@ -605,21 +603,11 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			return;
 		}
 
-		const s =
-			data.surplus && typeof data.surplus === 'object'
-				? /** @type {Record<string, unknown>} */ (data.surplus)
-				: {};
-		const sens =
-			data.sensors && typeof data.sensors === 'object'
-				? /** @type {Record<string, unknown>} */ (data.sensors)
-				: {};
-		const th =
-			data.thresholds && typeof data.thresholds === 'object'
-				? /** @type {Record<string, unknown>} */ (data.thresholds)
-				: {};
-		const b =
-			data.boost && typeof data.boost === 'object' ? /** @type {Record<string, unknown>} */ (data.boost) : {};
-		const sun = data.sun && typeof data.sun === 'object' ? /** @type {Record<string, unknown>} */ (data.sun) : {};
+		const s = data.surplus && typeof data.surplus === 'object' ? data.surplus : {};
+		const sens = data.sensors && typeof data.sensors === 'object' ? data.sensors : {};
+		const th = data.thresholds && typeof data.thresholds === 'object' ? data.thresholds : {};
+		const b = data.boost && typeof data.boost === 'object' ? data.boost : {};
+		const sun = data.sun && typeof data.sun === 'object' ? data.sun : {};
 
 		const maxAgeSec = this._toNum(sens.maxAgeSec) ?? 300;
 		const snapAgeSec = this._getSnapshotAgeSec(data, statusMeta.ts);

@@ -205,7 +205,7 @@ class LuxtronikStatusCard extends LuxtronikBaseCard {
 		if (!raw || typeof raw !== 'object') {
 			return { thermalMethod: '', electricalMethod: '', quality: 'confirmed' };
 		}
-		const qObj = /** @type {Record<string, unknown>} */ (raw);
+		const qObj = raw;
 		const thermalEstimated =
 			qObj.thermalEstimated === true ||
 			qObj.isEstimated === true ||
