@@ -1046,6 +1046,9 @@ export async function ensureAllObjectsExist(
 				}
 			}
 
+			const targetMin = targetType === 'number' ? definition.min : undefined;
+			const targetMax = targetType === 'number' ? definition.max : undefined;
+
 			const commonDef: ioBroker.StateCommon = {
 				name: finalName,
 				type: targetType,
@@ -1053,8 +1056,8 @@ export async function ensureAllObjectsExist(
 				unit: definition.unit || '',
 				read: definition.role === 'button' ? false : true,
 				write: isWritableState,
-				...(definition.min !== undefined ? { min: definition.min } : {}),
-				...(definition.max !== undefined ? { max: definition.max } : {}),
+				...(targetMin !== undefined ? { min: targetMin } : {}),
+				...(targetMax !== undefined ? { max: targetMax } : {}),
 				...(resolvedStates !== undefined ? { states: resolvedStates } : {}),
 			};
 
@@ -1091,8 +1094,8 @@ export async function ensureAllObjectsExist(
 					JSON.stringify(existingCommon.name) !== JSON.stringify(commonDef.name) ||
 					existingCommon.read !== commonDef.read ||
 					existingCommon.write !== isWritableState ||
-					existingCommon.min !== definition.min ||
-					existingCommon.max !== definition.max ||
+					existingCommon.min !== targetMin ||
+					existingCommon.max !== targetMax ||
 					JSON.stringify(existingCommon.states) !== JSON.stringify(resolvedStates);
 
 				if (needsUpdate) {

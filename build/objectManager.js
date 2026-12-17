@@ -663,6 +663,8 @@ async function ensureAllObjectsExist(adapter, cachedObjects) {
           isWritableState = true;
         }
       }
+      const targetMin = targetType === "number" ? definition.min : void 0;
+      const targetMax = targetType === "number" ? definition.max : void 0;
       const commonDef = {
         name: finalName,
         type: targetType,
@@ -670,8 +672,8 @@ async function ensureAllObjectsExist(adapter, cachedObjects) {
         unit: definition.unit || "",
         read: definition.role === "button" ? false : true,
         write: isWritableState,
-        ...definition.min !== void 0 ? { min: definition.min } : {},
-        ...definition.max !== void 0 ? { max: definition.max } : {},
+        ...targetMin !== void 0 ? { min: targetMin } : {},
+        ...targetMax !== void 0 ? { max: targetMax } : {},
         ...resolvedStates !== void 0 ? { states: resolvedStates } : {}
       };
       const existingObj = existingObjects[fullId];
@@ -699,7 +701,7 @@ async function ensureAllObjectsExist(adapter, cachedObjects) {
         existingObjects[fullId] = { ...stateObj, _id: fullId };
       } else {
         const existingCommon = existingObj.common || {};
-        const needsUpdate = existingCommon.type !== targetType || existingCommon.role !== definition.role || (typeof existingCommon.unit === "string" ? existingCommon.unit : "") !== (definition.unit || "") || JSON.stringify(existingCommon.name) !== JSON.stringify(commonDef.name) || existingCommon.read !== commonDef.read || existingCommon.write !== isWritableState || existingCommon.min !== definition.min || existingCommon.max !== definition.max || JSON.stringify(existingCommon.states) !== JSON.stringify(resolvedStates);
+        const needsUpdate = existingCommon.type !== targetType || existingCommon.role !== definition.role || (typeof existingCommon.unit === "string" ? existingCommon.unit : "") !== (definition.unit || "") || JSON.stringify(existingCommon.name) !== JSON.stringify(commonDef.name) || existingCommon.read !== commonDef.read || existingCommon.write !== isWritableState || existingCommon.min !== targetMin || existingCommon.max !== targetMax || JSON.stringify(existingCommon.states) !== JSON.stringify(resolvedStates);
         if (needsUpdate) {
           const mergedCommon = mergeCommonPreservingUserMetadata(existingCommon, commonDef);
           await safeExtendObject(adapter, stateId, { type: "state", common: mergedCommon });

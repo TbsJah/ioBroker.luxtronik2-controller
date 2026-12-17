@@ -125,7 +125,7 @@ function validateHupBounds(adapter) {
   }
   return { valid: true, bounds };
 }
-async function resolvePumpType(adapter, nowMs, maxAgeMs) {
+async function resolvePumpType(adapter) {
   var _a;
   let stateRejectedReason = null;
   try {
@@ -133,9 +133,7 @@ async function resolvePumpType(adapter, nowMs, maxAgeMs) {
     if (maxPwmState !== null && maxPwmState !== void 0) {
       const validated = (0, import_actionHandlers.readValidatedNumberState)(maxPwmState, {
         min: 0,
-        max: 100,
-        maxAgeMs,
-        now: nowMs
+        max: 100
       });
       if (validated.ok) {
         return {
@@ -196,9 +194,7 @@ async function checkUnderlyingHupSensorStates(adapter, nowMs, maxAgeMs) {
     if (voltState !== null && voltState !== void 0) {
       const res = (0, import_actionHandlers.readValidatedNumberState)(voltState, {
         min: CONSTANTS.MIN_VOLTAGE_V,
-        max: CONSTANTS.MAX_VOLTAGE_V,
-        maxAgeMs,
-        now: nowMs
+        max: CONSTANTS.MAX_VOLTAGE_V
       });
       if (!res.ok && res.reason !== "missing") {
         return `voltage_state:${res.reason}(${res.detail})`;
@@ -313,7 +309,7 @@ async function handleHupOptimization(adapter, istHeizen, spreizung, hupAktiv, la
     });
     return lastPumpOptimization;
   }
-  const pumpInfo = await resolvePumpType(adapter, now, maxAgeMs);
+  const pumpInfo = await resolvePumpType(adapter);
   if (pumpInfo.pumpType === "unknown") {
     if (adapter.isDebugLogActive) {
       (0, import_logger.writeLog)(`HUP: ${pumpInfo.reason}. 0-10V Optimierung wird \xFCbersprungen.`, "debug", adapter);

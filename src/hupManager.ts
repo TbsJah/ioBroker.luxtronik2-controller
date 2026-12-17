@@ -239,14 +239,10 @@ export function validateHupBounds(adapter: LuxtronikAdapter): HupBoundsValidatio
  * des States `heating_max_circ_pump_speed` sowie sicherem Rohparameter-Fallback (`P1032`).
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
- * @param nowMs - Referenzzeitpunkt in Unix-Millisekunden.
- * @param maxAgeMs - Maximal zulässiges Sensoralter in Millisekunden.
  * @returns Erkannter Pumpentyp, Rohwert (falls bekannt) und Diagnosegrund.
  */
 async function resolvePumpType(
 	adapter: LuxtronikAdapter,
-	nowMs: number,
-	maxAgeMs: number,
 ): Promise<{ pumpType: HupPumpType; maxPwmSpeed: number | null; reason: string }> {
 	let stateRejectedReason: string | null = null;
 
@@ -256,8 +252,6 @@ async function resolvePumpType(
 			const validated = readValidatedNumberState(maxPwmState, {
 				min: 0,
 				max: 100,
-				maxAgeMs,
-				now: nowMs,
 			});
 			if (validated.ok) {
 				return {
@@ -269,7 +263,7 @@ async function resolvePumpType(
 							: '0-10V pump verified via state',
 				};
 			}
-			// Bei explizit schlechter Qualität (`q !== 0`), unbestätigt oder veraltet nicht blind als gültig akzeptieren
+			// Bei explizit schlechter Qualität (`q !== 0`) oder unbestätigt nicht blind als gültig akzeptieren
 			if (validated.reason !== 'missing') {
 				stateRejectedReason = `heating_max_circ_pump_speed:${validated.reason}(${validated.detail})`;
 			}
@@ -277,7 +271,6 @@ async function resolvePumpType(
 	} catch {
 		// Fallback auf Rohparameter-Cache prüfen
 	}
-
 	if (stateRejectedReason) {
 		return {
 			pumpType: 'unknown',
@@ -345,8 +338,6 @@ async function checkUnderlyingHupSensorStates(
 			const res = readValidatedNumberState(voltState, {
 				min: CONSTANTS.MIN_VOLTAGE_V,
 				max: CONSTANTS.MAX_VOLTAGE_V,
-				maxAgeMs,
-				now: nowMs,
 			});
 			if (!res.ok && res.reason !== 'missing') {
 				return `voltage_state:${res.reason}(${res.detail})`;
@@ -517,7 +508,7 @@ export async function handleHupOptimization(
 	}
 
 	// 2. Pumpentyp mit Qualitäts-/Frischeprüfung & P1032-Fallback bestimmen
-	const pumpInfo = await resolvePumpType(adapter, now, maxAgeMs);
+	const pumpInfo = await resolvePumpType(adapter);
 	if (pumpInfo.pumpType === 'unknown') {
 		if (adapter.isDebugLogActive) {
 			writeLog(`HUP: ${pumpInfo.reason}. 0-10V Optimierung wird übersprungen.`, 'debug', adapter);
