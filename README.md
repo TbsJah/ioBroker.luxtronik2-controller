@@ -217,6 +217,11 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Separated active faults from normal operating modes and preserved unknown code IDs
     - Added automatic and explicit timer-table JSON cache invalidation (`invalidateTimerTableCache`)
 
+* `utils.ts`
+    - Added cycle-free `readReliableNumberState()` separating missing, invalid, stale, bad-quality, unconfirmed, and genuine `0` values
+    - Tightened `getNumber()` against trailing text and booleans
+    - Added `delayWithStatus()` and `abortAdapterDelays()` with `AbortSignal`, deadlines, and shutdown teardown
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
