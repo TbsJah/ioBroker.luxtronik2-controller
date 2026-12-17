@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.9.2 (2026-12-17)
 
 - Fixed js-controller 7.0.0 object validation warnings on string timer states (`Settings.07_Tables.*`): `ensureAllObjectsExist()` in `src/objectManager.ts` now applies `common.min` and `common.max` only to `number` states and repairs existing non-numeric objects accordingly
 - Fixed HUP optimization stalling with `voltage_state:stale` in `src/hupManager.ts`: removed `maxAgeMs` freshness checks on static setting parameters `heating_system_circ_pump_voltage_nominal` (P0867) and `heating_max_circ_pump_speed` (P1032) while keeping quality (`q`), confirmation (`ack`), and value range validation active
@@ -393,15 +392,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Added explicit read-only default `permissions` (`contents: read`) to `.github/workflows/test-and-release.yml` (`actions/missing-workflow-permissions`) while retaining write permissions solely for the `deploy` job
 
 - Removed `@iobroker/dev-server` from `devDependencies` and updated `package-lock.json` to resolve transitive development security alerts (`xmldom`, `form-data`, `serialize-javascript`, `request` chain)
-
-### 2.7.2 (2026-12-15)
-
-- Hardened ZIP rollback recovery and display formatting in `src/zipManager.ts`: evaluated rollback results on partial activation failures (preserving `originalZipConfig`, keeping `Virtual_ZIP_Status = true`, and scheduling bounded retries) and formatted restored raw timer values into proper `HH:MM:SS` strings via `formatTimerSecondsToTime()`
-- Decoupled alarm delivery from polling and fixed history/identity edge cases in `src/notificationManager.ts` & `src/main.ts`: initialized error/outage monitoring even on empty `[]` histories, introduced a per-adapter serialized background delivery worker (`awaitDelivery: false`), identified events by composite keys (`timestamp:code:description`) so same-second errors are never merged, and treated empty Telegram responses (`{}`) without positive indicators as unconfirmed
-- Tracked confirmed firmware update notifications per channel in `src/updateManager.ts` (`hidden.update_manager.last_notified_channels`) so versions are only marked fully notified after all active channels confirm delivery
-- Added exponential-backoff availability recovery and consistent disconnect handling in `src/modbusManager.ts` & `src/main.ts` so Modbus recovers automatically after an offline startup and updates `isAvailable` cleanly on read/write connection failures
-- Fixed `runDtaBackup` message routing with callbacks and enforced numeric string normalization & bounds checks in `syncConfigValue()` in `src/main.ts`
-- Hardened sensor quality, freshness, deletion, and slug collision handling across `src/heatingCircuitManager.ts`, `src/copManager.ts`, `src/costManager.ts`, and `src/main.ts`: rejected bad-quality (`q !== 0`) and stale sensors/tariffs, forwarded foreign `state = null` deletions to invalidate live heating-circuit values while preserving stable snapshots, reserved all global heating-circuit state IDs, and expanded the regression test suite (`src/main.test.ts`) to 71 tests
 
 ## 🙌 Acknowledgements & History
 

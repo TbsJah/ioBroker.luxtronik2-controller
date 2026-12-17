@@ -23,6 +23,15 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.7.2 (2026-12-15)
+
+- Hardened ZIP rollback recovery and display formatting in `src/zipManager.ts`: evaluated rollback results on partial activation failures (preserving `originalZipConfig`, keeping `Virtual_ZIP_Status = true`, and scheduling bounded retries) and formatted restored raw timer values into proper `HH:MM:SS` strings via `formatTimerSecondsToTime()`
+- Decoupled alarm delivery from polling and fixed history/identity edge cases in `src/notificationManager.ts` & `src/main.ts`: initialized error/outage monitoring even on empty `[]` histories, introduced a per-adapter serialized background delivery worker (`awaitDelivery: false`), identified events by composite keys (`timestamp:code:description`) so same-second errors are never merged, and treated empty Telegram responses (`{}`) without positive indicators as unconfirmed
+- Tracked confirmed firmware update notifications per channel in `src/updateManager.ts` (`hidden.update_manager.last_notified_channels`) so versions are only marked fully notified after all active channels confirm delivery
+- Added exponential-backoff availability recovery and consistent disconnect handling in `src/modbusManager.ts` & `src/main.ts` so Modbus recovers automatically after an offline startup and updates `isAvailable` cleanly on read/write connection failures
+- Fixed `runDtaBackup` message routing with callbacks and enforced numeric string normalization & bounds checks in `syncConfigValue()` in `src/main.ts`
+- Hardened sensor quality, freshness, deletion, and slug collision handling across `src/heatingCircuitManager.ts`, `src/copManager.ts`, `src/costManager.ts`, and `src/main.ts`: rejected bad-quality (`q !== 0`) and stale sensors/tariffs, forwarded foreign `state = null` deletions to invalidate live heating-circuit values while preserving stable snapshots, reserved all global heating-circuit state IDs, and expanded the regression test suite (`src/main.test.ts`) to 71 tests
+
 ## 2.7.1 (2026-12-15)
 
 - Hardened ZIP run-generation tracking and original backup sourcing in `src/zipManager.ts`: bound shutoff timers and stop retries to monotonic run generations so stale timer callbacks cannot cancel newer ZIP extensions, and prioritized hardware raw parameters (or confirmed `ack: true` states only) over unconfirmed user values when saving `originalZipConfig`
