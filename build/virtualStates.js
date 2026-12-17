@@ -463,23 +463,23 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
       await adapter.setStateChangedAsync(dpState, { val: extStateStr, ack: true });
     }
     const vd1Idx = (0, import_stateMapping.getLuxIdByKey)("VD1out");
-    const vd1Raw = vd1Idx !== void 0 ? rawValues[vd1Idx] : void 0;
+    const vd1Raw = vd1Idx >= 0 ? rawValues[vd1Idx] : void 0;
     const vd1On = vd1Raw === 1 || String(vd1Raw).toLowerCase() === "true";
     const vd1Path = (0, import_stateMapping.getDpPath)("VD1out");
     const vd1State = vd1Path ? await adapter.getStateAsync(vd1Path) : null;
     const vd1LcSec = vd1State && typeof vd1State.lc === "number" && vd1State.lc > 0 ? Math.max(0, Math.floor((Date.now() - vd1State.lc) / 1e3)) : 0;
     const wpEinIdx = (0, import_stateMapping.getLuxIdByKey)("Time_WPein_akt");
-    const wpEinSec = wpEinIdx !== void 0 && typeof rawValues[wpEinIdx] === "number" && rawValues[wpEinIdx] > 0 ? rawValues[wpEinIdx] : 0;
+    const wpEinSec = wpEinIdx >= 0 && typeof rawValues[wpEinIdx] === "number" && rawValues[wpEinIdx] > 0 ? rawValues[wpEinIdx] : 0;
     const compSec = vd1On ? Math.max(vd1LcSec, wpEinSec) : vd1LcSec;
     const compFmt = formatDurationDetailed(compSec, lang);
     const compPrefix = lang === "de" ? vd1On ? "Verdichter l\xE4uft seit" : "Verdichter aus seit" : vd1On ? "Compressor running since" : "Compressor idle since";
     const dpCompDur = (0, import_stateMapping.getDpPath)("compressor_runtime_current");
-    if (dpCompDur && adapter.createdStates.has(dpCompDur)) {
-      await adapter.setStateChangedAsync(dpCompDur, vd1On ? compFmt.compact : "00:00:00", true);
+    if (isCreatedStateAvailable(adapter, dpCompDur)) {
+      await adapter.setStateChangedAsync(dpCompDur, { val: vd1On ? compFmt.compact : "00:00:00", ack: true });
     }
     const dpCompStr = (0, import_stateMapping.getDpPath)("compressor_runtime_string");
-    if (dpCompStr && adapter.createdStates.has(dpCompStr)) {
-      await adapter.setStateChangedAsync(dpCompStr, `${compPrefix} ${compFmt.text}`, true);
+    if (isCreatedStateAvailable(adapter, dpCompStr)) {
+      await adapter.setStateChangedAsync(dpCompStr, { val: `${compPrefix} ${compFmt.text}`, ack: true });
     }
     const hotWaterBoilerValve = (_m = rawValues[resolveLuxId("BUPout", 38)]) != null ? _m : 0;
     const opStateHotWaterOriginal = rawValues[124];

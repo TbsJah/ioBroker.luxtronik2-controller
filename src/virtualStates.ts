@@ -757,7 +757,7 @@ export async function updateStatusStrings(
 
 		// Durchgehende Verdichterlaufzeit über Moduswechsel (Heizen <-> WW <-> Abtauen) hinweg
 		const vd1Idx = getLuxIdByKey('VD1out');
-		const vd1Raw = vd1Idx !== undefined ? rawValues[vd1Idx] : undefined;
+		const vd1Raw = vd1Idx >= 0 ? rawValues[vd1Idx] : undefined;
 		const vd1On = vd1Raw === 1 || String(vd1Raw).toLowerCase() === 'true';
 
 		const vd1Path = getDpPath('VD1out');
@@ -769,7 +769,7 @@ export async function updateStatusStrings(
 
 		const wpEinIdx = getLuxIdByKey('Time_WPein_akt');
 		const wpEinSec =
-			wpEinIdx !== undefined && typeof rawValues[wpEinIdx] === 'number' && rawValues[wpEinIdx] > 0
+			wpEinIdx >= 0 && typeof rawValues[wpEinIdx] === 'number' && rawValues[wpEinIdx] > 0
 				? rawValues[wpEinIdx]
 				: 0;
 
@@ -786,13 +786,13 @@ export async function updateStatusStrings(
 					: 'Compressor idle since';
 
 		const dpCompDur = getDpPath('compressor_runtime_current');
-		if (dpCompDur && (adapter as unknown as { createdStates: Set<string> }).createdStates.has(dpCompDur)) {
-			await adapter.setStateChangedAsync(dpCompDur, vd1On ? compFmt.compact : '00:00:00', true);
+		if (isCreatedStateAvailable(adapter, dpCompDur)) {
+			await adapter.setStateChangedAsync(dpCompDur, { val: vd1On ? compFmt.compact : '00:00:00', ack: true });
 		}
 
 		const dpCompStr = getDpPath('compressor_runtime_string');
-		if (dpCompStr && (adapter as unknown as { createdStates: Set<string> }).createdStates.has(dpCompStr)) {
-			await adapter.setStateChangedAsync(dpCompStr, `${compPrefix} ${compFmt.text}`, true);
+		if (isCreatedStateAvailable(adapter, dpCompStr)) {
+			await adapter.setStateChangedAsync(dpCompStr, { val: `${compPrefix} ${compFmt.text}`, ack: true });
 		}
 
 		const hotWaterBoilerValve = rawValues[resolveLuxId('BUPout', 38)] ?? 0;
