@@ -194,6 +194,29 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Added heating-cycle stability guard across mode transitions
     - Handled failed writes without advancing cooldown and published `hup_status_json` diagnostics
 
+* `logger.ts`
+    - Guarded against late post-shutdown logs and safely handled fallback reassignment on `unregisterLogger()`
+    - Added bounded per-instance throttling for repeated sensor/network errors with `critical` bypass
+    - Added machine-readable log codes, context metadata, and `getRecentStructuredLogs()`
+    - Documented custom debug-to-info redirection and volume limits (`LOGGER_POLICY`)
+
+* `luxtronik2.d.ts`
+    - Replaced implicit-`any` ambient declarations with explicit typed interfaces
+    - Kept legacy modules conservatively until full import inventory confirms removal
+
+* `zipManager.ts`
+    - Validated persisted backups strictly before restore and preserved invalid backups as `recovery_error` (B04)
+    - Added timeouts to display, relay, Modbus, and storage promises inside the serial queue
+    - Re-checked shutdown lock and run generation across async await phases
+    - Published structured runtime/recovery status (`zip_status_json`) separating running, unconfirmed stop, and recovery errors
+
+* `virtualStates.ts`
+    - Validated quality (`q`), `ack`, and freshness for energy sums and temperature spread, setting unknown derived states to `null`
+    - Isolated custom-state updates per entry and standardized `datetime` formatting (`device_utc`)
+    - Added explicit `domain`, `eventKey`, `isoUtc`, and `timeReference` to error/outage history JSON
+    - Separated active faults from normal operating modes and preserved unknown code IDs
+    - Added automatic and explicit timer-table JSON cache invalidation (`invalidateTimerTableCache`)
+
 ### 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:

@@ -21,6 +21,8 @@ __export(virtualStates_exports, {
   calculateTemperatureSpread: () => calculateTemperatureSpread,
   calculateTotalEnergy: () => calculateTotalEnergy,
   calculateTotalThermalEnergy: () => calculateTotalThermalEnergy,
+  clearVirtualStatesState: () => clearVirtualStatesState,
+  invalidateTimerTableCache: () => invalidateTimerTableCache,
   updateCustomStates: () => updateCustomStates,
   updateErrorHistory: () => updateErrorHistory,
   updateOutageHistory: () => updateOutageHistory,
@@ -30,10 +32,15 @@ __export(virtualStates_exports, {
 });
 module.exports = __toCommonJS(virtualStates_exports);
 var import_codes = require("./codes");
+var import_convert = require("./convert");
+var import_costManager = require("./costManager");
 var import_logger = require("./logger");
 var import_objectManager = require("./objectManager");
 var import_stateMapping = require("./stateMapping");
 const SUM_ZERO_RESET_CONFIRM_POLLS = 3;
+const MIN_TELEMETRY_MAX_AGE_MS = 5 * 6e4;
+const MAX_TELEMETRY_MAX_AGE_MS = 15 * 6e4;
+const STRICT_NUMBER_REGEX = /^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/;
 const sumZeroDropStreaks = /* @__PURE__ */ new WeakMap();
 const timerTableJsonCache = /* @__PURE__ */ new WeakMap();
 function getSumZeroStreakMap(adapter) {
@@ -44,30 +51,57 @@ function getSumZeroStreakMap(adapter) {
   }
   return map;
 }
-function getTimerCacheMap(adapter) {
-  let map = timerTableJsonCache.get(adapter);
-  if (!map) {
-    map = /* @__PURE__ */ new Map();
-    timerTableJsonCache.set(adapter, map);
+function getTimerCacheMap(adapter, signature) {
+  let entry = timerTableJsonCache.get(adapter);
+  if (!entry || entry.signature !== signature) {
+    entry = {
+      signature,
+      payloads: /* @__PURE__ */ new Map()
+    };
+    timerTableJsonCache.set(adapter, entry);
   }
-  return map;
+  return entry.payloads;
+}
+function invalidateTimerTableCache(adapter) {
+  timerTableJsonCache.delete(adapter);
+}
+function clearVirtualStatesState(adapter) {
+  sumZeroDropStreaks.delete(adapter);
+  timerTableJsonCache.delete(adapter);
 }
 function resolveLuxId(key, fallback) {
   const id = (0, import_stateMapping.getLuxIdByKey)(key);
   return id >= 0 ? id : fallback;
 }
-function readFiniteNonNegative(state) {
-  if (!state || state.val === null || state.val === void 0 || state.val === "") {
-    return null;
+function getMaxTelemetryAgeMs(adapter) {
+  const cfg = adapter.config;
+  const rawInterval = cfg.interval;
+  const intervalSec = typeof rawInterval === "number" && Number.isFinite(rawInterval) && rawInterval > 0 ? rawInterval : 45;
+  return Math.min(MAX_TELEMETRY_MAX_AGE_MS, Math.max(MIN_TELEMETRY_MAX_AGE_MS, Math.round(intervalSec * 5 * 1e3)));
+}
+function parseStrictFinite(val) {
+  if (typeof val === "number") {
+    return Number.isFinite(val) ? val : null;
   }
-  if (typeof state.val === "number") {
-    return Number.isFinite(state.val) && state.val >= 0 ? state.val : null;
-  }
-  if (typeof state.val === "string") {
-    const parsed = Number(state.val.trim().replace(",", "."));
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed === "" || !STRICT_NUMBER_REGEX.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number(trimmed.replace(",", "."));
+    return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
+}
+function readValidatedFiniteNumber(state, maxAgeMs, nowMs) {
+  if (!state || state.val === null || state.val === void 0 || state.val === "" || !(0, import_costManager.hasGoodStateQuality)(state) || !(0, import_costManager.hasConfirmedState)(state) || !(0, import_costManager.isStateFresh)(state, maxAgeMs, nowMs)) {
+    return null;
+  }
+  return parseStrictFinite(state.val);
+}
+function readValidatedNonNegative(state, maxAgeMs, nowMs) {
+  const num = readValidatedFiniteNumber(state, maxAgeMs, nowMs);
+  return num !== null && num >= 0 ? num : null;
 }
 function formatSecondsToHHMM(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) {
@@ -78,16 +112,31 @@ function formatSecondsToHHMM(seconds) {
   const m = Math.floor(clamped % 3600 / 60).toString().padStart(2, "0");
   return `${h}:${m}`;
 }
+function isCreatedStateAvailable(adapter, dp) {
+  if (!dp) {
+    return false;
+  }
+  const createdStates = adapter.createdStates;
+  if (!createdStates || createdStates.size === 0) {
+    return true;
+  }
+  return createdStates.has(dp);
+}
 async function calculateSum(adapter, sourceId1, sourceId2, targetId, logName, rawValues, rawIndex1, rawIndex2, factor = 0.1) {
   var _a;
+  if (!targetId) {
+    return;
+  }
   try {
+    const nowMs = Date.now();
+    const maxAgeMs = getMaxTelemetryAgeMs(adapter);
     const [state1, state2, currentState] = await Promise.all([
       adapter.getStateAsync(sourceId1),
       adapter.getStateAsync(sourceId2),
       adapter.getStateAsync(targetId)
     ]);
-    let val1 = readFiniteNonNegative(state1);
-    let val2 = readFiniteNonNegative(state2);
+    let val1 = readValidatedNonNegative(state1, maxAgeMs, nowMs);
+    let val2 = readValidatedNonNegative(state2, maxAgeMs, nowMs);
     const config = adapter.config;
     const rawParamsCache = adapter.currentRawParams;
     const includeZwe = config.include_zwe_in_heating_energy === true;
@@ -107,12 +156,19 @@ async function calculateSum(adapter, sourceId1, sourceId2, targetId, logName, ra
         val2 = rawVal2 * factor;
       }
     }
+    const streaks = getSumZeroStreakMap(adapter);
     if (val1 === null || val2 === null) {
+      streaks.delete(targetId);
+      await adapter.setStateChangedAsync(targetId, { val: null, ack: true });
+      (0, import_logger.writeLog)(
+        `[VirtualStates] ${logName} marked unknown (null): missing, bad-quality, unconfirmed, or stale operand.`,
+        "debug",
+        adapter
+      );
       return;
     }
     const newSum = Math.round((val1 + val2) * 100) / 100;
-    const currentVal = readFiniteNonNegative(currentState);
-    const streaks = getSumZeroStreakMap(adapter);
+    const currentVal = readValidatedNonNegative(currentState, 0, nowMs);
     if (currentVal !== null && newSum < currentVal) {
       if (newSum === 0) {
         const nextStreak = ((_a = streaks.get(targetId)) != null ? _a : 0) + 1;
@@ -142,7 +198,7 @@ async function calculateSum(adapter, sourceId1, sourceId2, targetId, logName, ra
     } else {
       streaks.delete(targetId);
     }
-    await adapter.setStateChangedAsync(targetId, newSum, true);
+    await adapter.setStateChangedAsync(targetId, { val: newSum, ack: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Error calculating ${logName}: ${msg}`, "error", adapter);
@@ -174,34 +230,45 @@ async function calculateTotalEnergy(adapter, rawParams) {
     0.01
   );
 }
-async function updateHistory(adapter, rawValues, timeStartIndex, codeStartIndex, targetStateId, fallbackPrefix, codeMap) {
+async function updateHistory(adapter, rawValues, timeStartIndex, codeStartIndex, targetStateId, domain, lang) {
+  var _a;
   try {
-    const historyList = [];
+    const rawEntries = [];
     for (let i = 0; i < 5; i++) {
       const code = rawValues[codeStartIndex + i];
       const timestamp = rawValues[timeStartIndex + i];
-      if (timestamp !== void 0 && timestamp > 0) {
-        const date = new Date(timestamp * 1e3);
-        const formattedDate = date.toISOString().replace("T", " ").substring(0, 19);
-        let beschreibung = `${fallbackPrefix} (${code})`;
-        if (codeMap[code] !== void 0) {
-          beschreibung = codeMap[code];
-        }
-        historyList.push({
-          code,
-          beschreibung,
-          datum: formattedDate,
-          timestamp
-        });
+      if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0 || timestamp > import_convert.MAX_INT32_UNIX_SECONDS) {
+        continue;
       }
+      const formattedTs = (0, import_convert.formatUnixTimestamp)(timestamp, {
+        reference: "device_utc",
+        language: lang,
+        includeSeconds: true,
+        includeReferenceLabel: false,
+        zeroMeansReset: true
+      });
+      if (formattedTs.kind !== "value" || !formattedTs.isoUtc || formattedTs.unixSeconds === null) {
+        continue;
+      }
+      const resolved = (0, import_codes.resolveCode)(domain, code, lang);
+      const normalizedCode = (_a = resolved.code) != null ? _a : -1;
+      rawEntries.push({
+        domain,
+        recordType: "history",
+        eventKey: (0, import_codes.buildCodeEventKey)(domain, normalizedCode, formattedTs.unixSeconds),
+        code: normalizedCode,
+        known: resolved.known,
+        beschreibung: resolved.label,
+        datum: `${formattedTs.text} UTC`,
+        isoUtc: formattedTs.isoUtc,
+        timeReference: "device_utc",
+        timestamp: formattedTs.unixSeconds
+      });
     }
-    historyList.sort((a, b) => b.timestamp - a.timestamp);
-    const cleanList = historyList.map((entry, idx) => ({
+    rawEntries.sort((a, b) => b.timestamp - a.timestamp || a.eventKey.localeCompare(b.eventKey));
+    const cleanList = rawEntries.map((entry, idx) => ({
       index: idx + 1,
-      code: entry.code,
-      beschreibung: entry.beschreibung,
-      datum: entry.datum,
-      timestamp: entry.timestamp
+      ...entry
     }));
     const jsonStr = JSON.stringify(cleanList);
     const result = await adapter.setStateChangedAsync(targetStateId, { val: jsonStr, ack: true });
@@ -214,90 +281,93 @@ async function updateHistory(adapter, rawValues, timeStartIndex, codeStartIndex,
   }
 }
 async function updateErrorHistory(adapter, rawValues) {
-  const config = adapter.config;
-  const lang = config.language === "de" ? "de" : "en";
+  const cfg = adapter.config;
+  const lang = (0, import_codes.normalizeCodeLanguage)(cfg.language);
   const dpPath = (0, import_stateMapping.getDpPath)("Fehlerspeicher");
   if (dpPath) {
-    const fallback = lang === "de" ? "Unbekannter Fehler" : "Unknown error";
-    const codeMap = import_codes.ERROR_CODES[lang] || import_codes.ERROR_CODES.en;
-    await updateHistory(adapter, rawValues, 95, 100, dpPath, fallback, codeMap);
+    await updateHistory(adapter, rawValues, 95, 100, dpPath, "error", lang);
   }
 }
 async function updateOutageHistory(adapter, rawValues) {
-  const config = adapter.config;
-  const lang = config.language === "de" ? "de" : "en";
+  const cfg = adapter.config;
+  const lang = (0, import_codes.normalizeCodeLanguage)(cfg.language);
   const dpPath = (0, import_stateMapping.getDpPath)("Abschaltungen");
   if (dpPath) {
-    const fallback = lang === "de" ? "Unbekannte Abschaltung" : "Unknown outage";
-    const codeMap = import_codes.OUTAGE_CODES[lang] || import_codes.OUTAGE_CODES.en;
-    await updateHistory(adapter, rawValues, 111, 106, dpPath, fallback, codeMap);
+    await updateHistory(adapter, rawValues, 111, 106, dpPath, "outage", lang);
   }
 }
 async function calculateTemperatureSpread(adapter) {
   try {
     const vorlaufPath = (0, import_stateMapping.getDpPath)("temperature_supply");
     const ruecklaufPath = (0, import_stateMapping.getDpPath)("temperature_return");
-    if (!vorlaufPath || !ruecklaufPath) {
+    const targetSpreadPath = (0, import_stateMapping.getDpPath)("spreizung_vorlauf_ruecklauf");
+    if (!vorlaufPath || !ruecklaufPath || !targetSpreadPath) {
       return;
     }
+    const nowMs = Date.now();
+    const maxAgeMs = getMaxTelemetryAgeMs(adapter);
     const [vorlaufState, ruecklaufState] = await Promise.all([
       adapter.getStateAsync(vorlaufPath),
       adapter.getStateAsync(ruecklaufPath)
     ]);
-    if (vorlaufState && ruecklaufState && typeof vorlaufState.val === "number" && typeof ruecklaufState.val === "number" && Number.isFinite(vorlaufState.val) && Number.isFinite(ruecklaufState.val)) {
-      const spreizung = parseFloat((vorlaufState.val - ruecklaufState.val).toFixed(2));
-      const targetSpreadPath = (0, import_stateMapping.getDpPath)("spreizung_vorlauf_ruecklauf");
-      if (targetSpreadPath) {
-        await adapter.setStateChangedAsync(targetSpreadPath, spreizung, true);
-      }
+    const supplyVal = readValidatedFiniteNumber(vorlaufState, maxAgeMs, nowMs);
+    const returnVal = readValidatedFiniteNumber(ruecklaufState, maxAgeMs, nowMs);
+    if (supplyVal === null || returnVal === null) {
+      await adapter.setStateChangedAsync(targetSpreadPath, { val: null, ack: true });
+      (0, import_logger.writeLog)(
+        "[VirtualStates] Temperature spread marked unknown (null): supply or return sensor missing, bad-quality, unconfirmed, or stale.",
+        "debug",
+        adapter
+      );
+      return;
     }
+    const spreizung = parseFloat((supplyVal - returnVal).toFixed(2));
+    await adapter.setStateChangedAsync(targetSpreadPath, { val: spreizung, ack: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Error calculating temperature spread: ${msg}`, "error", adapter);
   }
 }
 async function updateStatusStrings(adapter, rawValues, rawParams) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
   try {
-    const config = adapter.config;
-    const lang = config.language === "de" ? "de" : "en";
+    const cfg = adapter.config;
+    const lang = (0, import_codes.normalizeCodeLanguage)(cfg.language);
     let zeitSec = rawValues[120];
     const codeZ1 = rawValues[117];
     const codeZ3 = rawValues[119];
     const isModernFirmware = (codeZ1 === void 0 || codeZ1 === 0) && (codeZ3 === void 0 || codeZ3 === 0);
     if (isModernFirmware && (zeitSec === void 0 || zeitSec === 0)) {
       const bzState = await adapter.getStateAsync((0, import_stateMapping.getDpPath)("WP_BZ_akt"));
-      if (bzState && bzState.lc) {
-        zeitSec = Math.floor((Date.now() - bzState.lc) / 1e3);
+      if (bzState && typeof bzState.lc === "number" && Number.isFinite(bzState.lc) && bzState.lc > 0) {
+        zeitSec = Math.max(0, Math.floor((Date.now() - bzState.lc) / 1e3));
       } else {
         zeitSec = 0;
       }
     }
-    const h = Math.floor((zeitSec || 0) / 3600);
-    const m = Math.floor((zeitSec || 0) % 3600 / 60);
-    const s = (zeitSec || 0) % 60;
+    const safeZeitSec = typeof zeitSec === "number" && Number.isFinite(zeitSec) && zeitSec >= 0 ? Math.floor(zeitSec) : 0;
+    const h = Math.floor(safeZeitSec / 3600);
+    const m = Math.floor(safeZeitSec % 3600 / 60);
+    const s = safeZeitSec % 60;
     const zeitStringDuration = `${h.toString().padStart(2, "0")}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
     const hText = lang === "de" ? h === 1 ? "Stunde" : "Stunden" : h === 1 ? "hour" : "hours";
     const mText = lang === "de" ? m === 1 ? "Minute" : "Minuten" : m === 1 ? "minute" : "minutes";
     const sText = lang === "de" ? s === 1 ? "Sekunde" : "Sekunden" : s === 1 ? "second" : "seconds";
     const zeitStringText = `${h} ${hText} ${m} ${mText} ${s} ${sText}`;
-    const line1Map = import_codes.STATE_LINE_1[lang] || import_codes.STATE_LINE_1.en;
-    const line2Map = import_codes.STATE_LINE_2[lang] || import_codes.STATE_LINE_2.en;
-    const line3Map = import_codes.STATE_LINE_3[lang] || import_codes.STATE_LINE_3.en;
-    const stateHeatingMap = import_codes.STATE_HEATING[lang] || import_codes.STATE_HEATING.en;
     const Absenkung = ((_a = rawParams[(0, import_stateMapping.getLuxIdByKey)("deltaHeatingReduction")]) != null ? _a : 0) / 10;
     const AbsenkungMax = ((_b = rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdTemperatureSetBack")]) != null ? _b : 0) / 10;
     const R\u00FCcklaufSollMin = ((_c = rawParams[(0, import_stateMapping.getLuxIdByKey)("returnTemperatureTargetMin")]) != null ? _c : 150) / 10;
     const BetriebsartHeizung = (_d = rawParams[(0, import_stateMapping.getLuxIdByKey)("heating_operation_mode")]) != null ? _d : 0;
     const Au\u00DFentemperatur = ((_e = rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_outside")]) != null ? _e : 0) / 10;
     const HeatingLimit = (_f = rawParams[(0, import_stateMapping.getLuxIdByKey)("heatingLimit")]) != null ? _f : 0;
-    const opStateHeatingVal = (_g = rawValues[(0, import_stateMapping.getLuxIdByKey)("opStateHeating")]) != null ? _g : 3;
-    const Mitteltemperatur = ((_h = rawValues[(0, import_stateMapping.getLuxIdByKey)("Mitteltemperatur")]) != null ? _h : 150) / 10;
-    const thresholdHeatingLimit = ((_i = rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdHeatingLimit")]) != null ? _i : 150) / 10;
-    const temperature_target_return = ((_j = rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_target_return")]) != null ? _j : 150) / 10;
-    const Parallelverschiebung = ((_k = rawParams[(0, import_stateMapping.getLuxIdByKey)("heating_temperature")]) != null ? _k : 0) / 10;
+    const opStateHeatingVal = rawValues[(0, import_stateMapping.getLuxIdByKey)("opStateHeating")];
+    const Mitteltemperatur = ((_g = rawValues[(0, import_stateMapping.getLuxIdByKey)("Mitteltemperatur")]) != null ? _g : 150) / 10;
+    const thresholdHeatingLimit = ((_h = rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdHeatingLimit")]) != null ? _h : 150) / 10;
+    const temperature_target_return = ((_i = rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_target_return")]) != null ? _i : 150) / 10;
+    const Parallelverschiebung = ((_j = rawParams[(0, import_stateMapping.getLuxIdByKey)("heating_temperature")]) != null ? _j : 0) / 10;
     const isAtHeatingLimit = HeatingLimit === 1 && Mitteltemperatur >= thresholdHeatingLimit;
-    let heatingStr = stateHeatingMap[opStateHeatingVal] || `Unknown (${opStateHeatingVal})`;
+    const heatingResolved = (0, import_codes.resolveCode)("heating_state", opStateHeatingVal, lang);
+    let heatingStr = heatingResolved.label;
     if (opStateHeatingVal === 2) {
       heatingStr += ` (Target ${R\u00FCcklaufSollMin} \xB0C)`;
     } else if (opStateHeatingVal === 4) {
@@ -314,12 +384,12 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
       } else if (opStateHeatingVal === 0) {
         if (Absenkung !== 0) {
           const vorzeichen = Absenkung > 0 ? "-" : "+";
-          heatingStr = `${stateHeatingMap[0]} ${vorzeichen}${Math.abs(Absenkung)} \xB0C`;
+          heatingStr = `${(0, import_codes.resolveCode)("heating_state", 0, lang).label} ${vorzeichen}${Math.abs(Absenkung)} \xB0C`;
         } else {
           heatingStr = lang === "de" ? "Normal (Zeitprogramm)" : "Normal (Timer)";
         }
       } else if (opStateHeatingVal === 1) {
-        heatingStr = stateHeatingMap[1] || "Normal";
+        heatingStr = (0, import_codes.resolveCode)("heating_state", 1, lang).label;
         if (BetriebsartHeizung === 0 && Au\u00DFentemperatur < AbsenkungMax) {
           const textNormal = lang === "de" ? " da AT" : " because outside temp";
           heatingStr += `${textNormal} < ${AbsenkungMax} \xB0C`;
@@ -331,17 +401,26 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
       }
     }
     const dpHeating = (0, import_stateMapping.getDpPath)("opStateHeatingString");
-    if (dpHeating && adapter.createdStates.has(dpHeating)) {
-      await adapter.setStateChangedAsync(dpHeating, heatingStr, true);
+    if (isCreatedStateAvailable(adapter, dpHeating)) {
+      await adapter.setStateChangedAsync(dpHeating, { val: heatingStr, ack: true });
     }
-    let stateStr = "Unknown";
-    let extStateStr = "Unknown";
+    let stateStr = lang === "de" ? "Unbekannt" : "Unknown";
+    let extStateStr = lang === "de" ? "Unbekannt" : "Unknown";
     if (!isModernFirmware) {
       const codeZ2 = rawValues[118];
-      stateStr = line3Map[codeZ3] || "Unknown";
-      if (line1Map[codeZ1]) {
-        const textZ2 = line2Map[codeZ2] || "";
-        extStateStr = `${line1Map[codeZ1]} ${textZ2} ${zeitStringDuration}`.trim();
+      const z1Resolved = (0, import_codes.resolveCode)("state_line_1", codeZ1, lang);
+      const z2Resolved = (0, import_codes.resolveCode)("state_line_2", codeZ2, lang);
+      const z3Resolved = (0, import_codes.resolveCode)("state_line_3", codeZ3, lang);
+      if (codeZ1 === 3) {
+        const activeFault = (0, import_codes.resolveCode)("error", codeZ3, lang);
+        stateStr = activeFault.known ? activeFault.label : `${z1Resolved.label}: ${activeFault.label}`;
+        extStateStr = `${z1Resolved.label} (${(_k = activeFault.code) != null ? _k : "?"})`;
+      } else {
+        stateStr = z3Resolved.label;
+        if (z1Resolved.known) {
+          const textZ2 = z2Resolved.known ? z2Resolved.label : "";
+          extStateStr = `${z1Resolved.label} ${textZ2} ${zeitStringDuration}`.trim();
+        }
       }
     } else {
       const bzMapEn = {
@@ -365,28 +444,33 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
         7: "K\xFChlbetrieb"
       };
       const bzMap = lang === "de" ? bzMapDe : bzMapEn;
-      const currentStateCode2 = (_l = rawValues[(0, import_stateMapping.getLuxIdByKey)("WP_BZ_akt")]) != null ? _l : 5;
-      stateStr = bzMap[currentStateCode2] || `Status ${currentStateCode2}`;
-      const isRunning = [0, 1, 2, 4, 6, 7].includes(currentStateCode2);
-      const line1Text = isRunning ? line1Map[0] || "Heat pump running" : line1Map[1] || "Heat pump idle";
-      const line2Text = line2Map[0] || "since";
-      extStateStr = `${line1Text} ${line2Text} ${zeitStringText}`;
+      const currentStateCode2 = rawValues[(0, import_stateMapping.getLuxIdByKey)("WP_BZ_akt")];
+      if (typeof currentStateCode2 === "number" && Number.isInteger(currentStateCode2)) {
+        stateStr = (_l = bzMap[currentStateCode2]) != null ? _l : `${lang === "de" ? "Unbekannter Status" : "Unknown status"} (${currentStateCode2})`;
+        const isRunning = [0, 1, 2, 4, 6, 7].includes(currentStateCode2);
+        const line1Text = (0, import_codes.resolveCode)("state_line_1", isRunning ? 0 : 1, lang).label;
+        const line2Text = (0, import_codes.resolveCode)("state_line_2", 0, lang).label;
+        extStateStr = `${line1Text} ${line2Text} ${zeitStringText}`;
+      } else {
+        stateStr = lang === "de" ? "Unbekannt" : "Unknown";
+        extStateStr = lang === "de" ? "Unbekannter Betriebszustand" : "Unknown operating state";
+      }
       const dpDuration = (0, import_stateMapping.getDpPath)("heatpump_duration");
-      if (dpDuration && adapter.createdStates.has(dpDuration)) {
-        await adapter.setStateChangedAsync(dpDuration, zeitStringDuration, true);
+      if (isCreatedStateAvailable(adapter, dpDuration)) {
+        await adapter.setStateChangedAsync(dpDuration, { val: zeitStringDuration, ack: true });
       }
     }
     const dpExtState = (0, import_stateMapping.getDpPath)("heatpump_extendet_state_string");
-    if (dpExtState && adapter.createdStates.has(dpExtState)) {
-      await adapter.setStateChangedAsync(dpExtState, stateStr, true);
+    if (isCreatedStateAvailable(adapter, dpExtState)) {
+      await adapter.setStateChangedAsync(dpExtState, { val: stateStr, ack: true });
     }
     const dpState = (0, import_stateMapping.getDpPath)("heatpump_state_string");
-    if (dpState && adapter.createdStates.has(dpState)) {
-      await adapter.setStateChangedAsync(dpState, extStateStr, true);
+    if (isCreatedStateAvailable(adapter, dpState)) {
+      await adapter.setStateChangedAsync(dpState, { val: extStateStr, ack: true });
     }
-    const hotWaterBoilerValve = rawValues[resolveLuxId("BUPout", 38)] || 0;
+    const hotWaterBoilerValve = (_m = rawValues[resolveLuxId("BUPout", 38)]) != null ? _m : 0;
     const opStateHotWaterOriginal = rawValues[124];
-    let hotWaterStr = "Unknown";
+    let hotWaterStr = lang === "de" ? "Unbekannt" : "Unknown";
     if (opStateHotWaterOriginal === 0) {
       hotWaterStr = lang === "de" ? "Sperrzeit" : "Lock time";
     } else if (opStateHotWaterOriginal === 1 && hotWaterBoilerValve === 1) {
@@ -396,14 +480,14 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
     } else if (opStateHotWaterOriginal === 3) {
       hotWaterStr = lang === "de" ? "Aus" : "Off";
     } else {
-      hotWaterStr = `Unknown [${opStateHotWaterOriginal}/${hotWaterBoilerValve}]`;
+      hotWaterStr = `Unknown [${opStateHotWaterOriginal != null ? opStateHotWaterOriginal : "?"}/${hotWaterBoilerValve}]`;
     }
     const dpHotWater = (0, import_stateMapping.getDpPath)("opStateHotWaterString");
-    if (dpHotWater && adapter.createdStates.has(dpHotWater)) {
-      await adapter.setStateChangedAsync(dpHotWater, hotWaterStr, true);
+    if (isCreatedStateAvailable(adapter, dpHotWater)) {
+      await adapter.setStateChangedAsync(dpHotWater, { val: hotWaterStr, ack: true });
     }
     const coolingOpMode = rawParams[(0, import_stateMapping.getLuxIdByKey)("cooling_operation_mode")];
-    const coolingReleaseTemp = ((_m = rawParams[resolveLuxId("cooling_release_temperature", 110)]) != null ? _m : 0) / 10;
+    const coolingReleaseTemp = ((_n = rawParams[resolveLuxId("cooling_release_temperature", 110)]) != null ? _n : 0) / 10;
     const rawFreigabe = rawValues[resolveLuxId("ID_WEB_FreigabKuehl", 146)];
     const isReleased = rawFreigabe === 1 || String(rawFreigabe).toLowerCase() === "true";
     const currentStateCode = rawValues[(0, import_stateMapping.getLuxIdByKey)("WP_BZ_akt")];
@@ -423,8 +507,8 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
       }
     }
     const dpCooling = (0, import_stateMapping.getDpPath)("opStateCoolingString");
-    if (dpCooling && adapter.createdStates.has(dpCooling)) {
-      await adapter.setStateChangedAsync(dpCooling, coolingStr, true);
+    if (isCreatedStateAvailable(adapter, dpCooling)) {
+      await adapter.setStateChangedAsync(dpCooling, { val: coolingStr, ack: true });
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -436,63 +520,6 @@ async function updateTimerTables(adapter, rawParams) {
     const effectiveRawParams = rawParams && rawParams.length > 0 ? rawParams : adapter.currentRawParams;
     const hasRawSnapshot = Boolean(effectiveRawParams && effectiveRawParams.length > 0);
     const createdStates = adapter.createdStates;
-    const jsonCache = getTimerCacheMap(adapter);
-    const fallbackTimeCache = /* @__PURE__ */ new Map();
-    const getTime = async (key) => {
-      if (hasRawSnapshot && effectiveRawParams) {
-        const luxIdx = (0, import_stateMapping.getLuxIdByKey)(key);
-        if (luxIdx !== void 0 && luxIdx >= 0 && effectiveRawParams[luxIdx] !== void 0) {
-          return formatSecondsToHHMM(effectiveRawParams[luxIdx]);
-        }
-      }
-      if (fallbackTimeCache.has(key)) {
-        return fallbackTimeCache.get(key) || "00:00";
-      }
-      try {
-        const dpPath = (0, import_stateMapping.getDpPath)(key);
-        if (!dpPath) {
-          return "00:00";
-        }
-        const state = await adapter.getStateAsync(dpPath);
-        if (state && typeof state.val === "string") {
-          const match = state.val.match(/^(\d{1,2}):(\d{1,2})/);
-          if (match) {
-            const formatted = `${match[1].padStart(2, "0")}:${match[2].padStart(2, "0")}`;
-            fallbackTimeCache.set(key, formatted);
-            return formatted;
-          }
-        }
-        return "00:00";
-      } catch {
-        return "00:00";
-      }
-    };
-    const processTable = async (targetKey, prefix, endStr, slots) => {
-      try {
-        const targetPath = (0, import_stateMapping.getDpPath)(targetKey);
-        if (!targetPath) {
-          return;
-        }
-        if (createdStates && createdStates.size > 0 && !createdStates.has(targetPath)) {
-          return;
-        }
-        const table = [];
-        for (let i = 1; i <= slots; i++) {
-          const [onTime, offTime] = await Promise.all([
-            getTime(`${prefix}Start${i}`),
-            getTime(`${prefix}${endStr}${i}`)
-          ]);
-          table.push({ on: onTime, off: offTime });
-        }
-        const jsonStr = JSON.stringify(table, null, 2);
-        if (jsonCache.get(targetPath) === jsonStr) {
-          return;
-        }
-        await adapter.setStateChangedAsync(targetPath, jsonStr, true);
-        jsonCache.set(targetPath, jsonStr);
-      } catch {
-      }
-    };
     const configs = [
       { target: "heatingOperationTimerTableWeek", prefix: "HZ_MoSo_", end: "End", slots: 3 },
       { target: "heatingOperationTimerTable52MonFri", prefix: "HZ_MoFr_", end: "Ende", slots: 3 },
@@ -535,6 +562,76 @@ async function updateTimerTables(adapter, rawParams) {
       { target: "hotWaterCircPumpTimerTableDaySaturday", prefix: "Zirkulation_Samstag_", end: "Ende", slots: 5 },
       { target: "hotWaterCircPumpTimerTableDaySunday", prefix: "Zirkulation_Sonntag_", end: "Ende", slots: 5 }
     ];
+    const activeTablePaths = configs.map((c) => (0, import_stateMapping.getDpPath)(c.target)).filter(
+      (p) => Boolean(p) && (!createdStates || createdStates.size === 0 || createdStates.has(p))
+    );
+    const cacheSignature = `${hasRawSnapshot ? "raw" : "state"}|${activeTablePaths.join(",")}`;
+    const jsonCache = getTimerCacheMap(adapter, cacheSignature);
+    const fallbackTimeCache = /* @__PURE__ */ new Map();
+    const getTime = async (key) => {
+      if (hasRawSnapshot && effectiveRawParams) {
+        const luxIdx = (0, import_stateMapping.getLuxIdByKey)(key);
+        if (luxIdx !== void 0 && luxIdx >= 0 && effectiveRawParams[luxIdx] !== void 0) {
+          return formatSecondsToHHMM(effectiveRawParams[luxIdx]);
+        }
+      }
+      if (fallbackTimeCache.has(key)) {
+        return fallbackTimeCache.get(key) || "00:00";
+      }
+      try {
+        const dpPath = (0, import_stateMapping.getDpPath)(key);
+        if (!dpPath) {
+          return "00:00";
+        }
+        const state = await adapter.getStateAsync(dpPath);
+        if (state && (0, import_costManager.hasGoodStateQuality)(state) && (0, import_costManager.hasConfirmedState)(state)) {
+          if (typeof state.val === "number" && Number.isFinite(state.val)) {
+            const formatted = formatSecondsToHHMM(state.val);
+            fallbackTimeCache.set(key, formatted);
+            return formatted;
+          }
+          if (typeof state.val === "string") {
+            const sec = (0, import_convert.timeStringToSeconds)(state.val, false);
+            if (Number.isFinite(sec)) {
+              const formatted = formatSecondsToHHMM(sec);
+              fallbackTimeCache.set(key, formatted);
+              return formatted;
+            }
+          }
+        }
+        return "00:00";
+      } catch {
+        return "00:00";
+      }
+    };
+    const processTable = async (targetKey, prefix, endStr, slots) => {
+      try {
+        const targetPath = (0, import_stateMapping.getDpPath)(targetKey);
+        if (!targetPath) {
+          return;
+        }
+        if (createdStates && createdStates.size > 0 && !createdStates.has(targetPath)) {
+          return;
+        }
+        const table = [];
+        for (let i = 1; i <= slots; i++) {
+          const [onTime, offTime] = await Promise.all([
+            getTime(`${prefix}Start${i}`),
+            getTime(`${prefix}${endStr}${i}`)
+          ]);
+          table.push({ on: onTime, off: offTime });
+        }
+        const jsonStr = JSON.stringify(table, null, 2);
+        if (jsonCache.get(targetPath) === jsonStr) {
+          return;
+        }
+        await adapter.setStateChangedAsync(targetPath, { val: jsonStr, ack: true });
+        jsonCache.set(targetPath, jsonStr);
+      } catch (tableErr) {
+        const msg = tableErr instanceof Error ? tableErr.message : String(tableErr);
+        (0, import_logger.writeLog)(`[VirtualStates] Failed updating timer table '${targetKey}': ${msg}`, "debug", adapter);
+      }
+    };
     await Promise.all(configs.map((cfg) => processTable(cfg.target, cfg.prefix, cfg.end, cfg.slots)));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -542,11 +639,11 @@ async function updateTimerTables(adapter, rawParams) {
   }
 }
 async function updateCustomStates(adapter, rawValues, rawParams) {
-  try {
-    const validatedStates = (0, import_objectManager.getValidatedCustomStates)(
-      adapter.config.custom_states
-    );
-    for (const entry of validatedStates) {
+  const cfg = adapter.config;
+  const lang = (0, import_codes.normalizeCodeLanguage)(cfg.language);
+  const validatedStates = (0, import_objectManager.getValidatedCustomStates)(cfg.custom_states);
+  for (const entry of validatedStates) {
+    try {
       const { config: custom, luxId, stateId, parsedFactor } = entry;
       const rawArray = custom.source === "parameter" ? rawParams : rawValues;
       const rawVal = rawArray[luxId];
@@ -555,35 +652,57 @@ async function updateCustomStates(adapter, rawValues, rawParams) {
       }
       let finalVal;
       if (custom.type === "number") {
+        const numericRaw = Number(rawVal);
         const factor = parsedFactor != null ? parsedFactor : 1;
-        finalVal = Math.round(Number(rawVal) * factor * 1e4) / 1e4;
+        finalVal = Number.isFinite(numericRaw) ? Math.round(numericRaw * factor * 1e4) / 1e4 : null;
       } else if (custom.type === "boolean") {
         finalVal = rawVal === 1 || String(rawVal).toLowerCase() === "true";
       } else if (custom.type === "datetime") {
-        const ts = Number(rawVal);
-        if (!isNaN(ts) && ts > 0) {
-          finalVal = new Date(ts * 1e3).toISOString().replace("T", " ").substring(0, 19);
-        } else {
-          finalVal = "Invalid";
-        }
+        const formatted = (0, import_convert.formatUnixTimestamp)(rawVal, {
+          reference: "device_utc",
+          language: lang,
+          includeSeconds: true,
+          includeReferenceLabel: true,
+          zeroMeansReset: true
+        });
+        finalVal = formatted.text;
       } else {
         finalVal = String(rawVal);
       }
-      await adapter.setStateChangedAsync(stateId, finalVal, true);
+      await adapter.setStateChangedAsync(stateId, { val: finalVal, ack: true });
+    } catch (entryErr) {
+      const msg = entryErr instanceof Error ? entryErr.message : String(entryErr);
+      (0, import_logger.writeLog)(`[VirtualStates] Error updating custom state '${entry.stateId}': ${msg}`, "warn", adapter);
     }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    (0, import_logger.writeLog)(`Error updating custom values: ${msg}`, "error", adapter);
   }
 }
 async function setChangedSystemState(adapter, key, value) {
   const dp = (0, import_stateMapping.getDpPath)(key);
   if (dp) {
-    await adapter.setStateChangedAsync(dp, value, true);
+    await adapter.setStateChangedAsync(dp, { val: value, ack: true });
   }
+}
+function createFirmwareString(buf) {
+  if (!buf || !Array.isArray(buf)) {
+    return "Unknown";
+  }
+  const str = buf.filter((v) => typeof v === "number" && Number.isFinite(v) && v !== 0).map((v) => String.fromCharCode(v)).join("").trim();
+  return str || "Unknown";
+}
+function int2ipAddress(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return "0.0.0.0";
+  }
+  const part1 = value & 255;
+  const part2 = value >>> 8 & 255;
+  const part3 = value >>> 16 & 255;
+  const part4 = value >>> 24 & 255;
+  return `${part4}.${part3}.${part2}.${part1}`;
 }
 async function updateSystemInfos(adapter, rawValues) {
   try {
+    const cfg = adapter.config;
+    const lang = (0, import_codes.normalizeCodeLanguage)(cfg.language);
     const firmwareBuf = rawValues.slice(81, 91);
     const firmwareString = createFirmwareString(firmwareBuf);
     adapter.systemFirmware = firmwareString;
@@ -597,37 +716,20 @@ async function updateSystemInfos(adapter, rawValues) {
     const gateway = int2ipAddress(rawValues[94]);
     await setChangedSystemState(adapter, "standard_gateway", gateway);
     const hpTypeIndex = rawValues[78];
-    const hpTypeString = createHeatPumpTypeString(hpTypeIndex);
+    const hpTypeString = (0, import_codes.resolveCode)("hp_type", hpTypeIndex, lang).label;
     await setChangedSystemState(adapter, "heatpump_type", hpTypeString);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Error updating system information: ${msg}`, "error", adapter);
   }
 }
-function createFirmwareString(buf) {
-  if (!buf || !Array.isArray(buf)) {
-    return "Unknown";
-  }
-  return buf.filter((v) => v !== 0).map((v) => String.fromCharCode(v)).join("").trim();
-}
-function int2ipAddress(value) {
-  if (value === void 0 || value === null || isNaN(value)) {
-    return "0.0.0.0";
-  }
-  const part1 = value & 255;
-  const part2 = value >>> 8 & 255;
-  const part3 = value >>> 16 & 255;
-  const part4 = value >>> 24 & 255;
-  return `${part4}.${part3}.${part2}.${part1}`;
-}
-function createHeatPumpTypeString(value) {
-  return import_codes.HP_TYPES[value] || import_codes.HP_TYPES[-1];
-}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   calculateTemperatureSpread,
   calculateTotalEnergy,
   calculateTotalThermalEnergy,
+  clearVirtualStatesState,
+  invalidateTimerTableCache,
   updateCustomStates,
   updateErrorHistory,
   updateOutageHistory,
