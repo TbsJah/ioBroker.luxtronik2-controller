@@ -176,16 +176,33 @@ async function checkUnderlyingHupSensorStates(adapter, nowMs, maxAgeMs) {
     return null;
   }
   try {
-    const [spreadState, voltState] = await Promise.all([
+    const [lastUpdateState, spreadState, voltState] = await Promise.all([
+      adapter.getStateAsync("info.lastUpdate"),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("spreizung_vorlauf_ruecklauf")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("heating_system_circ_pump_voltage_nominal"))
     ]);
+    let lastUpdateMs = null;
+    if (lastUpdateState && lastUpdateState.ack === true && (lastUpdateState.q === void 0 || lastUpdateState.q === 0)) {
+      if (typeof lastUpdateState.val === "number" && Number.isFinite(lastUpdateState.val) && lastUpdateState.val > 0) {
+        lastUpdateMs = lastUpdateState.val;
+      } else if (typeof lastUpdateState.val === "string") {
+        const parsed = Date.parse(lastUpdateState.val);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          lastUpdateMs = parsed;
+        }
+      }
+    }
+    const hasFreshPoll = lastUpdateMs !== null && nowMs - lastUpdateMs <= maxAgeMs;
+    if (lastUpdateMs !== null && !hasFreshPoll) {
+      const ageSec = Math.round((nowMs - lastUpdateMs) / 1e3);
+      const maxSec = Math.round(maxAgeMs / 1e3);
+      return `telemetry_poll:stale(age=${ageSec}s>max=${maxSec}s)`;
+    }
     if (spreadState !== null && spreadState !== void 0) {
       const res = (0, import_actionHandlers.readValidatedNumberState)(spreadState, {
         min: CONSTANTS.MIN_SPREAD_PLAUSIBLE_K,
         max: CONSTANTS.MAX_SPREAD_PLAUSIBLE_K,
-        maxAgeMs,
-        now: nowMs
+        ...hasFreshPoll ? {} : { maxAgeMs, now: nowMs }
       });
       if (!res.ok && res.reason !== "missing") {
         return `spread_state:${res.reason}(${res.detail})`;

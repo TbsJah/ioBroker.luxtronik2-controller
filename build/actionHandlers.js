@@ -84,6 +84,45 @@ function getMaxTelemetryAgeMs(adapter) {
   const clampedPollSec = Math.min(3600, Math.max(5, pollSec));
   return Math.max(CONSTANTS.MIN_SENSOR_MAX_AGE_MS, clampedPollSec * 5 * 1e3);
 }
+async function checkTelemetryPollFreshness(adapter, maxAgeMs, nowMs) {
+  try {
+    const lastUpdate = await adapter.getStateAsync("info.lastUpdate");
+    if (!lastUpdate || lastUpdate.val === null || lastUpdate.val === void 0 || lastUpdate.val === "") {
+      return { status: "unavailable" };
+    }
+    if (lastUpdate.ack === false) {
+      return { status: "unavailable" };
+    }
+    if (lastUpdate.q !== void 0 && lastUpdate.q !== null && (typeof lastUpdate.q !== "number" || !Number.isFinite(lastUpdate.q) || lastUpdate.q !== 0)) {
+      return { status: "unavailable" };
+    }
+    let pollMs = null;
+    if (typeof lastUpdate.val === "number" && Number.isFinite(lastUpdate.val) && lastUpdate.val > 0) {
+      pollMs = lastUpdate.val;
+    } else if (typeof lastUpdate.val === "string") {
+      const parsed = Date.parse(lastUpdate.val);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        pollMs = parsed;
+      }
+    }
+    if (pollMs === null) {
+      return { status: "unavailable" };
+    }
+    const ageMs = nowMs - pollMs;
+    if (ageMs > maxAgeMs) {
+      return {
+        status: "stale",
+        detail: `age=${Math.round(ageMs / 1e3)}s>max=${Math.round(maxAgeMs / 1e3)}s`
+      };
+    }
+    if (ageMs < -CONSTANTS.MAX_FUTURE_SKEW_MS) {
+      return { status: "unavailable" };
+    }
+    return { status: "fresh", pollMs };
+  } catch {
+    return { status: "unavailable" };
+  }
+}
 function isModbusChannelEnabled(adapter, configKey, register, isCoil = false) {
   const cfg = adapter.config;
   const modbusMgr = adapter.modbusManager;
@@ -167,15 +206,38 @@ async function handleZwangswarmwasser(adapter, id) {
   const now = Date.now();
   const maxAgeMs = getMaxTelemetryAgeMs(adapter);
   try {
-    const [wwIstState, wwSollState, wwHystState] = await Promise.all([
+    const [pollFreshness, wwIstState, wwSollState, wwHystState] = await Promise.all([
+      checkTelemetryPollFreshness(adapter, maxAgeMs, now),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("Wamwassertemperatur_Ist")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("Wamwassertemperatur_Soll")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("hotWaterTemperatureHysteresis"))
     ]);
+    if (pollFreshness.status === "stale") {
+      const summary2 = isDe ? "Zwangswarmwasser abgebrochen: Letzter Telemetrie-Poll (info.lastUpdate) ist veraltet." : "Forced hot water aborted: Last telemetry poll (info.lastUpdate) is stale.";
+      const reason = `telemetry_poll:stale(${pollFreshness.detail})`;
+      await (0, import_decisionLogger.recordDecision)(adapter, {
+        rule: "Action",
+        outcome: "blocked",
+        channel: "none",
+        target: "temperature_hot_water_target",
+        summary: summary2,
+        reason
+      });
+      (0, import_logger.writeLog)(`Forced hot water: Aborted - Telemetry poll rejected (${reason}).`, "warn", adapter);
+      return {
+        action: "zwangswarmwasser",
+        outcome: "blocked",
+        channel: "none",
+        target: "temperature_hot_water_target",
+        summary: summary2,
+        reason,
+        ts: now
+      };
+    }
     const wwIstResult = readValidatedNumberState(wwIstState, {
       min: CONSTANTS.MIN_PLAUSIBLE_WW_TEMP,
       max: CONSTANTS.MAX_PLAUSIBLE_WW_TEMP,
-      maxAgeMs,
+      ...pollFreshness.status === "fresh" ? {} : { maxAgeMs },
       now
     });
     if (!wwIstResult.ok) {
@@ -304,17 +366,41 @@ async function handleZwangsheizen(adapter, id) {
   const now = Date.now();
   const maxAgeMs = getMaxTelemetryAgeMs(adapter);
   try {
-    const [bzState, rlState, rlSollState, hystereseState] = await Promise.all([
+    const [pollFreshness, bzState, rlState, rlSollState, hystereseState] = await Promise.all([
+      checkTelemetryPollFreshness(adapter, maxAgeMs, now),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("WP_BZ_akt")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("temperature_return")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("temperature_target_return")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("returnTemperatureHysteresis"))
     ]);
+    if (pollFreshness.status === "stale") {
+      const summary2 = isDe ? "Zwangsheizen abgebrochen: Letzter Telemetrie-Poll (info.lastUpdate) ist veraltet." : "Forced heating aborted: Last telemetry poll (info.lastUpdate) is stale.";
+      const reason = `telemetry_poll:stale(${pollFreshness.detail})`;
+      await (0, import_decisionLogger.recordDecision)(adapter, {
+        rule: "Action",
+        outcome: "blocked",
+        channel: "none",
+        target: "heating_temperature",
+        summary: summary2,
+        reason
+      });
+      (0, import_logger.writeLog)(`Forced heating: Aborted - Telemetry poll rejected (${reason}).`, "warn", adapter);
+      return {
+        action: "zwangsheizen",
+        outcome: "blocked",
+        channel: "none",
+        target: "heating_temperature",
+        summary: summary2,
+        reason,
+        ts: now
+      };
+    }
+    const stateFreshnessOpt = pollFreshness.status === "fresh" ? {} : { maxAgeMs };
     const bzResult = readValidatedNumberState(bzState, {
       min: CONSTANTS.MIN_BZ_CODE,
       max: CONSTANTS.MAX_BZ_CODE,
       integer: true,
-      maxAgeMs,
+      ...stateFreshnessOpt,
       now
     });
     if (!bzResult.ok) {
@@ -364,13 +450,13 @@ async function handleZwangsheizen(adapter, id) {
     const rlResult = readValidatedNumberState(rlState, {
       min: CONSTANTS.MIN_PLAUSIBLE_RETURN_TEMP,
       max: CONSTANTS.MAX_PLAUSIBLE_RETURN_TEMP,
-      maxAgeMs,
+      ...stateFreshnessOpt,
       now
     });
     const rlSollResult = readValidatedNumberState(rlSollState, {
       min: CONSTANTS.MIN_PLAUSIBLE_RETURN_TARGET,
       max: CONSTANTS.MAX_PLAUSIBLE_RETURN_TARGET,
-      maxAgeMs,
+      ...stateFreshnessOpt,
       now
     });
     if (!rlResult.ok || !rlSollResult.ok) {

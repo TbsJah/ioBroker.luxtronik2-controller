@@ -79,6 +79,26 @@ function getMaxTelemetryAgeMs(adapter) {
   const intervalSec = typeof rawInterval === "number" && Number.isFinite(rawInterval) && rawInterval > 0 ? rawInterval : 45;
   return Math.min(MAX_TELEMETRY_MAX_AGE_MS, Math.max(MIN_TELEMETRY_MAX_AGE_MS, Math.round(intervalSec * 5 * 1e3)));
 }
+async function hasFreshTelemetryPoll(adapter, maxAgeMs, nowMs) {
+  try {
+    const lastUpdate = await adapter.getStateAsync("info.lastUpdate");
+    if (!lastUpdate || !(0, import_costManager.hasConfirmedState)(lastUpdate) || !(0, import_costManager.hasGoodStateQuality)(lastUpdate)) {
+      return false;
+    }
+    let pollMs = null;
+    if (typeof lastUpdate.val === "number" && Number.isFinite(lastUpdate.val) && lastUpdate.val > 0) {
+      pollMs = lastUpdate.val;
+    } else if (typeof lastUpdate.val === "string") {
+      const parsed = Date.parse(lastUpdate.val);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        pollMs = parsed;
+      }
+    }
+    return pollMs !== null && nowMs - pollMs <= maxAgeMs;
+  } catch {
+    return false;
+  }
+}
 function parseStrictFinite(val) {
   if (typeof val === "number") {
     return Number.isFinite(val) ? val : null;
@@ -130,13 +150,15 @@ async function calculateSum(adapter, sourceId1, sourceId2, targetId, logName, ra
   try {
     const nowMs = Date.now();
     const maxAgeMs = getMaxTelemetryAgeMs(adapter);
-    const [state1, state2, currentState] = await Promise.all([
+    const [hasFreshPoll, state1, state2, currentState] = await Promise.all([
+      hasFreshTelemetryPoll(adapter, maxAgeMs, nowMs),
       adapter.getStateAsync(sourceId1),
       adapter.getStateAsync(sourceId2),
       adapter.getStateAsync(targetId)
     ]);
-    let val1 = readValidatedNonNegative(state1, maxAgeMs, nowMs);
-    let val2 = readValidatedNonNegative(state2, maxAgeMs, nowMs);
+    const effectiveMaxAgeMs = hasFreshPoll ? 0 : maxAgeMs;
+    let val1 = readValidatedNonNegative(state1, effectiveMaxAgeMs, nowMs);
+    let val2 = readValidatedNonNegative(state2, effectiveMaxAgeMs, nowMs);
     const config = adapter.config;
     const rawParamsCache = adapter.currentRawParams;
     const includeZwe = config.include_zwe_in_heating_energy === true;
@@ -306,12 +328,14 @@ async function calculateTemperatureSpread(adapter) {
     }
     const nowMs = Date.now();
     const maxAgeMs = getMaxTelemetryAgeMs(adapter);
-    const [vorlaufState, ruecklaufState] = await Promise.all([
+    const [hasFreshPoll, vorlaufState, ruecklaufState] = await Promise.all([
+      hasFreshTelemetryPoll(adapter, maxAgeMs, nowMs),
       adapter.getStateAsync(vorlaufPath),
       adapter.getStateAsync(ruecklaufPath)
     ]);
-    const supplyVal = readValidatedFiniteNumber(vorlaufState, maxAgeMs, nowMs);
-    const returnVal = readValidatedFiniteNumber(ruecklaufState, maxAgeMs, nowMs);
+    const effectiveMaxAgeMs = hasFreshPoll ? 0 : maxAgeMs;
+    const supplyVal = readValidatedFiniteNumber(vorlaufState, effectiveMaxAgeMs, nowMs);
+    const returnVal = readValidatedFiniteNumber(ruecklaufState, effectiveMaxAgeMs, nowMs);
     if (supplyVal === null || returnVal === null) {
       await adapter.setStateChangedAsync(targetSpreadPath, { val: null, ack: true });
       (0, import_logger.writeLog)(
