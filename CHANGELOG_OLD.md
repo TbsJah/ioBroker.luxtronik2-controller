@@ -23,6 +23,200 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.8.0 (2026-12-17)
+
+- `actionHandlers.ts`
+    - Added strict sensor quality (`q === 0`), freshness, and number validation (B06)
+    - Blocked forced heating on unknown operating states
+    - Deferred storing original DHW target until after write
+    - Added structured `ActionExecutionResult`
+
+- `backupManager.ts`
+    - Added `AbortController` to cancel active downloads on shutdown
+    - Classified backup errors and published diagnostic status JSON
+    - Prevented same-second filename collisions with strict retention date validation
+    - Extended DTA header/payload validation against error pages
+
+* `codes.ts`
+    - Typed localized code catalogs with explicit English fallback
+    - Separated error, outage, operating-state, and HP-type domains with `CODE_CATALOG_META`
+    - Added `resolveCode()` preserving numeric IDs for unknown codes and handling code `0` per domain
+    - Added language-independent `buildCodeEventKey()`
+
+* `configValidator.ts`
+    - Aligned sensor checks and PV preview on shared quality (`q`), `ack`, freshness, and unit validation
+    - Blocked PV preview status on invalid/stale mandatory sensors
+    - Checked per-operation Modbus/SHI support (`supportsWrite`) instead of blanket Modbus status
+    - Reported invalid numbers and custom factors with field references and suggestions
+    - Framed EEPROM checks as routing estimates and published structured diagnostic JSON
+
+* `convert.ts`
+    - Split API into explicit clock time, duration, UTC date, and local date (DST-aware) converters
+    - Tightened ISO-8601 offset validation and Int32 Unix timestamp boundary handling
+    - Distinguished reset (`0`), missing, and invalid values in structured time/timestamp formatters
+    - Documented `TIMESTAMP_CONVENTIONS` (device UTC vs. browser/host local time)
+    - Added explicit power/energy unit converters without magnitude heuristics
+
+* `copManager.ts`
+    - Replaced 7-entry history with calendar-dated schema v2 enforcing a true 7-day window (B05)
+    - Conservatively migrated undated legacy 7d history without inventing dates
+    - Reported true age/window for meter-derived and hydraulic live power and handled missing compressor states
+    - Added persistent pending booking journal (`pending_tx_json`) for crash/rollback recovery
+    - Exposed JAZ measurement start (`lifetime_jaz_since`) and kept Cooling/EER strictly separated
+
+* `costManager.ts`
+    - Rejected unconfirmed (`ack=false`) tariffs/meters and added tariff unit mismatch detection
+    - Added persistent booking recovery journal (`cost_pending_tx_json`) for crash/rollback recovery
+    - Marked grid-balance PV coverage explicitly as modeled alongside `pvShareStatus`
+    - Adapted external tariff max-age limits to source profiles (hourly vs. daily/static)
+    - Exposed period coverage, fallback price, and negative dynamic price flags in `cost_summary_json`
+
+* `decisionLogger.ts`
+    - Enforced hard 200-key cap on dedupe map during bursts
+    - Coalesced burst writes and bounded DB waits with timeout and shutdown abort
+    - Prevented post-shutdown re-registration after `clearDecisionLog()`
+    - Standardized `eventKind`, `source`, `channel`, and `confirmationState` fields
+    - Deep-cloned entries and `metrics` to prevent nested mutation
+
+* `heatingCircuitManager.ts`
+    - Tracked missing, invalid, and future sensor timestamps explicitly instead of assuming freshness
+    - Versioned snapshots (`schemaVersion: 2`) with full calibration/target/pipe/evaluation signatures and conservative legacy discard
+    - Published `null` consistently on invalid live/derived states while preserving stable snapshots separately
+    - Added heuristic methodology disclaimer and sensor/snapshot coverage summary
+
+* `help.test.ts`
+    - Cross-checked `ADAPTER_COMMANDS` bidirectionally against `src/main.ts` `onMessage()` handlers
+    - Added parameter, return, and write/read-only side-effect contract assertions per command
+    - Verified documentation of diagnostic, quality, and recovery states in `ADAPTER_HELP`
+
+* `help.ts`
+    - Added missing `runDtaBackup` (`write: true`) to `ADAPTER_COMMANDS` and `ADAPTER_HELP`
+    - Derived command list and help text from structured `ADAPTER_COMMAND_SPECS`
+    - Documented parameters, return contracts, side effects, and operating mode constraints
+    - Separated hardware-affecting actions from read-only diagnostic/preview actions and listed quality/diagnostic JSON states
+
+* `historyConfigurator.ts`
+    - Aborted safely on failed target instance verification instead of assuming existence
+    - Serialized concurrent sync calls and documented managed vs. user-preserved custom flags
+    - Synced `HISTORY_RULES` with live power/COP states and exported `HISTORY_ANALYSIS_POLICY`
+    - Published structured per-state status report (`history_config_status_json`) with retention gap detection
+
+* `hupManager.ts`
+    - Validated pump type, spread, and voltage states for quality (`q`), `ack`, and freshness
+    - Added central bounds/step validation (`validateHupBounds`, step cap `<= 2.0 V`)
+    - Added heating-cycle stability guard across mode transitions
+    - Handled failed writes without advancing cooldown and published `hup_status_json` diagnostics
+
+* `logger.ts`
+    - Guarded against late post-shutdown logs and safely handled fallback reassignment on `unregisterLogger()`
+    - Added bounded per-instance throttling for repeated sensor/network errors with `critical` bypass
+    - Added machine-readable log codes, context metadata, and `getRecentStructuredLogs()`
+    - Documented custom debug-to-info redirection and volume limits (`LOGGER_POLICY`)
+
+* `luxtronik2.d.ts`
+    - Replaced implicit-`any` ambient declarations with explicit typed interfaces
+    - Kept legacy modules conservatively until full import inventory confirms removal
+
+* `zipManager.ts`
+    - Validated persisted backups strictly before restore and preserved invalid backups as `recovery_error` (B04)
+    - Added timeouts to display, relay, Modbus, and storage promises inside the serial queue
+    - Re-checked shutdown lock and run generation across async await phases
+    - Published structured runtime/recovery status (`zip_status_json`) separating running, unconfirmed stop, and recovery errors
+
+* `virtualStates.ts`
+    - Validated quality (`q`), `ack`, and freshness for energy sums and temperature spread, setting unknown derived states to `null`
+    - Isolated custom-state updates per entry and standardized `datetime` formatting (`device_utc`)
+    - Added explicit `domain`, `eventKey`, `isoUtc`, and `timeReference` to error/outage history JSON
+    - Separated active faults from normal operating modes and preserved unknown code IDs
+    - Added automatic and explicit timer-table JSON cache invalidation (`invalidateTimerTableCache`)
+
+* `utils.ts`
+    - Added cycle-free `readReliableNumberState()` separating missing, invalid, stale, bad-quality, unconfirmed, and genuine `0` values
+    - Tightened `getNumber()` against trailing text and booleans
+    - Added `delayWithStatus()` and `abortAdapterDelays()` with `AbortSignal`, deadlines, and shutdown teardown
+
+* `updateManager.ts`
+    - Added per-instance single-flight to coalesce concurrent manual and cron checks
+    - Added `AbortController` tracking (`abortActiveUpdateChecks`) to cancel active HTTPS requests on shutdown
+    - Handled corrupted channel trackers and newly enabled channels conservatively
+    - Added per-channel dispatch deadlines so hanging channels cannot block verified confirmations
+    - Improved `Content-Disposition` filename/version parsing and published `firmware_check_status_json` diagnostics
+
+* `types.ts`
+    - Replaced `any` / `Record<string, any>` boundaries with typed `LuxtronikAdapterConfig` and `ioBroker.StateValue`
+    - Added shared contracts for operation outcomes, channels, recovery, sensor samples, and raw controller snapshots
+    - Added narrow manager port interfaces decoupled from the full `LuxtronikAdapter`
+
+* `svgGenerator.ts`
+    - Clamped extreme setpoints (`5–90 °C`) and bounded Y-axis grid lines (`HEAT_CURVE_CONVENTIONS`)
+    - Labeled the preview explicitly as a simplified linear reference curve and handled equal/inverted endpoints
+    - Added optional parallel offset curve, heating limit indicator, and live return target/actual markers
+    - Added Light/Dark/Auto theme support with shape- and text-coded legend (no color-only encoding)
+
+* `stateMapping.ts` & `mapping/*.ts`
+    - Fixed B01 (P0): removed placeholder native ID `3000` from `error_reset` and enforced strict `modbus_only` capability with no native TCP fallback
+    - Removed placeholder native IDs (`9991–9997`, `9999`) from `BOSUPout`–`FRH_out` and `watchdog`
+    - Added explicit `capability`, `protocolSupport`, `writePersistence`, `timeSemantics`, `maxAgeSec`, `min`/`max`, and `DYNAMIC_STATE_SCHEMA` contracts
+    - Marked derived timer-table and history JSON states read-only (`isDerivedJson: true`) and unified timer slot key generation (`TIMER_SLOT_GROUPS`, `getTimerSlotKey`)
+    - Added `Actions.action_last_result_json` and updated `heating_temperature` offset unit to `K`
+
+* `rawFunctions.ts`
+    - Enforced explicit native-write allowlist from `STATE_MAPPING` and writable custom parameters, blocking B01 (`3000`) and `modbus_only` targets
+    - Added socket-level and `unref()` fallback timeouts independent of adapter timers
+    - Aborted queued `queueWrite` and TCP operations cleanly on shutdown (`abortAllTcpConnections` / `resetTcpShutdownState`)
+    - Added timestamp/source freshness tracking for `currentRawParams` Read-Before-Write cache (`markRawParamsSnapshot`, `getRawParamsCacheMeta`)
+    - Added explicit handling for unknown firmware versions
+
+* `modbusManager.ts`
+    - Fixed B03 (P0): wrote SHI target registers before enabling mode registers, backed up prior values, and added reverse-order rollback on partial errors
+    - Tracked unconfirmed partial SHI interventions in explicit `recovery` state (`getRecoveryState()`)
+    - Restricted coil writes strictly to `boolean` or `0`/`1`
+    - Published diagnostics (`modbus_status_json`) with queue depth, availability, retry schedule, last error, and recovery state
+    - Added per-operation deadlines and shutdown cancellation (`abortPendingOperations`)
+
+* `notificationManager.ts`
+    - Replaced `deliveryCycle` with per-alarm `nextAttemptAt` and bounded exponential backoff to avoid duplicate retries within the same poll pass
+    - Added per-channel timeout and `AbortSignal` support for ioBroker Notification Center
+    - Added controlled shutdown/reset cancellation (`prepareNotificationShutdown`, `resetNotificationShutdownState`)
+    - Published structured notification diagnostics (`notification_status_json` & `getNotificationDiagnostics()`)
+    - Made alarm event keys language-independent (`entry.eventKey` / `<domain>:<code>:<timestamp>`)
+
+* `objectManager.ts`
+    - Enforced strict custom factor parsing (`parseCustomFactorStrict`) rejecting trailing text and multi-part fractions with field-referenced warnings
+    - Added central validation of custom `source`, `type`, register bounds, reserved IDs, and read-only native counter parameters
+    - Confirmed DB deletions before evicting objects from local caches in cleanup routines and added `migrateObsoleteManagerObjects()`
+    - Protected all `DYNAMIC_STATE_SCHEMA` and manager diagnostic states during cleanup
+    - Preserved `common.custom` and user metadata during object repairs and aligned `write` flags with state channel capabilities
+
+* `pvManager.ts`
+    - Fixed B02 (P0): validated ioBroker `q` quality flags, timestamps, and state deletions (`null`/`undefined`), cancelling active start timers immediately on invalid mandatory telemetry
+    - Published detailed per-sensor status (value, age, source, quality) and fixed stale auxiliary sensors being reported as fresh
+    - Added separate per-target boost/revert tracking (`wwState`, `hzState`, `partialActivation`, `recovery_required`)
+    - Added shutdown locking (`preparePvShutdown`, `resetPvShutdownState`) and controlled draining of in-flight evaluations
+    - Clarified modeled power balance (`balanceNote`) in PV cockpit status
+
+* `mappingValidator.ts`
+    - Added P0/B01 validation blocking numeric native write IDs on `modbus_only` states, writable virtual actions, writable derived JSONs, and reserved/placeholder IDs
+    - Added consistency checks for `min`/`max` bounds, scaling factors, measurement units (including W01 `W`), `clock_time` ranges, and Legacy/SHI Modbus declarations
+    - Added validation for `DYNAMIC_STATE_SCHEMA` and web component state paths (`validateWebStatePaths`, `ALLOWED_WEB_COMPATIBILITY_PATHS`)
+    - Categorized issues into `dangerous_write_path`, `schema_error`, `intentional_alias`, and `unverified`
+
+* `main.ts`
+    - Fixed B01 (P0): routed writes strictly through `resolveWriteChannelContract()`, preventing native TCP fallback for `error_reset` and other `modbus_only` states
+    - Fixed B02 (P0): forwarded foreign sensor deletions (`null`) to `pvManager` before returning early
+    - Fixed `LuxtronikAdapterConfig` typing and replaced unsafe casts with type-safe helpers and confirmed-state quality checks
+    - Separated hardware communication failures from downstream DB/manager errors in `updateData()` so manager exceptions do not trigger false offline states
+    - Added full shutdown locking and pending TCP/Modbus cancellation on `onUnload()`, plus `Actions.action_last_result_json` status reporting
+
+* `lib/adapter-config.d.ts` & `scripts/generateConfig.ts`
+    - Explicitly typed all adapter configuration sections (PV, COP/Cost, Heating Circuits, Modbus, Notifications, Backup, Updates, History, Custom, Simulation), separated `RawUiAdapterConfig`, and documented deprecated legacy keys
+    - Enforced strict pre-write abort in `generateConfig.ts` on mapping or UI-default consistency errors, added `--check`/`--dry-run` mode, and switched to atomic idempotent file replacement
+    - Hardened legacy 14-to-6-tab migration against partial tabs while preserving unknown user-added tabs and panels
+    - Updated Admin UI help texts with telemetry quality, W01 Watt unit, Modbus-only safety, and recovery state diagnostics
+
+* `main.test.ts`
+    - Added permanent regression tests for B01, B02, B03, and W01 alongside strict factor parsing, DB delete error safety, `common.custom` preservation, Notification Center deadlines/backoff, TCP shutdown abort, web path validation, and `generateConfig` idempotency
+
 ## 2.7.3 (2026-12-15)
 
 - Fixed CodeQL security scanning alerts:
