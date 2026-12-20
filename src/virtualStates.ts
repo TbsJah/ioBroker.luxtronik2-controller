@@ -132,6 +132,36 @@ function getMaxTelemetryAgeMs(adapter: AdapterInstance): number {
 }
 
 /**
+ * Prüft, ob der letzte erfolgreiche Live-Telemetrie-Poll (`info.lastUpdate`) innerhalb von `maxAgeMs` liegt.
+ * Verhindert falsche Stale-Ablehnungen bei konstanten Werten, die über `setStateChangedAsync` geschrieben werden.
+ *
+ * @param adapter - Laufende ioBroker-Adapter-Instanz.
+ * @param maxAgeMs - Maximal zulässiges Poll-Alter in Millisekunden.
+ * @param nowMs - Referenzzeitpunkt in Unix-Millisekunden.
+ * @returns true, wenn die Wärmepumpe innerhalb von `maxAgeMs` frische Live-Daten geliefert hat.
+ */
+async function hasFreshTelemetryPoll(adapter: AdapterInstance, maxAgeMs: number, nowMs: number): Promise<boolean> {
+	try {
+		const lastUpdate = await adapter.getStateAsync('info.lastUpdate');
+		if (!lastUpdate || !hasConfirmedState(lastUpdate) || !hasGoodStateQuality(lastUpdate)) {
+			return false;
+		}
+		let pollMs: number | null = null;
+		if (typeof lastUpdate.val === 'number' && Number.isFinite(lastUpdate.val) && lastUpdate.val > 0) {
+			pollMs = lastUpdate.val;
+		} else if (typeof lastUpdate.val === 'string') {
+			const parsed = Date.parse(lastUpdate.val);
+			if (Number.isFinite(parsed) && parsed > 0) {
+				pollMs = parsed;
+			}
+		}
+		return pollMs !== null && nowMs - pollMs <= maxAgeMs;
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Parst eine vollständige endliche Zahl (Punkt/Komma, ohne Resttext).
  *
  * @param val - Roher Wert.
@@ -272,14 +302,16 @@ async function calculateSum(
 	try {
 		const nowMs = Date.now();
 		const maxAgeMs = getMaxTelemetryAgeMs(adapter);
-		const [state1, state2, currentState] = await Promise.all([
+		const [hasFreshPoll, state1, state2, currentState] = await Promise.all([
+			hasFreshTelemetryPoll(adapter, maxAgeMs, nowMs),
 			adapter.getStateAsync(sourceId1),
 			adapter.getStateAsync(sourceId2),
 			adapter.getStateAsync(targetId),
 		]);
+		const effectiveMaxAgeMs = hasFreshPoll ? 0 : maxAgeMs;
 
-		let val1 = readValidatedNonNegative(state1, maxAgeMs, nowMs);
-		let val2 = readValidatedNonNegative(state2, maxAgeMs, nowMs);
+		let val1 = readValidatedNonNegative(state1, effectiveMaxAgeMs, nowMs);
+		let val2 = readValidatedNonNegative(state2, effectiveMaxAgeMs, nowMs);
 
 		const config = adapter.config as unknown as Record<string, unknown>;
 		const rawParamsCache = (adapter as unknown as { currentRawParams?: number[] }).currentRawParams;
@@ -527,7 +559,7 @@ export async function updateOutageHistory(adapter: AdapterInstance, rawValues: n
  * Ist mindestens ein Eingangssensor fehlend, fehlerhaft (`q !== 0`), unbestätigt (`ack === false`) oder veraltet,
  * wird `spreizung_vorlauf_ruecklauf` ausdrücklich auf `null` (unbekannt) gesetzt.
  *
- * @param adapter - Laufende Adapter-Instanz.
+ * @param adapter - Laufende ioBroker-Adapter-Instanz.
  */
 export async function calculateTemperatureSpread(adapter: AdapterInstance): Promise<void> {
 	try {
@@ -542,13 +574,15 @@ export async function calculateTemperatureSpread(adapter: AdapterInstance): Prom
 		const nowMs = Date.now();
 		const maxAgeMs = getMaxTelemetryAgeMs(adapter);
 
-		const [vorlaufState, ruecklaufState] = await Promise.all([
+		const [hasFreshPoll, vorlaufState, ruecklaufState] = await Promise.all([
+			hasFreshTelemetryPoll(adapter, maxAgeMs, nowMs),
 			adapter.getStateAsync(vorlaufPath),
 			adapter.getStateAsync(ruecklaufPath),
 		]);
+		const effectiveMaxAgeMs = hasFreshPoll ? 0 : maxAgeMs;
 
-		const supplyVal = readValidatedFiniteNumber(vorlaufState, maxAgeMs, nowMs);
-		const returnVal = readValidatedFiniteNumber(ruecklaufState, maxAgeMs, nowMs);
+		const supplyVal = readValidatedFiniteNumber(vorlaufState, effectiveMaxAgeMs, nowMs);
+		const returnVal = readValidatedFiniteNumber(ruecklaufState, effectiveMaxAgeMs, nowMs);
 
 		if (supplyVal === null || returnVal === null) {
 			await adapter.setStateChangedAsync(targetSpreadPath, { val: null, ack: true });
@@ -712,24 +746,6 @@ export async function updateStatusStrings(
 			};
 			const bzMap = lang === 'de' ? bzMapDe : bzMapEn;
 
-			// const currentStateCode = rawValues[getLuxIdByKey('WP_BZ_akt')];
-			// if (typeof currentStateCode === 'number' && Number.isInteger(currentStateCode)) {
-			// 	stateStr =
-			// 		bzMap[currentStateCode] ??
-			// 		`${lang === 'de' ? 'Unbekannter Status' : 'Unknown status'} (${currentStateCode})`;
-			// 	const isRunning = [0, 1, 2, 4, 6, 7].includes(currentStateCode);
-			// 	const line1Text = resolveCode('state_line_1', isRunning ? 0 : 1, lang).label;
-			// 	const line2Text = resolveCode('state_line_2', 0, lang).label;
-			// 	extStateStr = `${line1Text} ${line2Text} ${zeitStringText}`;
-			// } else {
-			// 	stateStr = lang === 'de' ? 'Unbekannt' : 'Unknown';
-			// 	extStateStr = lang === 'de' ? 'Unbekannter Betriebszustand' : 'Unknown operating state';
-			// }
-
-			// const dpDuration = getDpPath('heatpump_duration');
-			// if (isCreatedStateAvailable(adapter, dpDuration)) {
-			// 	await adapter.setStateChangedAsync(dpDuration, { val: zeitStringDuration, ack: true });
-			// }
 			const currentStateCode = rawValues[getLuxIdByKey('WP_BZ_akt')] ?? 5;
 			stateStr = bzMap[currentStateCode] || `Status ${currentStateCode}`;
 
