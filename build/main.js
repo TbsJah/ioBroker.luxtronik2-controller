@@ -1786,6 +1786,9 @@ class Luxtronik2Controller extends utils.Adapter {
               value = modbusData.coils[reg] ? 1 : 0;
             }
           }
+          if (key === "pump_frequency" && typeof value === "number" && value > 200) {
+            value = Math.round(value / 60 * 10) / 10;
+          }
           if (typeof value === "number" && (appliedFactor || definition.unit === "\xB0C")) {
             value = Math.round(value * 100) / 100;
           }

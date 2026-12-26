@@ -7,8 +7,8 @@
 		"de": "Luxtronik Takt- & Modus-Timeline"
 	},
 	"size": {
-		"width": 760,
-		"height": 470
+		"width": 920,
+		"height": 620
 	},
 	"settings": {
 		"type": "panel",
@@ -70,6 +70,26 @@
 					"de": "Akzentfarbe"
 				}
 			},
+			"layoutMode": {
+				"type": "select",
+				"default": "auto",
+				"options": [
+					{
+						"label": {
+							"en": "Auto (Desktop / Tablet / Mobile)",
+							"de": "Automatisch (Desktop / Tablet / Handy)"
+						},
+						"value": "auto"
+					},
+					{ "label": { "en": "Desktop mode", "de": "Desktop-Modus" }, "value": "desktop" },
+					{ "label": { "en": "Tablet mode", "de": "Tablet-Modus" }, "value": "tablet" },
+					{ "label": { "en": "Mobile mode", "de": "Handy-Modus" }, "value": "mobile" }
+				],
+				"label": {
+					"en": "Responsive layout mode",
+					"de": "Darstellungsmodus (Desktop / Tablet / Handy)"
+				}
+			},
 			"compact": {
 				"type": "checkbox",
 				"default": false,
@@ -96,6 +116,22 @@
 					"de": "Standard-Zeitraum (Stunden)"
 				}
 			},
+			"thermalEnergyOid": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Thermal energy counter OID (empty = auto from adapter)",
+					"de": "Wärmemengenzähler OID (leer = automatisch aus Adapter)"
+				}
+			},
+			"electricalEnergyOid": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Electrical energy counter OID (empty = auto from adapter)",
+					"de": "Stromzähler OID (leer = automatisch aus Adapter)"
+				}
+			},
 			"track3State": {
 				"type": "text",
 				"default": "Information.08_OperatingState.adapter_override_state",
@@ -114,10 +150,20 @@
 			},
 			"decisionLogDefaultOpen": {
 				"type": "checkbox",
-				"default": false,
+				"default": true,
 				"label": {
 					"en": "Expand decision log by default",
 					"de": "Entscheidungsprotokoll standardmäßig aufklappen"
+				}
+			},
+			"decisionVisibleCount": {
+				"type": "number",
+				"default": 3,
+				"min": 2,
+				"max": 10,
+				"label": {
+					"en": "Visible log entries without scrolling",
+					"de": "Sichtbare Protokolleinträge ohne Scrollen"
 				}
 			}
 		}

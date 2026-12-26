@@ -962,8 +962,10 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			const activateId = `${ctx.adapter.namespace}.${getDpPath('Activate_Zip')}`;
 
 			const capturedTimerCallbacks: Array<() => void> = [];
-			ctx.setTimeoutHook = (cb: () => void) => {
-				capturedTimerCallbacks.push(cb);
+			ctx.setTimeoutHook = (cb: () => void, ms?: number) => {
+				if (typeof ms === 'number' && ms >= 10_000) {
+					capturedTimerCallbacks.push(cb);
+				}
 				return false;
 			};
 

@@ -4075,8 +4075,8 @@
 								"sync_pump_pwm": {
 									"type": "checkbox",
 									"label": {
-										"en": "Heat source pump PWM",
-										"de": "Wärmequellenpumpe PWM"
+										"en": "Heat source / circulation pump PWM",
+										"de": "Umwälz- / Wärmequellenpumpe PWM"
 									},
 									"default": true,
 									"disabled": "!data.sync_category_information_03_outputs",

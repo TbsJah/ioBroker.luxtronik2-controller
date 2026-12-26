@@ -70,12 +70,73 @@
 					"de": "Akzentfarbe"
 				}
 			},
+			"layoutMode": {
+				"type": "select",
+				"default": "auto",
+				"options": [
+					{
+						"label": {
+							"en": "Auto (Desktop / Tablet / Mobile)",
+							"de": "Automatisch (Desktop / Tablet / Handy)"
+						},
+						"value": "auto"
+					},
+					{ "label": { "en": "Desktop mode", "de": "Desktop-Modus" }, "value": "desktop" },
+					{ "label": { "en": "Tablet mode", "de": "Tablet-Modus" }, "value": "tablet" },
+					{ "label": { "en": "Mobile mode", "de": "Handy-Modus" }, "value": "mobile" }
+				],
+				"label": {
+					"en": "Responsive layout mode",
+					"de": "Darstellungsmodus (Desktop / Tablet / Handy)"
+				}
+			},
 			"compact": {
 				"type": "checkbox",
 				"default": false,
 				"label": {
 					"en": "Compact card layout",
 					"de": "Kompakte Kartenansicht erzwingen"
+				}
+			},
+			"returnSource": {
+				"type": "select",
+				"default": "return",
+				"options": [
+					{
+						"label": { "en": "Return (internal)", "de": "Rücklauf (intern)" },
+						"value": "return"
+					},
+					{
+						"label": { "en": "Return external", "de": "Rücklauf extern" },
+						"value": "return_ext"
+					},
+					{
+						"label": {
+							"en": "Both (Return & External return)",
+							"de": "Beide (Rücklauf & Rücklauf extern)"
+						},
+						"value": "both"
+					}
+				],
+				"label": {
+					"en": "Return temperature sensor",
+					"de": "Rücklauf-Sensor"
+				}
+			},
+			"showReturnSwitch": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show return sensor switch in chart",
+					"de": "Rücklauf-Umschalter im Chart anzeigen"
+				}
+			},
+			"fillGaps": {
+				"type": "checkbox",
+				"default": false,
+				"label": {
+					"en": "Fill data gaps (connect lines continuously)",
+					"de": "Datenlücken auffüllen (Linien durchzeichnen)"
 				}
 			},
 			"historyInstance": {
@@ -100,8 +161,8 @@
 				"type": "text",
 				"default": "",
 				"label": {
-					"en": "Visible series/bands (keys: supplyTemp, returnTemp, returnTarget, wwTemp, outsideTemp, hupVoltage, bm_hz, bm_ww, bm_ab, bm_kl, bm_zip; empty = all)",
-					"de": "Sichtbare Kurven/Bänder (Keys: supplyTemp, returnTemp, returnTarget, wwTemp, outsideTemp, hupVoltage, bm_hz, bm_ww, bm_ab, bm_kl, bm_zip; leer = alle)"
+					"en": "Visible series/bands (keys: supplyTemp, returnTemp, returnExtTemp, returnTarget, wwTemp, outsideTemp, hupVoltage, bm_hz, bm_ww, bm_ab, bm_kl, bm_zip; empty = all)",
+					"de": "Sichtbare Kurven/Bänder (Keys: supplyTemp, returnTemp, returnExtTemp, returnTarget, wwTemp, outsideTemp, hupVoltage, bm_hz, bm_ww, bm_ab, bm_kl, bm_zip; leer = alle)"
 				}
 			},
 			"colorSupply": {
@@ -129,6 +190,19 @@
 				"max": 1,
 				"step": 0.05,
 				"label": { "en": "Return temp opacity (0.05–1)", "de": "Rücklauf Transparenz (0.05–1)" }
+			},
+			"colorReturnExt": {
+				"type": "color",
+				"default": "#84cc16",
+				"label": { "en": "External return temp color", "de": "Rücklauf extern Farbe" }
+			},
+			"alphaReturnExt": {
+				"type": "number",
+				"default": 1,
+				"min": 0.05,
+				"max": 1,
+				"step": 0.05,
+				"label": { "en": "External return temp opacity (0.05–1)", "de": "Rücklauf extern Transparenz (0.05–1)" }
 			},
 			"colorReturnTarget": {
 				"type": "color",

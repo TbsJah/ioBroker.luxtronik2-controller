@@ -103,6 +103,13 @@ const zipStatusSnapshots = /* @__PURE__ */ new WeakMap();
 const zipRunGenerations = /* @__PURE__ */ new WeakMap();
 const shuttingDownAdapters = /* @__PURE__ */ new WeakSet();
 const ensuredZipStorage = /* @__PURE__ */ new WeakSet();
+function getZipControlMode(adapter) {
+  const raw = adapter.config.zip_control_mode;
+  return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : "controller";
+}
+function isGermanLanguage(adapter) {
+  return adapter.config.language === "de";
+}
 function getZipRunGeneration(adapter) {
   return zipRunGenerations.get(adapter) ?? 0;
 }
@@ -124,40 +131,20 @@ function enqueueZipOp(adapter, task) {
   return next;
 }
 async function withTimeout(promise, timeoutMs, label) {
-  const abortSignalWithTimeout = AbortSignal;
-  if (typeof abortSignalWithTimeout.timeout !== "function") {
-    return promise;
-  }
-  const timeoutSignal = abortSignalWithTimeout.timeout(timeoutMs);
-  let onTimeout = null;
+  let timer = null;
   try {
     return await new Promise((resolve, reject) => {
-      let settled = false;
-      onTimeout = () => {
-        if (!settled) {
-          settled = true;
-          reject(new Error(`${label} timed out after ${timeoutMs} ms`));
-        }
-      };
-      timeoutSignal.addEventListener("abort", onTimeout, { once: true });
-      promise.then(
-        (val) => {
-          if (!settled) {
-            settled = true;
-            resolve(val);
-          }
-        },
-        (err) => {
-          if (!settled) {
-            settled = true;
-            reject(err instanceof Error ? err : new Error(String(err)));
-          }
-        }
-      );
+      timer = globalThis.setTimeout(() => {
+        reject(new Error(`${label} timed out after ${timeoutMs} ms`));
+      }, timeoutMs);
+      if (typeof timer === "object" && timer !== null && typeof timer.unref === "function") {
+        timer.unref();
+      }
+      promise.then(resolve, reject);
     });
   } finally {
-    if (onTimeout !== null) {
-      timeoutSignal.removeEventListener("abort", onTimeout);
+    if (timer !== null) {
+      globalThis.clearTimeout(timer);
     }
   }
 }
@@ -348,10 +335,6 @@ async function safeUpdateDisplayState(adapter, stateId, val, useChangedOnly = tr
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`[ZIP] Non-critical display state update failed for '${stateId}': ${msg}`, "warn", adapter);
   }
-}
-function getZipControlMode(adapter) {
-  const raw = adapter.config.zip_control_mode;
-  return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : "controller";
 }
 async function publishZipStatus(adapter, update) {
   const now = Date.now();
@@ -654,9 +637,6 @@ async function startZipTimerAndCountdown(adapter, durationSeconds, onTimeoutCall
   const nextEndTime = Date.now() + timeoutMs;
   const nextGeneration = getZipRunGeneration(adapter) + 1;
   const newZipTimer = adapter.setTimeout(() => {
-    if (adapter.zipTimer === newZipTimer) {
-      clearZipTimer(adapter);
-    }
     void onTimeoutCallback(nextGeneration).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       (0, import_logger.writeLog)(`[ZIP] Error in scheduled ZIP shutoff callback: ${msg}`, "error", adapter);
@@ -748,7 +728,7 @@ async function readZipScheduleSlots(adapter, prefix, endSuffix) {
 }
 async function isZipAllowedBySchedule(adapter) {
   const config = adapter.config;
-  if (config.zip_control_mode === "modbus" || config.zip_lWP_aktiv === true) {
+  if (getZipControlMode(adapter) === "modbus" || config.zip_lWP_aktiv === true) {
     return true;
   }
   try {
@@ -889,7 +869,7 @@ async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAt
   }
   const activeGeneration = expectedGeneration ?? advanceZipRunGeneration(adapter);
   if ((0, import_decisionLogger.isSimulationMode)(adapter)) {
-    const isDe = adapter.config.language === "de";
+    const isDe = isGermanLanguage(adapter);
     (0, import_logger.writeLog)("[SIMULATION] Would stop ZIP / deaeration (no relay/controller command sent).", "info", adapter);
     await (0, import_decisionLogger.recordDecision)(adapter, {
       rule: "ZIP",
@@ -1124,7 +1104,7 @@ async function recoverZipAfterCrash(adapter) {
 async function handleActivateZip(adapter, id, durationSeconds) {
   return enqueueZipOp(adapter, async () => {
     const localId = id.replace(`${adapter.namespace}.`, "");
-    const isDe = adapter.config.language === "de";
+    const isDe = isGermanLanguage(adapter);
     if (shuttingDownAdapters.has(adapter)) {
       await safeUpdateDisplayState(adapter, localId, false, false);
       return;
@@ -1640,14 +1620,12 @@ async function checkAndHandleMotionSensor(adapter, id, state) {
         );
       }
       await adapter.setState((0, import_stateMapping.getDpPath)("Activate_Zip"), { val: true, ack: false });
-    } else {
-      if (adapter.isDebugLogActive) {
-        (0, import_logger.writeLog)(
-          `Motion registered at sensor '${matchedSensor.name || id}' but circulation pump execution suppressed due to anti-cycling protective interval timer.`,
-          "debug",
-          adapter
-        );
-      }
+    } else if (adapter.isDebugLogActive) {
+      (0, import_logger.writeLog)(
+        `Motion registered at sensor '${matchedSensor.name || id}' but circulation pump execution suppressed due to anti-cycling protective interval timer.`,
+        "debug",
+        adapter
+      );
     }
   }
   return true;
@@ -1662,7 +1640,7 @@ async function disableHardwareZipTimer(adapter) {
       return;
     }
     const config = adapter.config;
-    if (config.zip_control_mode === "modbus") {
+    if (getZipControlMode(adapter) === "modbus") {
       return;
     }
     if (config.zip_lWP_aktiv === true) {

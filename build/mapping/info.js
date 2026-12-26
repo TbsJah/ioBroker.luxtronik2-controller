@@ -873,7 +873,7 @@ const INFO_MAPPING = {
   },
   pump_pwm: {
     folder: "Information.03_Outputs",
-    name: { en: "Heat source pump PWM", de: "W\xE4rmequellenpumpe PWM" },
+    name: { en: "Heat source / circulation pump PWM", de: "Umw\xE4lz- / W\xE4rmequellenpumpe PWM" },
     role: "value",
     type: "number",
     unit: "%",
@@ -881,11 +881,12 @@ const INFO_MAPPING = {
     max: 100,
     maxAgeSec: 300,
     luxWriteId: "183",
+    factor: 10,
     dataSource: "raw_value",
     capability: "native_only",
     write: false,
     writePersistence: "none",
-    availabilityNote: "Available on PWM-equipped heat source pumps; may report 0 on relay pumps."
+    availabilityNote: "PWM pump control signal (C0183, raw tenths of a percent, factor 10 -> 0.1 %); may report 0 on relay pumps."
   },
   circulation_pump_pwm: {
     folder: "Information.03_Outputs",
