@@ -290,14 +290,13 @@ function formatPositiveSeconds(totalSeconds, includeSeconds) {
   return includeSeconds ? `${hh}:${mm}:${String(seconds).padStart(2, "0")}` : `${hh}:${mm}`;
 }
 function formatClockSeconds(rawSeconds, options = {}) {
-  var _a, _b, _c;
   const isDe = options.language === "de";
   const includeSeconds = options.includeSeconds !== false;
   if (isMissingValue(rawSeconds)) {
     return {
       kind: "missing",
       seconds: null,
-      text: (_a = options.missingText) != null ? _a : "\u2013"
+      text: options.missingText ?? "\u2013"
     };
   }
   const num = parseStrictFiniteNumber(rawSeconds);
@@ -305,7 +304,7 @@ function formatClockSeconds(rawSeconds, options = {}) {
     return {
       kind: "invalid",
       seconds: null,
-      text: (_b = options.invalidText) != null ? _b : isDe ? "Ung\xFCltig" : "Invalid"
+      text: options.invalidText ?? (isDe ? "Ung\xFCltig" : "Invalid")
     };
   }
   const wholeSeconds = Math.floor(num);
@@ -313,7 +312,7 @@ function formatClockSeconds(rawSeconds, options = {}) {
     return {
       kind: "reset",
       seconds: 0,
-      text: (_c = options.resetText) != null ? _c : isDe ? "Zur\xFCckgesetzt (00:00)" : "Reset (00:00)"
+      text: options.resetText ?? (isDe ? "Zur\xFCckgesetzt (00:00)" : "Reset (00:00)")
     };
   }
   return {
@@ -323,14 +322,13 @@ function formatClockSeconds(rawSeconds, options = {}) {
   };
 }
 function formatDurationSeconds(rawSeconds, options = {}) {
-  var _a, _b, _c;
   const isDe = options.language === "de";
   const includeSeconds = options.includeSeconds !== false;
   if (isMissingValue(rawSeconds)) {
     return {
       kind: "missing",
       seconds: null,
-      text: (_a = options.missingText) != null ? _a : "\u2013"
+      text: options.missingText ?? "\u2013"
     };
   }
   const num = parseStrictFiniteNumber(rawSeconds);
@@ -338,7 +336,7 @@ function formatDurationSeconds(rawSeconds, options = {}) {
     return {
       kind: "invalid",
       seconds: null,
-      text: (_b = options.invalidText) != null ? _b : isDe ? "Ung\xFCltig" : "Invalid"
+      text: options.invalidText ?? (isDe ? "Ung\xFCltig" : "Invalid")
     };
   }
   const wholeSeconds = Math.floor(num);
@@ -346,7 +344,7 @@ function formatDurationSeconds(rawSeconds, options = {}) {
     return {
       kind: "reset",
       seconds: 0,
-      text: (_c = options.resetText) != null ? _c : isDe ? "Aus / Reset (0s)" : "Off / Reset (0s)"
+      text: options.resetText ?? (isDe ? "Aus / Reset (0s)" : "Off / Reset (0s)")
     };
   }
   return {
@@ -356,8 +354,7 @@ function formatDurationSeconds(rawSeconds, options = {}) {
   };
 }
 function formatUnixTimestamp(rawTimestamp, options = {}) {
-  var _a;
-  const reference = (_a = options.reference) != null ? _a : "device_utc";
+  const reference = options.reference ?? "device_utc";
   const isDe = options.language === "de";
   const includeSeconds = options.includeSeconds !== false;
   const includeReferenceLabel = options.includeReferenceLabel !== false;
@@ -415,7 +412,7 @@ function formatUnixTimestamp(rawTimestamp, options = {}) {
   };
 }
 function formatTimerSecondsToTime(totalSeconds, options) {
-  if (options == null ? void 0 : options.distinguishSpecialStates) {
+  if (options?.distinguishSpecialStates) {
     return formatDurationSeconds(totalSeconds, {
       language: options.language,
       includeSeconds: true,

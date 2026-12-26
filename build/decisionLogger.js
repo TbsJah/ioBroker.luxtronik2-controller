@@ -125,7 +125,6 @@ function cloneDecisionEntry(entry) {
   };
 }
 function normalizeDecisionEntry(input, ts) {
-  var _a;
   const outcome = VALID_OUTCOMES.has(input.outcome) ? input.outcome : "error";
   const rule = VALID_RULES.has(input.rule) ? input.rule : "System";
   const channel = outcome === "simulated" ? "simulation" : input.channel && VALID_CHANNELS.has(input.channel) ? input.channel : "none";
@@ -142,7 +141,7 @@ function normalizeDecisionEntry(input, ts) {
   } else {
     confirmationState = "not_applicable";
   }
-  const eventKind = (_a = input.eventKind) != null ? _a : outcome === "simulated" ? "simulation" : outcome === "applied" ? confirmationState === "confirmed" ? "physical_change" : "adapter_request" : "diagnostic";
+  const eventKind = input.eventKind ?? (outcome === "simulated" ? "simulation" : outcome === "applied" ? confirmationState === "confirmed" ? "physical_change" : "adapter_request" : "diagnostic");
   const clonedMetrics = cloneMetrics(input.metrics);
   return {
     ts,
@@ -202,24 +201,32 @@ function recordDedupeKeyWithHardCap(map, key, now) {
     map.delete(oldestKey);
   }
 }
-async function raceWriteWithTimeoutAndAbort(operation, timeoutMs, signal) {
+async function raceWriteWithTimeoutAndAbort(adapter, operation, timeoutMs, signal) {
   if (signal.aborted) {
     operation.catch(() => void 0);
     return { status: "aborted" };
   }
   const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.round(timeoutMs) : DEFAULT_DECISION_WRITE_TIMEOUT_MS;
+  const abortSignalWithTimeout = AbortSignal;
   return await new Promise((resolve) => {
     let settled = false;
-    let timer = null;
+    let timer;
+    let fallbackTimeoutSignal = null;
+    let onFallbackTimeout = null;
     let onAbort = null;
     const finish = (result) => {
       if (settled) {
         return;
       }
       settled = true;
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
+      if (timer !== void 0 && typeof adapter.clearTimeout === "function") {
+        adapter.clearTimeout(timer);
+        timer = void 0;
+      }
+      if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+        fallbackTimeoutSignal.removeEventListener("abort", onFallbackTimeout);
+        fallbackTimeoutSignal = null;
+        onFallbackTimeout = null;
       }
       if (onAbort !== null) {
         signal.removeEventListener("abort", onAbort);
@@ -231,11 +238,16 @@ async function raceWriteWithTimeoutAndAbort(operation, timeoutMs, signal) {
       finish({ status: "aborted" });
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    timer = setTimeout(() => {
-      finish({ status: "timeout" });
-    }, safeTimeoutMs);
-    if (typeof timer === "object" && timer !== null && typeof timer.unref === "function") {
-      timer.unref();
+    if (typeof adapter.setTimeout === "function") {
+      timer = adapter.setTimeout(() => {
+        finish({ status: "timeout" });
+      }, safeTimeoutMs);
+    } else if (typeof abortSignalWithTimeout.timeout === "function") {
+      fallbackTimeoutSignal = abortSignalWithTimeout.timeout(safeTimeoutMs);
+      onFallbackTimeout = () => {
+        finish({ status: "timeout" });
+      };
+      fallbackTimeoutSignal.addEventListener("abort", onFallbackTimeout, { once: true });
     }
     operation.then(
       () => finish({ status: "completed" }),
@@ -256,7 +268,6 @@ async function flushDecisionLog(adapter, state, dp, writeTimeoutMs) {
     return;
   }
   const runFlushLoop = async () => {
-    var _a;
     try {
       while (state.pendingFlush && !state.closed && !closedAdapters.has(adapter)) {
         state.pendingFlush = false;
@@ -267,10 +278,15 @@ async function flushDecisionLog(adapter, state, dp, writeTimeoutMs) {
           const writePromise = Promise.resolve(
             adapter.setStateChangedAsync(dp, { val: serialized, ack: true })
           );
-          const outcome = await raceWriteWithTimeoutAndAbort(writePromise, writeTimeoutMs, controller.signal);
+          const outcome = await raceWriteWithTimeoutAndAbort(
+            adapter,
+            writePromise,
+            writeTimeoutMs,
+            controller.signal
+          );
           if (outcome.status === "error") {
             (0, import_logger.writeLog)(
-              `[DecisionLog] Non-critical error writing decision_log_json: ${(_a = outcome.errorMessage) != null ? _a : "unknown"}`,
+              `[DecisionLog] Non-critical error writing decision_log_json: ${outcome.errorMessage ?? "unknown"}`,
               "debug",
               adapter
             );
@@ -372,7 +388,6 @@ async function initDecisionLog(adapter) {
   }
 }
 async function recordDecision(adapter, input, options) {
-  var _a, _b, _c, _d;
   const state = getActiveDecisionState(adapter);
   if (!state) {
     return;
@@ -380,7 +395,7 @@ async function recordDecision(adapter, input, options) {
   const now = Date.now();
   const entry = normalizeDecisionEntry(input, now);
   if (entry.outcome === "blocked" || entry.outcome === "skipped" || entry.outcome === "simulated") {
-    const dedupeKey = `${entry.rule}|${entry.outcome}|${(_a = entry.target) != null ? _a : ""}|${String((_b = entry.requestedValue) != null ? _b : "")}|${(_c = entry.reason) != null ? _c : ""}|${entry.summary}`;
+    const dedupeKey = `${entry.rule}|${entry.outcome}|${entry.target ?? ""}|${String(entry.requestedValue ?? "")}|${entry.reason ?? ""}|${entry.summary}`;
     const prevTs = state.lastDedupeMap.get(dedupeKey);
     if (prevTs !== void 0 && now - prevTs < DEDUPE_WINDOW_MS) {
       return;
@@ -394,7 +409,7 @@ async function recordDecision(adapter, input, options) {
   if (!dp) {
     return;
   }
-  const timeoutMs = (_d = options == null ? void 0 : options.writeTimeoutMs) != null ? _d : DEFAULT_DECISION_WRITE_TIMEOUT_MS;
+  const timeoutMs = options?.writeTimeoutMs ?? DEFAULT_DECISION_WRITE_TIMEOUT_MS;
   await flushDecisionLog(adapter, state, dp, timeoutMs);
 }
 function getDecisionLog(adapter) {

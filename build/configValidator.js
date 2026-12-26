@@ -78,7 +78,6 @@ function hasExplicitConfigValue(val) {
   return true;
 }
 function readStrictConfigNumber(cfg, field, fallback, options) {
-  var _a, _b;
   const raw = cfg[field];
   if (!hasExplicitConfigValue(raw)) {
     return { value: fallback, invalid: false };
@@ -87,7 +86,7 @@ function readStrictConfigNumber(cfg, field, fallback, options) {
   if (parsed !== null) {
     return { value: parsed, invalid: false };
   }
-  const suggestion = options.isDe ? (_a = options.suggestionDe) != null ? _a : `G\xFCltige Zahl eingeben (z. B. ${fallback}).` : (_b = options.suggestionEn) != null ? _b : `Enter a valid number (e.g. ${fallback}).`;
+  const suggestion = options.isDe ? options.suggestionDe ?? `G\xFCltige Zahl eingeben (z. B. ${fallback}).` : options.suggestionEn ?? `Enter a valid number (e.g. ${fallback}).`;
   options.findings.push({
     severity: "error",
     category: options.category,
@@ -343,8 +342,8 @@ function evaluateChannelCapabilities(adapter, cfg, isDe, findings) {
   const isModbusMode = opMode === "modbus";
   const modbusActiveCfg = cleanBool(cfg.modbus_active);
   const modbusMgr = adapter.modbusManager;
-  const modbusAvailable = Boolean(modbusMgr == null ? void 0 : modbusMgr.isAvailable);
-  const protocolVersion = cleanStr(modbusMgr == null ? void 0 : modbusMgr.protocolVersion) || "unknown";
+  const modbusAvailable = Boolean(modbusMgr?.isAvailable);
+  const protocolVersion = cleanStr(modbusMgr?.protocolVersion) || "unknown";
   const supportsWrite = (register, isCoil = false) => {
     if (!modbusMgr) {
       return false;
@@ -376,7 +375,7 @@ function evaluateChannelCapabilities(adapter, cfg, isDe, findings) {
   const checkRegisterOp = (spec) => {
     const modbusConfigured = isModbusMode && modbusActiveCfg && cleanBool(cfg[spec.configKey]);
     const modbusSupported = modbusConfigured && modbusAvailable && supportsWrite(spec.register, spec.isCoil);
-    if (modbusConfigured && modbusAvailable && typeof (modbusMgr == null ? void 0 : modbusMgr.supportsWrite) === "function" && !modbusMgr.supportsWrite(spec.register, spec.isCoil)) {
+    if (modbusConfigured && modbusAvailable && typeof modbusMgr?.supportsWrite === "function" && !modbusMgr.supportsWrite(spec.register, spec.isCoil)) {
       findings.push({
         severity: "warn",
         category: "Modbus",
@@ -509,11 +508,9 @@ async function publishValidationReport(adapter, report) {
   }
 }
 function getLastConfigValidationReport(adapter) {
-  var _a;
-  return (_a = lastValidationReportByAdapter.get(adapter)) != null ? _a : null;
+  return lastValidationReportByAdapter.get(adapter) ?? null;
 }
 async function validateAdapterConfig(adapter, incomingConfig) {
-  var _a, _b;
   const cfg = {
     ...adapter.config,
     ...incomingConfig && typeof incomingConfig === "object" ? incomingConfig : {}
@@ -873,7 +870,7 @@ async function validateAdapterConfig(adapter, incomingConfig) {
     if (cleanBool(cfg.pv_sunset_cutoff_active)) {
       try {
         const sysConfig = await adapter.getForeignObjectAsync("system.config");
-        const sysCommon = (sysConfig == null ? void 0 : sysConfig.common) || {};
+        const sysCommon = sysConfig?.common || {};
         const lat = parseStrictFiniteNumber(sysCommon.latitude);
         const lon = parseStrictFiniteNumber(sysCommon.longitude);
         if (lat === null || lon === null || lat === 0 && lon === 0) {
@@ -991,7 +988,7 @@ async function validateAdapterConfig(adapter, incomingConfig) {
   if (!isReadOnly && cleanBool(cfg.zip_optimierung_aktiv)) {
     const zipMode = cleanStr(cfg.zip_control_mode) || "controller";
     const actors = Array.isArray(cfg.actors) ? cfg.actors : [];
-    const validActors = actors.filter((a) => cleanStr(a == null ? void 0 : a.zip_external_relay_id) !== "");
+    const validActors = actors.filter((a) => cleanStr(a?.zip_external_relay_id) !== "");
     if (zipMode === "actor" && validActors.length === 0) {
       findings.push({
         severity: "error",
@@ -1022,7 +1019,7 @@ async function validateAdapterConfig(adapter, incomingConfig) {
     }
     if (cleanBool(cfg.motion_sensors_aktiv) && Array.isArray(cfg.motionSensors)) {
       for (const sensor of cfg.motionSensors) {
-        const oid = cleanStr(sensor == null ? void 0 : sensor.oid);
+        const oid = cleanStr(sensor?.oid);
         if (oid) {
           sensorChecks.push({
             category: "ZIP",
@@ -1048,9 +1045,9 @@ async function validateAdapterConfig(adapter, incomingConfig) {
     }
     if (Array.isArray(cfg.heating_manifolds)) {
       for (const m of cfg.heating_manifolds) {
-        const mName = cleanStr(m == null ? void 0 : m.name) || "Manifold";
-        const sDp = cleanStr(m == null ? void 0 : m.supplyDp);
-        const fDp = cleanStr(m == null ? void 0 : m.flowDp);
+        const mName = cleanStr(m?.name) || "Manifold";
+        const sDp = cleanStr(m?.supplyDp);
+        const fDp = cleanStr(m?.flowDp);
         if (sDp) {
           sensorChecks.push({
             category: isDe ? "Heizkreise" : "Heating Circuits",
@@ -1129,7 +1126,7 @@ async function validateAdapterConfig(adapter, incomingConfig) {
     const customEntries = cfg.custom_states;
     for (let i = 0; i < customEntries.length; i++) {
       const rawEntry = customEntries[i];
-      if (!(rawEntry == null ? void 0 : rawEntry.active)) {
+      if (!rawEntry?.active) {
         continue;
       }
       if (rawEntry.name) {
@@ -1190,8 +1187,8 @@ async function validateAdapterConfig(adapter, incomingConfig) {
   if (!isReadOnly && !isSimulation) {
     const { hasModbusHz, hasModbusWw, hasModbusZip, isShiReady } = channelEval;
     if (cleanBool(cfg.pv_active)) {
-      const boostWw = (_a = parseStrictFiniteNumber(cfg.pv_boost_ww)) != null ? _a : 0;
-      const boostHz = (_b = parseStrictFiniteNumber(cfg.pv_boost_hz)) != null ? _b : 0;
+      const boostWw = parseStrictFiniteNumber(cfg.pv_boost_ww) ?? 0;
+      const boostHz = parseStrictFiniteNumber(cfg.pv_boost_hz) ?? 0;
       if (boostWw > 0 && !hasModbusWw) {
         eepromItems.push(
           isDe ? "PV-Boost Warmwasser (Holding 5 / 10006 aktuell nicht \xFCber unterst\xFCtzten Modbus-Kanal aktiv \u2192 gesch\xE4tzter nativer TCP-Write)" : "PV Boost Hot Water (Holding 5 / 10006 not active via supported Modbus channel \u2192 estimated native TCP write)"
@@ -1285,7 +1282,6 @@ async function validateAdapterConfig(adapter, incomingConfig) {
   return report;
 }
 async function generatePvPreviewSvg(adapter, incomingParams = {}) {
-  var _a, _b, _c, _d, _e, _f, _g, _h;
   const cfg = {
     ...adapter.config,
     ...incomingParams
@@ -1299,7 +1295,7 @@ async function generatePvPreviewSvg(adapter, incomingParams = {}) {
       isDe ? `Sensor-Maximalalter '${String(cfg.pv_sensor_max_age_sec)}' ung\xFCltig` : `Invalid sensor max age '${String(cfg.pv_sensor_max_age_sec)}'`
     );
   }
-  const maxAgeSec = Math.max(5, parsedMaxAge != null ? parsedMaxAge : 300);
+  const maxAgeSec = Math.max(5, parsedMaxAge ?? 300);
   const maxAgeMs = maxAgeSec * 1e3;
   let isCompressorRunning = true;
   try {
@@ -1310,7 +1306,6 @@ async function generatePvPreviewSvg(adapter, incomingParams = {}) {
   } catch {
   }
   const readSensorWatts = async (oid, unitSetting, signSetting, absOnly, label, options = {}) => {
-    var _a2;
     if (!oid) {
       return { oid: "", watts: 0, rawText: "\u2013", valid: false };
     }
@@ -1329,10 +1324,10 @@ async function generatePvPreviewSvg(adapter, incomingParams = {}) {
         return {
           oid,
           watts: 0,
-          rawText: (st == null ? void 0 : st.val) === null || (st == null ? void 0 : st.val) === void 0 ? "null" : String(st.val),
+          rawText: st?.val === null || st?.val === void 0 ? "null" : String(st.val),
           valid: false,
           failureReason: baseValidation.reason,
-          quality: typeof (st == null ? void 0 : st.q) === "number" ? st.q : void 0
+          quality: typeof st?.q === "number" ? st.q : void 0
         };
       }
       const rawNum = baseValidation.value;
@@ -1356,7 +1351,7 @@ async function generatePvPreviewSvg(adapter, incomingParams = {}) {
       }
       const unitConflict = detectUnitConflict(
         unitSetting,
-        (_a2 = obj == null ? void 0 : obj.common) == null ? void 0 : _a2.unit,
+        obj?.common?.unit,
         isDe
       );
       if (unitConflict) {
@@ -1439,8 +1434,8 @@ async function generatePvPreviewSvg(adapter, incomingParams = {}) {
       isDe ? `Stoppschwelle '${String(cfg.pv_threshold_stop)}' ung\xFCltig` : `Invalid stop threshold '${String(cfg.pv_threshold_stop)}'`
     );
   }
-  const startW = parsedStart != null ? parsedStart : 2e3;
-  const stopW = parsedStop != null ? parsedStop : 0;
+  const startW = parsedStart ?? 2e3;
+  const stopW = parsedStop ?? 0;
   if (startW <= stopW) {
     warnings.push(
       isDe ? `Start (${startW} W) <= Stopp (${stopW} W)!` : `Start (${startW} W) <= Stop (${stopW} W)!`
@@ -1453,20 +1448,20 @@ async function generatePvPreviewSvg(adapter, incomingParams = {}) {
     blockedReason = isDe ? "Kein Netz-Datenpunkt gew\xE4hlt" : "No grid datapoint selected";
   } else if (!gridRes.valid) {
     operationalValid = false;
-    blockedReason = isDe ? `Blockiert: Netz-Sensor ung\xFCltig (${(_a = gridRes.failureReason) != null ? _a : "unbekannt"})` : `Blocked: Grid sensor invalid (${(_b = gridRes.failureReason) != null ? _b : "unknown"})`;
+    blockedReason = isDe ? `Blockiert: Netz-Sensor ung\xFCltig (${gridRes.failureReason ?? "unbekannt"})` : `Blocked: Grid sensor invalid (${gridRes.failureReason ?? "unknown"})`;
   } else if (gridImpDp && !gridImpRes.valid) {
     operationalValid = false;
-    blockedReason = isDe ? `Blockiert: Netzbezug-Sensor ung\xFCltig (${(_c = gridImpRes.failureReason) != null ? _c : "unbekannt"})` : `Blocked: Grid import sensor invalid (${(_d = gridImpRes.failureReason) != null ? _d : "unknown"})`;
+    blockedReason = isDe ? `Blockiert: Netzbezug-Sensor ung\xFCltig (${gridImpRes.failureReason ?? "unbekannt"})` : `Blocked: Grid import sensor invalid (${gridImpRes.failureReason ?? "unknown"})`;
   } else if (batActive && batDp && !batRes.valid) {
     operationalValid = false;
-    blockedReason = isDe ? `Blockiert: Batterie-Sensor ung\xFCltig (${(_e = batRes.failureReason) != null ? _e : "unbekannt"})` : `Blocked: Battery sensor invalid (${(_f = batRes.failureReason) != null ? _f : "unknown"})`;
+    blockedReason = isDe ? `Blockiert: Batterie-Sensor ung\xFCltig (${batRes.failureReason ?? "unbekannt"})` : `Blocked: Battery sensor invalid (${batRes.failureReason ?? "unknown"})`;
   } else if (wpActive && wpDp && !wpRes.valid) {
     operationalValid = false;
-    blockedReason = isDe ? `Blockiert: WP-Leistungssensor ung\xFCltig (${(_g = wpRes.failureReason) != null ? _g : "unbekannt"})` : `Blocked: WP power sensor invalid (${(_h = wpRes.failureReason) != null ? _h : "unknown"})`;
+    blockedReason = isDe ? `Blockiert: WP-Leistungssensor ung\xFCltig (${wpRes.failureReason ?? "unbekannt"})` : `Blocked: WP power sensor invalid (${wpRes.failureReason ?? "unknown"})`;
   }
   const fmtW = (w, signed = true) => `${signed && w > 0 ? "+" : ""}${Math.round(w)} W`;
   const colorFor = (w) => w > 0 ? "#22c55e" : w < 0 ? "#ef4444" : "#94a3b8";
-  const statusText = !operationalValid ? blockedReason != null ? blockedReason : isDe ? "Blockiert: Sensordaten ung\xFCltig" : "Blocked: Sensor data invalid" : totalSurplusW >= startW ? isDe ? `Startschwelle erreicht (${fmtW(totalSurplusW, false)} \u2265 ${startW} W)` : `Start threshold reached (${fmtW(totalSurplusW, false)} \u2265 ${startW} W)` : totalSurplusW <= stopW ? isDe ? `Unter Stoppschwelle (${fmtW(totalSurplusW, false)} \u2264 ${stopW} W)` : `Below stop threshold (${fmtW(totalSurplusW, false)} \u2264 ${stopW} W)` : isDe ? `Wartet: ${fmtW(totalSurplusW, false)} von ${startW} W ben\xF6tigt` : `Waiting: ${fmtW(totalSurplusW, false)} of ${startW} W needed`;
+  const statusText = !operationalValid ? blockedReason ?? (isDe ? "Blockiert: Sensordaten ung\xFCltig" : "Blocked: Sensor data invalid") : totalSurplusW >= startW ? isDe ? `Startschwelle erreicht (${fmtW(totalSurplusW, false)} \u2265 ${startW} W)` : `Start threshold reached (${fmtW(totalSurplusW, false)} \u2265 ${startW} W)` : totalSurplusW <= stopW ? isDe ? `Unter Stoppschwelle (${fmtW(totalSurplusW, false)} \u2264 ${stopW} W)` : `Below stop threshold (${fmtW(totalSurplusW, false)} \u2264 ${stopW} W)` : isDe ? `Wartet: ${fmtW(totalSurplusW, false)} von ${startW} W ben\xF6tigt` : `Waiting: ${fmtW(totalSurplusW, false)} of ${startW} W needed`;
   const statusColor = !operationalValid ? "#ef4444" : totalSurplusW >= startW ? "#22c55e" : totalSurplusW <= stopW ? "#ef4444" : "#eab308";
   const warnLine = warnings.length > 0 ? `\u26A0 ${warnings.slice(0, 2).join(" \xB7 ")}` : "";
   const prodInfo = pvProductionW !== null ? isDe ? ` \xB7 PV-Erzeugung: ${fmtW(pvProductionW, false)}` : ` \xB7 PV production: ${fmtW(pvProductionW, false)}` : "";

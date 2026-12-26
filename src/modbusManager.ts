@@ -411,7 +411,7 @@ export class ModbusManager {
 	}
 
 	/**
-	 * Begrenzt eine laufende Modbus-Operation zusätzlich mit einer harten Deadline (`unref()`-Timer),
+	 * Begrenzt eine laufende Modbus-Operation zusätzlich mit einer harten Deadline über `adapter.setTimeout()`,
 	 * damit hängende Socket-/Bibliotheks-Promises die serielle Queue nicht dauerhaft blockieren.
 	 *
 	 * @param task - Auszuführende Operation.
@@ -426,35 +426,70 @@ export class ModbusManager {
 		label: string,
 		deadlineMs = this.operationDeadlineMs,
 	): Promise<T> {
-		let timer: ReturnType<typeof setTimeout> | null = null;
-		try {
-			return await new Promise<T>((resolve, reject) => {
-				timer = setTimeout(() => {
-					try {
-						client.close(() => {
-							/* ignore callback */
-						});
-					} catch {
-						/* ignore close errors */
-					}
-					reject(new Error(`[Modbus] ${label} exceeded deadline of ${deadlineMs} ms`));
-				}, deadlineMs);
-				if (
-					typeof timer === 'object' &&
-					timer !== null &&
-					typeof (timer as { unref?: () => void }).unref === 'function'
-				) {
-					(timer as { unref: () => void }).unref();
-				}
-				task().then(resolve, reject);
-			});
-		} finally {
-			if (timer !== null) {
-				clearTimeout(timer);
-			}
-		}
-	}
+		const abortSignalWithTimeout = AbortSignal as typeof AbortSignal & {
+			timeout?: (milliseconds: number) => AbortSignal;
+		};
 
+		return await new Promise<T>((resolve, reject) => {
+			let settled = false;
+			let timer: ioBroker.Timeout | undefined;
+			let fallbackTimeoutSignal: AbortSignal | null = null;
+			let onFallbackTimeout: (() => void) | null = null;
+
+			const cleanup = (): void => {
+				if (timer !== undefined && typeof this.adapter.clearTimeout === 'function') {
+					this.adapter.clearTimeout(timer);
+					timer = undefined;
+				}
+				if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+					fallbackTimeoutSignal.removeEventListener('abort', onFallbackTimeout);
+					fallbackTimeoutSignal = null;
+					onFallbackTimeout = null;
+				}
+			};
+
+			const settleResolve = (val: T): void => {
+				if (!settled) {
+					settled = true;
+					cleanup();
+					resolve(val);
+				}
+			};
+			const settleReject = (err: unknown): void => {
+				if (!settled) {
+					settled = true;
+					cleanup();
+					reject(err instanceof Error ? err : new Error(String(err)));
+				}
+			};
+
+			const onDeadline = (): void => {
+				try {
+					client.close(() => {
+						/* ignore callback */
+					});
+				} catch {
+					/* ignore close errors */
+				}
+				settleReject(new Error(`[Modbus] ${label} exceeded deadline of ${deadlineMs} ms`));
+			};
+
+			if (typeof this.adapter.setTimeout === 'function') {
+				timer = this.adapter.setTimeout(onDeadline, deadlineMs);
+			}
+			if (timer === undefined && typeof abortSignalWithTimeout.timeout === 'function') {
+				fallbackTimeoutSignal = abortSignalWithTimeout.timeout(deadlineMs);
+				onFallbackTimeout = onDeadline;
+				fallbackTimeoutSignal.addEventListener('abort', onFallbackTimeout, { once: true });
+			}
+
+			try {
+				task().then(settleResolve, settleReject);
+			} catch (err: unknown) {
+				settleReject(err);
+			}
+		});
+	}
 	/**
 	 * Reiht eine Modbus-Operation in die serielle Warteschlange ein, verfolgt den Rückstau (`queueDepth`)
 	 * und bricht wartende Aufgaben sofort ab, sobald `abortPendingOperations()` ausgelöst wird.
@@ -1167,7 +1202,6 @@ export class ModbusManager {
 							}
 
 							if (register === 2) {
-								// Bei register === 2:
 								const prev10065 = await this.tryReadHoldingWireValue(client, 10065);
 								const prev10000 = await this.tryReadHoldingWireValue(client, 10000);
 								const prev10001 = await this.tryReadHoldingWireValue(client, 10001);
@@ -1203,7 +1237,6 @@ export class ModbusManager {
 									);
 								}
 							} else if (register === 23) {
-								// Bei register === 23:
 								const prev10065 = await this.tryReadHoldingWireValue(client, 10065);
 								const prev10000 = await this.tryReadHoldingWireValue(client, 10000);
 								const prev10002 = await this.tryReadHoldingWireValue(client, 10002);
@@ -1275,7 +1308,6 @@ export class ModbusManager {
 								const config = this.adapter.config as Record<string, unknown>;
 								const parsedBaseWw = parseConfigNumber(config.sync_warmwater_target_temperature, 54);
 								const baseWwRaw = Number.isFinite(parsedBaseWw) ? Math.round(parsedBaseWw * 10) : NaN;
-								// Bei register === 5:
 								const prev10005 = await this.tryReadHoldingWireValue(client, 10005);
 								const prev10006 = await this.tryReadHoldingWireValue(client, 10006);
 

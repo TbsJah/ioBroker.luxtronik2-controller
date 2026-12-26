@@ -70,7 +70,7 @@ function trackAbortController(adapter, controller) {
   }
   set.add(controller);
   return () => {
-    set == null ? void 0 : set.delete(controller);
+    set?.delete(controller);
   };
 }
 function abortActiveUpdateChecks(adapter) {
@@ -235,10 +235,7 @@ function getFirmwareDownloadId(installedVersion) {
   return null;
 }
 function isVersionNewer(availableVersion, currentVersion) {
-  const parseParts = (v) => {
-    var _a, _b;
-    return ((_b = (_a = v.match(/\d+(?:\.\d+)*/)) == null ? void 0 : _a[0]) != null ? _b : "").split(".").filter(Boolean).map(Number);
-  };
+  const parseParts = (v) => (v.match(/\d+(?:\.\d+)*/)?.[0] ?? "").split(".").filter(Boolean).map(Number);
   const v1Parts = parseParts(availableVersion);
   const v2Parts = parseParts(currentVersion);
   if (v1Parts.length === 0 || v2Parts.length === 0) {
@@ -257,7 +254,6 @@ function isVersionNewer(availableVersion, currentVersion) {
   return false;
 }
 function extractFilenameAndVersion(rawDisposition) {
-  var _a;
   const header = Array.isArray(rawDisposition) ? rawDisposition.join("; ") : rawDisposition || "";
   if (!header) {
     return { filename: null, availableVersion: null };
@@ -281,7 +277,7 @@ function extractFilenameAndVersion(rawDisposition) {
   if (!filename) {
     return { filename: null, availableVersion: null };
   }
-  const baseName = (_a = filename.split(/[\\/]/).pop()) != null ? _a : filename;
+  const baseName = filename.split(/[\\/]/).pop() ?? filename;
   const versionMatch = baseName.match(/(?:[BVF]|WWB|smo)\d+\.\d+(?:\.\d+)?(?:-\d+)?/i);
   const availableVersion = versionMatch ? versionMatch[0].split("-")[0] : null;
   return {
@@ -290,7 +286,7 @@ function extractFilenameAndVersion(rawDisposition) {
   };
 }
 function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4, signal) {
-  if (signal == null ? void 0 : signal.aborted) {
+  if (signal?.aborted) {
     return Promise.reject(new Error("HTTP request aborted before start."));
   }
   return new Promise((resolve, reject) => {
@@ -331,9 +327,8 @@ function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4, signal) {
       reject(err);
     };
     const req = https.request(url, options, (res) => {
-      var _a;
       activeResponse = res;
-      const statusCode = (_a = res.statusCode) != null ? _a : 0;
+      const statusCode = res.statusCode ?? 0;
       if (statusCode < 200 || statusCode >= 300) {
         res.resume();
         intentionalAbort = true;
@@ -352,7 +347,7 @@ function fetchUrl(url, abortAfterHeaders = false, timeoutMs = 12e4, signal) {
       let totalBytes = 0;
       let completed = false;
       res.on("data", (chunk) => {
-        if (signal == null ? void 0 : signal.aborted) {
+        if (signal?.aborted) {
           return;
         }
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
@@ -425,18 +420,29 @@ async function dispatchSingleChannelWithDeadline(adapter, channel, message, time
       failed: []
     };
   }
+  const abortSignalWithTimeout = AbortSignal;
   return await new Promise((resolve) => {
     let settled = false;
-    let timer = null;
+    let timer;
+    let fallbackTimeoutSignal = null;
+    let onFallbackTimeout = null;
     let onAbort = null;
     const finish = (result) => {
       if (settled) {
         return;
       }
       settled = true;
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
+      if (timer !== void 0 && typeof adapter.clearTimeout === "function") {
+        try {
+          adapter.clearTimeout(timer);
+        } catch {
+        }
+        timer = void 0;
+      }
+      if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+        fallbackTimeoutSignal.removeEventListener("abort", onFallbackTimeout);
+        fallbackTimeoutSignal = null;
+        onFallbackTimeout = null;
       }
       if (onAbort !== null) {
         signal.removeEventListener("abort", onAbort);
@@ -444,17 +450,7 @@ async function dispatchSingleChannelWithDeadline(adapter, channel, message, time
       }
       resolve(result);
     };
-    onAbort = () => {
-      finish({
-        confirmed: [],
-        unconfirmed: [
-          { channel, label: channel, status: "accepted_unconfirmed", error: "Aborted due to shutdown" }
-        ],
-        failed: []
-      });
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    timer = setTimeout(() => {
+    const onTimeout = () => {
       finish({
         confirmed: [],
         unconfirmed: [
@@ -467,9 +463,24 @@ async function dispatchSingleChannelWithDeadline(adapter, channel, message, time
         ],
         failed: []
       });
-    }, timeoutMs);
-    if (typeof timer === "object" && timer !== null && typeof timer.unref === "function") {
-      timer.unref();
+    };
+    onAbort = () => {
+      finish({
+        confirmed: [],
+        unconfirmed: [
+          { channel, label: channel, status: "accepted_unconfirmed", error: "Aborted due to shutdown" }
+        ],
+        failed: []
+      });
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (typeof adapter.setTimeout === "function") {
+      timer = adapter.setTimeout(onTimeout, timeoutMs);
+    }
+    if (timer === void 0 && typeof abortSignalWithTimeout.timeout === "function") {
+      fallbackTimeoutSignal = abortSignalWithTimeout.timeout(timeoutMs);
+      onFallbackTimeout = onTimeout;
+      fallbackTimeoutSignal.addEventListener("abort", onFallbackTimeout, { once: true });
     }
     Promise.resolve((0, import_notificationManager.sendUpdateNotification)(adapter, message, [channel])).then(
       (res) => finish(res),
@@ -513,10 +524,7 @@ function sanitizeChangelogText(raw) {
     previous = text;
     text = text.replace(/<[^>]*>/g, "");
   } while (text !== previous);
-  return text.replace(/&#(\d+);/g, (match, dec) => safeFromCodePoint(Number(dec), match)).replace(/&#x([0-9a-f]+);/gi, (match, hex) => safeFromCodePoint(parseInt(hex, 16), match)).replace(/&[a-z0-9#]+;/gi, (match) => {
-    var _a, _b;
-    return (_b = (_a = namedEntities[match]) != null ? _a : namedEntities[match.toLowerCase()]) != null ? _b : match;
-  }).split("\n").map((line) => line.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return text.replace(/&#(\d+);/g, (match, dec) => safeFromCodePoint(Number(dec), match)).replace(/&#x([0-9a-f]+);/gi, (match, hex) => safeFromCodePoint(parseInt(hex, 16), match)).replace(/&[a-z0-9#]+;/gi, (match) => namedEntities[match] ?? namedEntities[match.toLowerCase()] ?? match).split("\n").map((line) => line.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 async function executeFirmwareUpdateCheck(adapter, manualTrigger) {
   const config = adapter.config;
@@ -648,7 +656,7 @@ async function executeFirmwareUpdateCheck(adapter, manualTrigger) {
     ]);
     const oldAvailableVersion = oldAvailableState && typeof oldAvailableState.val === "string" ? oldAvailableState.val.trim() : "";
     const lastNotifiedVersion = lastNotifiedState && typeof lastNotifiedState.val === "string" ? lastNotifiedState.val.trim() : "";
-    const parsedTracker = parseNotifiedChannelsRecord(lastChannelsState == null ? void 0 : lastChannelsState.val);
+    const parsedTracker = parseNotifiedChannelsRecord(lastChannelsState?.val);
     if (parsedTracker.status === "corrupted") {
       (0, import_logger.writeLog)(
         "[Update] Persisted notification channel tracker is corrupted; treating active channels as unconfirmed until verified.",
@@ -757,7 +765,7 @@ async function executeFirmwareUpdateCheck(adapter, manualTrigger) {
       for (const ch of channelRecord.channels) {
         confirmedChannels.add(ch);
       }
-    } else if (parsedTracker.status === "empty" && (lastNotifiedVersion === availableVersion || lastNotifiedVersion === "" && (oldUpdateState == null ? void 0 : oldUpdateState.val) === true && oldAvailableVersion === availableVersion)) {
+    } else if (parsedTracker.status === "empty" && (lastNotifiedVersion === availableVersion || lastNotifiedVersion === "" && oldUpdateState?.val === true && oldAvailableVersion === availableVersion)) {
       for (const ch of configuredChannels) {
         confirmedChannels.add(ch);
       }

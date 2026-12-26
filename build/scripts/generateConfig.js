@@ -929,6 +929,7 @@ function buildHeatingCircuitsPanel() {
           de: "Heizkreise"
         },
         titleAttr: "name",
+        titleCheckbox: "enabled",
         hidden: "!data.heating_circuits_enabled",
         ...FULL_WIDTH,
         items: [
@@ -1222,7 +1223,6 @@ function applyBackupPanelEnhancements(backupItems) {
   return rebuilt;
 }
 function buildGeneratedJsonConfig(inputConfig) {
-  var _a, _b;
   const currentConfig = JSON.parse(JSON.stringify(inputConfig));
   const old = isJsonRecord(currentConfig.items) ? currentConfig.items : {};
   const isLegacyLayout = Boolean(old.idleTab || old.modbusTab || old.objectsSettings);
@@ -1243,7 +1243,7 @@ function buildGeneratedJsonConfig(inputConfig) {
     }
     ensureSimulationOption(connectionItems);
     const orderedConnectionItems = placeTopToolbar(connectionItems);
-    const pvItems = (_a = applyPvPanelEnhancements(getTabItems(old, "pvTab"))) != null ? _a : {};
+    const pvItems = applyPvPanelEnhancements(getTabItems(old, "pvTab")) ?? {};
     const customValuesPanel = makeCollapsablePanel("Custom values", getTabItems(old, "customValuesTab"));
     markExpertOnly(customValuesPanel);
     const backupItems = getTabItems(old, "backupTab");
@@ -1309,7 +1309,7 @@ function buildGeneratedJsonConfig(inputConfig) {
           panel_updates: makeCollapsablePanel("Updates", getTabItems(old, "tab_updates")),
           panel_backup: makeCollapsablePanel(
             "Backup & Diagnostics",
-            (_b = applyBackupPanelEnhancements(backupItems)) != null ? _b : backupItems
+            applyBackupPanelEnhancements(backupItems) ?? backupItems
           )
         }
       }
@@ -1420,12 +1420,11 @@ function validateGeneratedConfigConsistency(generatedConfig) {
   };
 }
 function formatConfigValue(val) {
-  var _a;
   if (typeof val === "string" || typeof val === "number" || typeof val === "boolean" || val === null) {
     return String(val);
   }
   try {
-    return (_a = JSON.stringify(val)) != null ? _a : "undefined";
+    return JSON.stringify(val) ?? "undefined";
   } catch {
     return typeof val;
   }
@@ -1451,8 +1450,7 @@ function writeFileAtomicIfChanged(targetPath, serialized, existingRaw) {
   }
 }
 function runGenerateConfig(options = {}) {
-  var _a;
-  const targetPath = (_a = options.configPath) != null ? _a : path.resolve(process.cwd(), "admin/jsonConfig.json");
+  const targetPath = options.configPath ?? path.resolve(process.cwd(), "admin/jsonConfig.json");
   const dryRun = options.dryRun === true;
   const logInfo = (msg) => {
     if (!options.silent) {

@@ -42,7 +42,7 @@ function registerActiveDelay(adapter, abortFn) {
   }
   set.add(abortFn);
   return () => {
-    set == null ? void 0 : set.delete(abortFn);
+    set?.delete(abortFn);
   };
 }
 function normalizeUnitString(unit) {
@@ -92,9 +92,8 @@ function isStateFresh(state, maxAgeMs, nowMs = Date.now()) {
   return ageMs <= maxAgeMs && ageMs >= -MAX_FUTURE_SKEW_MS;
 }
 function readReliableNumberState(state, options = {}) {
-  var _a, _b, _c;
   if (!state || state.val === null || state.val === void 0 || state.val === "") {
-    return { ok: false, reason: "missing", detail: `val=${String(state == null ? void 0 : state.val)}` };
+    return { ok: false, reason: "missing", detail: `val=${String(state?.val)}` };
   }
   if (!hasGoodStateQuality(state)) {
     const qDetail = typeof state.q === "number" && Number.isFinite(state.q) ? `0x${state.q.toString(16)}` : String(state.q);
@@ -113,7 +112,7 @@ function readReliableNumberState(state, options = {}) {
   if (options.integer === true && !Number.isInteger(num)) {
     return { ok: false, reason: "invalid_number", detail: `non-integer=${num}` };
   }
-  const nowMs = (_a = options.nowMs) != null ? _a : Date.now();
+  const nowMs = options.nowMs ?? Date.now();
   let ts = null;
   let ageMs = null;
   if (state.ts !== void 0 && state.ts !== null) {
@@ -154,7 +153,7 @@ function readReliableNumberState(state, options = {}) {
     return {
       ok: false,
       reason: "out_of_range",
-      detail: `val=${num},range=[${(_b = options.min) != null ? _b : "-inf"},${(_c = options.max) != null ? _c : "+inf"}]`
+      detail: `val=${num},range=[${options.min ?? "-inf"},${options.max ?? "+inf"}]`
     };
   }
   return {
@@ -164,11 +163,11 @@ function readReliableNumberState(state, options = {}) {
     ack: typeof state.ack === "boolean" ? state.ack : null,
     ts,
     ageMs: ageMs !== null ? Math.max(0, ageMs) : null,
-    unit: actualUnit != null ? actualUnit : expectedUnit
+    unit: actualUnit ?? expectedUnit
   };
 }
 function getNumber(state, fallback = 0) {
-  const parsed = parseStrictFiniteNumber(state == null ? void 0 : state.val);
+  const parsed = parseStrictFiniteNumber(state?.val);
   return parsed !== null ? parsed : fallback;
 }
 function abortAdapterDelays(adapter) {
@@ -188,7 +187,7 @@ function abortAdapterDelays(adapter) {
 function delayWithStatus(adapter, ms, options = {}) {
   const startTs = Date.now();
   const { signal, deadlineMs, throwOnAbort = false, rejectOnUnavailableTimer = false } = options;
-  if (signal == null ? void 0 : signal.aborted) {
+  if (signal?.aborted) {
     if (throwOnAbort) {
       return Promise.reject(
         signal.reason instanceof Error ? signal.reason : new Error("Delay aborted before start")
@@ -241,13 +240,13 @@ function delayWithStatus(adapter, ms, options = {}) {
       cleanup();
       const elapsedMs = Math.max(0, Date.now() - startTs);
       if (shouldReject) {
-        reject(new Error(errMsg != null ? errMsg : `Delay interrupted (${reason})`));
+        reject(new Error(errMsg ?? `Delay interrupted (${reason})`));
         return;
       }
       resolve({ completed, reason, elapsedMs });
     };
     onSignalAbort = () => {
-      const msg = (signal == null ? void 0 : signal.reason) instanceof Error ? signal.reason.message : "Delay aborted";
+      const msg = signal?.reason instanceof Error ? signal.reason.message : "Delay aborted";
       finish(false, "aborted", throwOnAbort, msg);
     };
     if (signal) {

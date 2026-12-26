@@ -756,8 +756,8 @@ export async function updateStatusStrings(
 			extStateStr = `${stateStr} ${sinceWord} ${modeDuration.text}`;
 
 			const dpDuration = getDpPath('heatpump_duration');
-			if (dpDuration && (adapter as unknown as { createdStates: Set<string> }).createdStates.has(dpDuration)) {
-				await adapter.setStateChangedAsync(dpDuration, zeitStringDuration, true);
+			if (isCreatedStateAvailable(adapter, dpDuration)) {
+				await adapter.setStateChangedAsync(dpDuration, { val: zeitStringDuration, ack: true });
 			}
 		}
 
@@ -1168,6 +1168,14 @@ export async function updateSystemInfos(adapter: AdapterInstance, rawValues: num
 	}
 }
 
+/**
+ * Formatiert eine Dauer in Sekunden sowohl kompakt (`[Xd ]HH:MM:SS`) als auch als
+ * lokalisierten Klartext (`X Tage Y Stunden Z Minuten W Sekunden`).
+ *
+ * @param totalSeconds - Dauer in Sekunden (negative/ungültige Werte werden als `0` behandelt).
+ * @param lang - Ausgabesprache (`'de'` oder `'en'`).
+ * @returns Objekt mit kompakter Zeitdarstellung (`compact`) und ausführlichem Text (`text`).
+ */
 function formatDurationDetailed(totalSeconds: number, lang: 'de' | 'en'): { compact: string; text: string } {
 	const safeSec = Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.floor(totalSeconds) : 0;
 	const d = Math.floor(safeSec / 86400);

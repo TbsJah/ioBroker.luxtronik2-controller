@@ -91,7 +91,7 @@ function trackTcpSocket(adapter, socket) {
   }
   set.add(socket);
   return () => {
-    set == null ? void 0 : set.delete(socket);
+    set?.delete(socket);
   };
 }
 function trackPendingWrite(adapter, rejectFn) {
@@ -102,12 +102,14 @@ function trackPendingWrite(adapter, rejectFn) {
   }
   set.add(rejectFn);
   return () => {
-    set == null ? void 0 : set.delete(rejectFn);
+    set?.delete(rejectFn);
   };
 }
 function armSocketDeadline(adapter, socket, timeoutMs, onTimeout) {
+  const abortSignalWithTimeout = AbortSignal;
   let adapterTimer;
-  let fallbackTimer;
+  let fallbackTimeoutSignal = null;
+  let onFallbackTimeout = null;
   const onSocketTimeout = () => {
     onTimeout();
   };
@@ -119,11 +121,10 @@ function armSocketDeadline(adapter, socket, timeoutMs, onTimeout) {
   } catch {
     adapterTimer = void 0;
   }
-  if (adapterTimer === void 0) {
-    fallbackTimer = setTimeout(onTimeout, timeoutMs);
-    if (typeof fallbackTimer === "object" && fallbackTimer !== null && typeof fallbackTimer.unref === "function") {
-      fallbackTimer.unref();
-    }
+  if (adapterTimer === void 0 && typeof abortSignalWithTimeout.timeout === "function") {
+    fallbackTimeoutSignal = abortSignalWithTimeout.timeout(timeoutMs);
+    onFallbackTimeout = onTimeout;
+    fallbackTimeoutSignal.addEventListener("abort", onFallbackTimeout, { once: true });
   }
   return () => {
     socket.removeListener("timeout", onSocketTimeout);
@@ -135,9 +136,10 @@ function armSocketDeadline(adapter, socket, timeoutMs, onTimeout) {
       }
       adapterTimer = void 0;
     }
-    if (fallbackTimer !== void 0) {
-      clearTimeout(fallbackTimer);
-      fallbackTimer = void 0;
+    if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+      fallbackTimeoutSignal.removeEventListener("abort", onFallbackTimeout);
+      fallbackTimeoutSignal = null;
+      onFallbackTimeout = null;
     }
   };
 }
@@ -181,11 +183,10 @@ function resolveTcpEndpoint(adapter) {
   return { host, port };
 }
 function enqueueTcpOperation(adapter, task) {
-  var _a;
   if (shuttingDownAdapters.has(adapter)) {
     return Promise.reject(new Error("TCP operation aborted: adapter is shutting down."));
   }
-  const previous = (_a = tcpOperationQueues.get(adapter)) != null ? _a : Promise.resolve();
+  const previous = tcpOperationQueues.get(adapter) ?? Promise.resolve();
   const guardedTask = () => {
     if (shuttingDownAdapters.has(adapter)) {
       return Promise.reject(new Error("TCP operation aborted: adapter is shutting down."));
@@ -260,7 +261,7 @@ async function assertWriteAllowedByFirmware(adapter, paramId) {
   let fw = typeof adapter.systemFirmware === "string" ? adapter.systemFirmware.trim() : "";
   if ((!fw || fw.toLowerCase() === "unknown") && typeof adapter.getStateAsync === "function") {
     const fwState = await adapter.getStateAsync("Information.12_SystemInfo.firmware");
-    fw = typeof (fwState == null ? void 0 : fwState.val) === "string" ? fwState.val.trim() : "";
+    fw = typeof fwState?.val === "string" ? fwState.val.trim() : "";
   }
   if (!fw || fw.toLowerCase() === "unknown") {
     if (adapter.config.strict_firmware_check === true) {
@@ -610,8 +611,8 @@ async function dumpAllRawToLog(adapter) {
       if (shuttingDownAdapters.has(adapter)) {
         return;
       }
-      const wait = await (0, import_utils.delayWithStatus)(adapter, CONSTANTS.DELAY_RECONNECT);
-      if (!wait.completed || shuttingDownAdapters.has(adapter)) {
+      const pauseResult = await (0, import_utils.delayWithStatus)(adapter, CONSTANTS.DELAY_RECONNECT);
+      if (!pauseResult.completed || shuttingDownAdapters.has(adapter)) {
         return;
       }
       (0, import_logger.writeLog)("=======================================================", "info", adapter);
@@ -629,16 +630,16 @@ async function dumpAllRawToLog(adapter) {
       }
       (0, import_logger.writeLog)("=======================================================", "info", adapter);
     };
-    const initialWait = await (0, import_utils.delayWithStatus)(adapter, CONSTANTS.DELAY_RECONNECT);
-    if (!initialWait.completed || shuttingDownAdapters.has(adapter)) {
+    const initialPause = await (0, import_utils.delayWithStatus)(adapter, CONSTANTS.DELAY_RECONNECT);
+    if (!initialPause.completed || shuttingDownAdapters.has(adapter)) {
       return;
     }
     await dumpList(CONSTANTS.CMD_READ_PARAM, "PARAMETERS");
     await dumpList(CONSTANTS.CMD_READ_VALUE, "VALUES");
     await dumpList(CONSTANTS.CMD_READ_VISIBILITY, "VISIBILITIES");
     if (adapter.modbusManager && !shuttingDownAdapters.has(adapter)) {
-      const modbusWait = await (0, import_utils.delayWithStatus)(adapter, CONSTANTS.DELAY_RECONNECT);
-      if (!modbusWait.completed || shuttingDownAdapters.has(adapter)) {
+      const modbusPause = await (0, import_utils.delayWithStatus)(adapter, CONSTANTS.DELAY_RECONNECT);
+      if (!modbusPause.completed || shuttingDownAdapters.has(adapter)) {
         return;
       }
       (0, import_logger.writeLog)("=======================================================", "info", adapter);
@@ -688,7 +689,7 @@ async function queueWrite(adapter, cmd, val) {
         return;
       }
       settled = true;
-      untrackPending == null ? void 0 : untrackPending();
+      untrackPending?.();
       resolve();
     };
     const safeReject = (err) => {
@@ -696,7 +697,7 @@ async function queueWrite(adapter, cmd, val) {
         return;
       }
       settled = true;
-      untrackPending == null ? void 0 : untrackPending();
+      untrackPending?.();
       reject(err);
     };
     untrackPending = trackPendingWrite(adapter, safeReject);

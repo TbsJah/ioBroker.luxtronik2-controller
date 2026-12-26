@@ -153,13 +153,12 @@ function resolveExternalPriceAgePolicy(cfg, oid) {
   return { profile: "daily", maxAgeMs: DEFAULT_EXTERNAL_PRICE_MAX_AGE_MS };
 }
 async function detectTariffUnitWarning(adapter, oid, configuredUnit) {
-  var _a;
   if (!oid || typeof adapter.getForeignObjectAsync !== "function") {
     return void 0;
   }
   try {
     const obj = await adapter.getForeignObjectAsync(oid);
-    const rawUnit = (_a = obj == null ? void 0 : obj.common) == null ? void 0 : _a.unit;
+    const rawUnit = obj?.common?.unit;
     if (typeof rawUnit !== "string" || rawUnit.trim() === "") {
       return void 0;
     }
@@ -261,7 +260,7 @@ async function ensureCostBucketObjects(adapter) {
 }
 async function ensureCostTrackingStartDate(adapter, todayStr, lastDateStr) {
   const existing = await adapter.getStateAsync(COST_TRACKING_SINCE_ID);
-  if (typeof (existing == null ? void 0 : existing.val) === "string") {
+  if (typeof existing?.val === "string") {
     const trimmed = existing.val.trim();
     if (trimmed === "unknown") {
       return null;
@@ -416,7 +415,7 @@ async function resolveCurrentPricing(adapter) {
         } else if (!isStateFresh(st, agePolicy.maxAgeMs)) {
           usedFallbackPrice = true;
           priceFallbackReason = "stale";
-          const ageMin = Math.round((ageMs != null ? ageMs : 0) / 6e4);
+          const ageMin = Math.round((ageMs ?? 0) / 6e4);
           (0, import_logger.writeLog)(
             `[Cost] Ignoring stale external tariff '${oid}' (age ${ageMin} min > ${Math.round(agePolicy.maxAgeMs / 6e4)} min, profile=${agePolicy.profile}). Using fixed fallback price.`,
             "warn",
@@ -668,7 +667,6 @@ async function executeCostWritesWithJournalAndRollback(adapter, plannedWrites) {
   }
 }
 async function processCostData(adapter) {
-  var _a, _b, _c, _d, _e, _f, _g, _h;
   const cfg = adapter.config;
   if (cfg.cop_calculation_active !== true || cfg.cop_cost_active !== true) {
     return;
@@ -687,7 +685,7 @@ async function processCostData(adapter) {
         readStateNumber(adapter, `${COST_BUCKET_PREFIX}.${cat}_thermal_absolute`)
       ])
     ]);
-    const lastDateStr = typeof (lastDateState == null ? void 0 : lastDateState.val) === "string" ? lastDateState.val.trim() : "";
+    const lastDateStr = typeof lastDateState?.val === "string" ? lastDateState.val.trim() : "";
     const absByCategory = {};
     const missingMeterCategories = [];
     for (let i = 0; i < CATEGORIES.length; i++) {
@@ -718,13 +716,10 @@ async function processCostData(adapter) {
       pricing.effectivePriceEurPerKwh,
       pricing.usedFallbackPrice,
       pricing.priceFallbackReason,
-      (_a = pricing.unitWarning) != null ? _a : ""
+      pricing.unitWarning ?? ""
     ].join("|");
     const metersKey = CATEGORIES.map(
-      (c) => {
-        var _a2, _b2;
-        return `${(_a2 = absByCategory[c].power) != null ? _a2 : "null"}:${(_b2 = absByCategory[c].thermal) != null ? _b2 : "null"}`;
-      }
+      (c) => `${absByCategory[c].power ?? "null"}:${absByCategory[c].thermal ?? "null"}`
     ).join("|");
     const prevCache = idleCacheByAdapter.get(adapter);
     if (!recovered && prevCache && lastDateStr === todayStr && prevCache.lastDateStr === todayStr && prevCache.pricingKey === pricingKey && prevCache.metersKey === metersKey) {
@@ -769,22 +764,22 @@ async function processCostData(adapter) {
       ]);
       const rawPower = absByCategory[cat].power;
       const rawThermal = absByCategory[cat].thermal;
-      const baseCost = prevCost != null ? prevCost : 0;
+      const baseCost = prevCost ?? 0;
       const deltaPower = rawPower !== null && prevPower !== null && rawPower > prevPower ? rawPower - prevPower : 0;
       const deltaCost = deltaPower * pricing.effectivePriceEurPerKwh;
       const nextCost = roundTo(baseCost + deltaCost, 6);
-      const effectivePower = (_b = rawPower != null ? rawPower : prevPower) != null ? _b : 0;
-      const effectiveThermal = (_c = rawThermal != null ? rawThermal : prevThermal) != null ? _c : 0;
-      let cStartToday = startCostToday != null ? startCostToday : nextCost;
-      let cStartMonth = startCostMonth != null ? startCostMonth : nextCost;
-      let cStartYear = startCostYear != null ? startCostYear : nextCost;
-      let pStartToday = startPowerToday != null ? startPowerToday : effectivePower;
-      let pStartMonth = startPowerMonth != null ? startPowerMonth : effectivePower;
-      let pStartYear = startPowerYear != null ? startPowerYear : effectivePower;
-      let tStartToday = startThermalToday != null ? startThermalToday : effectiveThermal;
-      let tStartMonth = startThermalMonth != null ? startThermalMonth : effectiveThermal;
-      let tStartYear = startThermalYear != null ? startThermalYear : effectiveThermal;
-      const prevHistoryStr = typeof (historyState == null ? void 0 : historyState.val) === "string" ? historyState.val : "";
+      const effectivePower = rawPower ?? prevPower ?? 0;
+      const effectiveThermal = rawThermal ?? prevThermal ?? 0;
+      let cStartToday = startCostToday ?? nextCost;
+      let cStartMonth = startCostMonth ?? nextCost;
+      let cStartYear = startCostYear ?? nextCost;
+      let pStartToday = startPowerToday ?? effectivePower;
+      let pStartMonth = startPowerMonth ?? effectivePower;
+      let pStartYear = startPowerYear ?? effectivePower;
+      let tStartToday = startThermalToday ?? effectiveThermal;
+      let tStartMonth = startThermalMonth ?? effectiveThermal;
+      let tStartYear = startThermalYear ?? effectiveThermal;
+      const prevHistoryStr = typeof historyState?.val === "string" ? historyState.val : "";
       let history = parseHistory(historyState);
       let historyChanged = false;
       if (!lastDateStr) {
@@ -792,17 +787,17 @@ async function processCostData(adapter) {
         historyChanged = true;
       } else if (isNewDay) {
         cStartToday = baseCost;
-        pStartToday = prevPower != null ? prevPower : effectivePower;
-        tStartToday = prevThermal != null ? prevThermal : effectiveThermal;
+        pStartToday = prevPower ?? effectivePower;
+        tStartToday = prevThermal ?? effectiveThermal;
         if (isNewMonth) {
           cStartMonth = baseCost;
-          pStartMonth = prevPower != null ? prevPower : effectivePower;
-          tStartMonth = prevThermal != null ? prevThermal : effectiveThermal;
+          pStartMonth = prevPower ?? effectivePower;
+          tStartMonth = prevThermal ?? effectiveThermal;
         }
         if (isNewYear) {
           cStartYear = baseCost;
-          pStartYear = prevPower != null ? prevPower : effectivePower;
-          tStartYear = prevThermal != null ? prevThermal : effectiveThermal;
+          pStartYear = prevPower ?? effectivePower;
+          tStartYear = prevThermal ?? effectiveThermal;
         }
         if (history.length === 0 || history[history.length - 1].date !== todayStr) {
           history.push({
@@ -910,7 +905,7 @@ async function processCostData(adapter) {
           phase: "reference"
         });
       }
-      const oldest7d = (_d = history[0]) != null ? _d : {
+      const oldest7d = history[0] ?? {
         date: todayStr,
         cost: cStartToday,
         power: pStartToday,
@@ -965,8 +960,8 @@ async function processCostData(adapter) {
       { dp: dpCostToday, nextVal: categoryResults.Total.today.costEur },
       { dp: dpCostMonth, nextVal: categoryResults.Total.month.costEur },
       { dp: dpCostYear, nextVal: categoryResults.Total.year.costEur },
-      { dp: dpHeatToday, nextVal: (_e = categoryResults.Total.today.heatCostCtPerKwh) != null ? _e : 0 },
-      { dp: dpHeatMonth, nextVal: (_f = categoryResults.Total.month.heatCostCtPerKwh) != null ? _f : 0 },
+      { dp: dpHeatToday, nextVal: categoryResults.Total.today.heatCostCtPerKwh ?? 0 },
+      { dp: dpHeatMonth, nextVal: categoryResults.Total.month.heatCostCtPerKwh ?? 0 },
       { dp: dpSummary, nextVal: JSON.stringify(summary) }
     ];
     const activeOutputs = outputSpecs.filter(
@@ -976,7 +971,7 @@ async function processCostData(adapter) {
     for (let i = 0; i < activeOutputs.length; i++) {
       plannedWrites.push({
         id: activeOutputs[i].dp,
-        prevVal: (_h = (_g = prevOutputStates[i]) == null ? void 0 : _g.val) != null ? _h : null,
+        prevVal: prevOutputStates[i]?.val ?? null,
         nextVal: activeOutputs[i].nextVal,
         phase: "data"
       });

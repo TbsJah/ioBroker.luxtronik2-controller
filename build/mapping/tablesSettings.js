@@ -36,9 +36,8 @@ const TIMER_SLOT_GROUPS = [
   { groupKey: "Samstag", folder: "Days.Saturday", shortLabel: "Sa", groupIndex: 9, endKeyPart: "Ende" }
 ];
 function getTimerSlotKey(domain, groupKey, slot, boundary) {
-  var _a;
   const group = TIMER_SLOT_GROUPS.find((g) => g.groupKey === groupKey);
-  const suffix = boundary === "start" ? "Start" : (_a = group == null ? void 0 : group.endKeyPart) != null ? _a : groupKey === "MoSo" ? "End" : "Ende";
+  const suffix = boundary === "start" ? "Start" : group?.endKeyPart ?? (groupKey === "MoSo" ? "End" : "Ende");
   return `${domain}_${groupKey}_${suffix}${slot}`;
 }
 function buildSlotTimerEntries(options) {

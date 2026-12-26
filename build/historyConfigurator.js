@@ -200,8 +200,7 @@ async function publishHistorySyncReport(adapter, report) {
   }
 }
 function getLastHistorySyncReport(adapter) {
-  var _a;
-  return (_a = lastReportByAdapter.get(adapter)) != null ? _a : null;
+  return lastReportByAdapter.get(adapter) ?? null;
 }
 async function runSyncHistoryLogging(adapter) {
   const cfg = adapter.config;
@@ -311,7 +310,6 @@ async function runSyncHistoryLogging(adapter) {
     for (const relId of rule.states) {
       tasks.push(
         (async () => {
-          var _a;
           try {
             const obj = await adapter.getObjectAsync(relId);
             if (!obj || obj.type !== "state") {
@@ -332,7 +330,7 @@ async function runSyncHistoryLogging(adapter) {
               });
               return;
             }
-            const customMap = ((_a = obj.common) == null ? void 0 : _a.custom) || {};
+            const customMap = obj.common?.custom || {};
             const currentCustom = customMap[historyInstance] && typeof customMap[historyInstance] === "object" ? { ...customMap[historyInstance] } : {};
             const currentlyEnabled = currentCustom.enabled === true;
             let effectiveCustom = currentCustom;

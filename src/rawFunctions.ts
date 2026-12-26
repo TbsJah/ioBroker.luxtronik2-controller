@@ -128,7 +128,8 @@ function trackPendingWrite(adapter: LuxtronikAdapter, rejectFn: (err: Error) => 
 }
 
 /**
- * Erstellt einen Shutdown-resistenten Timeout (Adapter-Timer, Fallback auf `unref()`-Timer plus Socket-Timeout).
+ * Erstellt einen Shutdown-resistenten Timeout (Socket-Timeout + `adapter.setTimeout()`,
+ * mit `AbortSignal.timeout()`-Fallback falls der Adapter-Timer im Shutdown nicht mehr verfügbar ist).
  *
  * @param adapter - Die ioBroker-Adapter-Instanz.
  * @param socket - Zugehöriger TCP-Socket.
@@ -142,8 +143,12 @@ function armSocketDeadline(
 	timeoutMs: number,
 	onTimeout: () => void,
 ): () => void {
+	const abortSignalWithTimeout = AbortSignal as typeof AbortSignal & {
+		timeout?: (milliseconds: number) => AbortSignal;
+	};
 	let adapterTimer: ioBroker.Timeout | undefined;
-	let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+	let fallbackTimeoutSignal: AbortSignal | null = null;
+	let onFallbackTimeout: (() => void) | null = null;
 
 	const onSocketTimeout = (): void => {
 		onTimeout();
@@ -159,16 +164,11 @@ function armSocketDeadline(
 		adapterTimer = undefined;
 	}
 
-	// Falls Adapter-Timer im Shutdown nicht mehr verfügbar ist, sichert ein unref()-Timer zusätzlich ab
-	if (adapterTimer === undefined) {
-		fallbackTimer = setTimeout(onTimeout, timeoutMs);
-		if (
-			typeof fallbackTimer === 'object' &&
-			fallbackTimer !== null &&
-			typeof (fallbackTimer as { unref?: () => void }).unref === 'function'
-		) {
-			(fallbackTimer as { unref: () => void }).unref();
-		}
+	// Falls Adapter-Timer im Shutdown nicht mehr verfügbar ist, sichert AbortSignal.timeout() zusätzlich ab
+	if (adapterTimer === undefined && typeof abortSignalWithTimeout.timeout === 'function') {
+		fallbackTimeoutSignal = abortSignalWithTimeout.timeout(timeoutMs);
+		onFallbackTimeout = onTimeout;
+		fallbackTimeoutSignal.addEventListener('abort', onFallbackTimeout, { once: true });
 	}
 
 	return () => {
@@ -182,9 +182,10 @@ function armSocketDeadline(
 			}
 			adapterTimer = undefined;
 		}
-		if (fallbackTimer !== undefined) {
-			clearTimeout(fallbackTimer);
-			fallbackTimer = undefined;
+		if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+			fallbackTimeoutSignal.removeEventListener('abort', onFallbackTimeout);
+			fallbackTimeoutSignal = null;
+			onFallbackTimeout = null;
 		}
 	};
 }
@@ -896,8 +897,8 @@ export async function dumpAllRawToLog(adapter: LuxtronikAdapter): Promise<void> 
 			if (shuttingDownAdapters.has(adapter)) {
 				return;
 			}
-			const wait = await delayWithStatus(adapter, CONSTANTS.DELAY_RECONNECT);
-			if (!wait.completed || shuttingDownAdapters.has(adapter)) {
+			const pauseResult = await delayWithStatus(adapter, CONSTANTS.DELAY_RECONNECT);
+			if (!pauseResult.completed || shuttingDownAdapters.has(adapter)) {
 				return;
 			}
 
@@ -918,8 +919,8 @@ export async function dumpAllRawToLog(adapter: LuxtronikAdapter): Promise<void> 
 			writeLog('=======================================================', 'info', adapter);
 		};
 
-		const initialWait = await delayWithStatus(adapter, CONSTANTS.DELAY_RECONNECT);
-		if (!initialWait.completed || shuttingDownAdapters.has(adapter)) {
+		const initialPause = await delayWithStatus(adapter, CONSTANTS.DELAY_RECONNECT);
+		if (!initialPause.completed || shuttingDownAdapters.has(adapter)) {
 			return;
 		}
 		await dumpList(CONSTANTS.CMD_READ_PARAM, 'PARAMETERS');
@@ -927,8 +928,8 @@ export async function dumpAllRawToLog(adapter: LuxtronikAdapter): Promise<void> 
 		await dumpList(CONSTANTS.CMD_READ_VISIBILITY, 'VISIBILITIES');
 
 		if (adapter.modbusManager && !shuttingDownAdapters.has(adapter)) {
-			const modbusWait = await delayWithStatus(adapter, CONSTANTS.DELAY_RECONNECT);
-			if (!modbusWait.completed || shuttingDownAdapters.has(adapter)) {
+			const modbusPause = await delayWithStatus(adapter, CONSTANTS.DELAY_RECONNECT);
+			if (!modbusPause.completed || shuttingDownAdapters.has(adapter)) {
 				return;
 			}
 			writeLog('=======================================================', 'info', adapter);

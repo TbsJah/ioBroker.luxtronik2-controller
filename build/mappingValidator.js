@@ -115,7 +115,6 @@ function parseStrictUint(raw) {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 function validateSingleEntry(sourceName, key, def, trackers, issues) {
-  var _a, _b, _c;
   const { seenKeys, seenLuxIds, seenModbusRegs, seenModbusConfigKeys } = trackers;
   const capability = (0, import_stateMapping.resolveStateCapability)(def);
   const numericLuxId = parseStrictUint(def.luxWriteId);
@@ -192,7 +191,7 @@ function validateSingleEntry(sourceName, key, def, trackers, issues) {
   }
   if (!def.isVirtual && def.capability !== "modbus_only" && def.luxWriteId) {
     const trimmedId = def.luxWriteId.trim();
-    const ns = (_a = def.dataSource) != null ? _a : "default";
+    const ns = def.dataSource ?? "default";
     const idBucket = `${ns}:${trimmedId}`;
     const prevId = seenLuxIds.get(idBucket);
     if (prevId) {
@@ -245,7 +244,7 @@ function validateSingleEntry(sourceName, key, def, trackers, issues) {
       }
     }
     if (def.modbus.shiRegister !== void 0) {
-      const shiKey = `shi:${(_b = def.modbus.shiType) != null ? _b : def.modbus.type}:${def.modbus.shiRegister}`;
+      const shiKey = `shi:${def.modbus.shiType ?? def.modbus.type}:${def.modbus.shiRegister}`;
       const prevShi = seenModbusRegs.get(shiKey);
       if (prevShi) {
         issues.push({
@@ -340,7 +339,7 @@ function validateSingleEntry(sourceName, key, def, trackers, issues) {
       category: "unverified",
       code: "MISSING_UNIT_FOR_MEASUREMENT",
       key,
-      message: `[${sourceName}] State '${key}' has role '${def.role}' with unit '${(_c = def.unit) != null ? _c : ""}' (expected one of: ${expectedUnits.join(", ")}).`
+      message: `[${sourceName}] State '${key}' has role '${def.role}' with unit '${def.unit ?? ""}' (expected one of: ${expectedUnits.join(", ")}).`
     });
   }
   if (def.write === false && typeof def.role === "string" && def.role.startsWith("level")) {
@@ -381,7 +380,6 @@ function validateSingleEntry(sourceName, key, def, trackers, issues) {
   }
 }
 function validateDynamicStateContracts(dynamicStates, issues) {
-  var _a;
   const seenDynamicPaths = /* @__PURE__ */ new Set();
   for (const entry of dynamicStates) {
     if (!entry.path || typeof entry.path !== "string") {
@@ -420,7 +418,7 @@ function validateDynamicStateContracts(dynamicStates, issues) {
         category: "schema_error",
         code: "INVALID_DYNAMIC_STATE_CONTRACT",
         key: entry.path,
-        message: `[dynamicSchema] Live power state '${entry.path}' must use unit 'W' (W01), got '${(_a = entry.unit) != null ? _a : ""}'.`
+        message: `[dynamicSchema] Live power state '${entry.path}' must use unit 'W' (W01), got '${entry.unit ?? ""}'.`
       });
     }
   }
@@ -467,10 +465,9 @@ function validateWebStatePaths(webPaths) {
   return issues;
 }
 function validateMappings(options = {}) {
-  var _a, _b, _c;
-  const sources = (_a = options.sources) != null ? _a : DEFAULT_MAPPING_SOURCES;
-  const dynamicStates = (_b = options.dynamicStates) != null ? _b : import_stateMapping.DYNAMIC_STATE_SCHEMA;
-  const webStatePaths = (_c = options.webStatePaths) != null ? _c : STANDARD_WEB_COMPONENT_STATE_PATHS;
+  const sources = options.sources ?? DEFAULT_MAPPING_SOURCES;
+  const dynamicStates = options.dynamicStates ?? import_stateMapping.DYNAMIC_STATE_SCHEMA;
+  const webStatePaths = options.webStatePaths ?? STANDARD_WEB_COMPONENT_STATE_PATHS;
   const issues = [];
   const trackers = {
     seenKeys: /* @__PURE__ */ new Map(),

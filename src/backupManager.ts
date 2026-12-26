@@ -213,14 +213,20 @@ function validateDtaPayload(buffer: Buffer): DtaPayloadValidation {
 }
 
 /**
- * Lädt eine DTA-Antwort mit harter Größenbegrenzung, Shutdown-Abbruchsignal und Plausibilitätsprüfung.
+ * Lädt eine DTA-Antwort mit harter Größenbegrenzung, ioBroker-Timer (`adapter.setTimeout`),
+ * Shutdown-Abbruchsignal und Plausibilitätsprüfung.
  * Unterscheidet zwischen Shutdown-Abbruch, Netzwerk-/Timeout-Fehlern, fehlenden Endpunkten und ungültigen Dateien.
  *
+ * @param adapter - Die ioBroker Adapter-Instanz (für ioBroker-Timerverwaltung).
  * @param url - Die abzurufende HTTP-URL auf dem Luxtronik-Webserver.
  * @param shutdownSignal - Signal zum sofortigen Abbruch bei Adapter-Shutdown oder externem Abbruch.
  * @returns Strukturiertes Ergebnisobjekt mit gültigem Buffer oder klassifiziertem Fehler.
  */
-async function fetchDtaWithLimit(url: string, shutdownSignal: AbortSignal): Promise<FetchDtaResult> {
+async function fetchDtaWithLimit(
+	adapter: LuxtronikAdapter,
+	url: string,
+	shutdownSignal: AbortSignal,
+): Promise<FetchDtaResult> {
 	if (shutdownSignal.aborted) {
 		return { buffer: null, errorKind: 'aborted', detail: 'DTA backup aborted before request start.' };
 	}
@@ -233,10 +239,25 @@ async function fetchDtaWithLimit(url: string, shutdownSignal: AbortSignal): Prom
 	};
 	shutdownSignal.addEventListener('abort', onShutdownAbort, { once: true });
 
-	const timeoutHandle = setTimeout(() => {
+	const abortSignalWithTimeout = AbortSignal as typeof AbortSignal & {
+		timeout?: (milliseconds: number) => AbortSignal;
+	};
+	let timeoutHandle: ioBroker.Timeout | undefined;
+	let fallbackTimeoutSignal: AbortSignal | null = null;
+	let onFallbackTimeout: (() => void) | null = null;
+
+	const triggerTimeout = (): void => {
 		timedOut = true;
 		requestController.abort(new Error(`Request timed out after ${BACKUP_TIMEOUT_MS} ms`));
-	}, BACKUP_TIMEOUT_MS);
+	};
+
+	if (typeof adapter.setTimeout === 'function') {
+		timeoutHandle = adapter.setTimeout(triggerTimeout, BACKUP_TIMEOUT_MS);
+	} else if (typeof abortSignalWithTimeout.timeout === 'function') {
+		fallbackTimeoutSignal = abortSignalWithTimeout.timeout(BACKUP_TIMEOUT_MS);
+		onFallbackTimeout = triggerTimeout;
+		fallbackTimeoutSignal.addEventListener('abort', onFallbackTimeout, { once: true });
+	}
 
 	try {
 		let response: Response;
@@ -390,7 +411,12 @@ async function fetchDtaWithLimit(url: string, shutdownSignal: AbortSignal): Prom
 			formatVerified: payloadCheck.formatVerified,
 		};
 	} finally {
-		clearTimeout(timeoutHandle);
+		if (timeoutHandle !== undefined && typeof adapter.clearTimeout === 'function') {
+			adapter.clearTimeout(timeoutHandle);
+		}
+		if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+			fallbackTimeoutSignal.removeEventListener('abort', onFallbackTimeout);
+		}
 		shutdownSignal.removeEventListener('abort', onShutdownAbort);
 	}
 }
@@ -767,7 +793,7 @@ export async function executeDtaBackup(
 			}
 
 			writeLog(`Fetching DTA file (${ep.path})...`, 'debug', adapter);
-			const res = await fetchDtaWithLimit(`http://${cleanHost}${ep.path}`, shutdownController.signal);
+			const res = await fetchDtaWithLimit(adapter, `http://${cleanHost}${ep.path}`, shutdownController.signal);
 			if (res.status !== undefined) {
 				lastHttpStatus = res.status;
 			}

@@ -70,9 +70,8 @@ function getHupRuntime(adapter) {
   return runtime;
 }
 function getMaxHupSensorAgeMs(adapter) {
-  var _a, _b;
   const cfg = adapter.config;
-  const pollSec = (_b = parseStrictNumber((_a = cfg.interval) != null ? _a : cfg.poll_interval)) != null ? _b : 45;
+  const pollSec = parseStrictNumber(cfg.interval ?? cfg.poll_interval) ?? 45;
   const clampedPoll = Math.min(3600, Math.max(5, pollSec));
   return Math.min(
     CONSTANTS.MAX_SENSOR_MAX_AGE_MS,
@@ -80,18 +79,17 @@ function getMaxHupSensorAgeMs(adapter) {
   );
 }
 function validateHupBounds(adapter) {
-  var _a, _b, _c, _d, _e, _f;
   const cfg = adapter.config;
-  const minSpreadK = (_a = parseStrictNumber(cfg.hup_spreizung_min)) != null ? _a : 6.5;
-  const maxSpreadK = (_b = parseStrictNumber(cfg.hup_spreizung_max)) != null ? _b : 7.5;
+  const minSpreadK = parseStrictNumber(cfg.hup_spreizung_min) ?? 6.5;
+  const maxSpreadK = parseStrictNumber(cfg.hup_spreizung_max) ?? 7.5;
   const rawStep = parseStrictNumber(cfg.hup_voltage_step);
   const stepV = rawStep !== null ? rawStep : CONSTANTS.DEFAULT_STEP_V;
-  const rawMinVolt = (_c = parseStrictNumber(cfg.hup_voltage_limit_min)) != null ? _c : 3;
-  const rawMaxVolt = (_d = parseStrictNumber(cfg.hup_voltage_limit_max)) != null ? _d : 10;
-  const intervalMin = Math.max(1, (_e = parseStrictNumber(cfg.hup_interval_min)) != null ? _e : CONSTANTS.DEFAULT_INTERVAL_MIN);
+  const rawMinVolt = parseStrictNumber(cfg.hup_voltage_limit_min) ?? 3;
+  const rawMaxVolt = parseStrictNumber(cfg.hup_voltage_limit_max) ?? 10;
+  const intervalMin = Math.max(1, parseStrictNumber(cfg.hup_interval_min) ?? CONSTANTS.DEFAULT_INTERVAL_MIN);
   const minStableHeatingMin = Math.max(
     0,
-    (_f = parseStrictNumber(cfg.hup_min_stable_min)) != null ? _f : CONSTANTS.DEFAULT_MIN_STABLE_HEATING_MIN
+    parseStrictNumber(cfg.hup_min_stable_min) ?? CONSTANTS.DEFAULT_MIN_STABLE_HEATING_MIN
   );
   const bounds = {
     minSpreadK,
@@ -126,7 +124,6 @@ function validateHupBounds(adapter) {
   return { valid: true, bounds };
 }
 async function resolvePumpType(adapter) {
-  var _a;
   let stateRejectedReason = null;
   try {
     const maxPwmState = await adapter.getStateAsync((0, import_stateMapping.getDpPath)("heating_max_circ_pump_speed"));
@@ -157,7 +154,7 @@ async function resolvePumpType(adapter) {
   }
   const pwmLuxId = (0, import_stateMapping.getLuxIdByKey)("heating_max_circ_pump_speed");
   const rawIdx = pwmLuxId >= 0 ? pwmLuxId : 1032;
-  const rawVal = (_a = adapter.currentRawParams) == null ? void 0 : _a[rawIdx];
+  const rawVal = adapter.currentRawParams?.[rawIdx];
   if (typeof rawVal === "number" && Number.isFinite(rawVal) && rawVal >= 0 && rawVal <= 100) {
     return {
       pumpType: rawVal > 0 ? "pwm" : "analog_0_10v",
@@ -249,8 +246,7 @@ async function recordHupStatus(adapter, status) {
   }
 }
 function getLastHupStatus(adapter) {
-  var _a;
-  const status = (_a = hupRuntimeByAdapter.get(adapter)) == null ? void 0 : _a.lastStatus;
+  const status = hupRuntimeByAdapter.get(adapter)?.lastStatus;
   if (!status) {
     return null;
   }
@@ -260,9 +256,8 @@ function getLastHupStatus(adapter) {
   };
 }
 async function handleHupOptimization(adapter, istHeizen, spreizung, hupAktiv, lastPumpOptimization, options) {
-  var _a, _b, _c;
   const config = adapter.config;
-  const now = (_a = options == null ? void 0 : options.nowMs) != null ? _a : Date.now();
+  const now = options?.nowMs ?? Date.now();
   const runtime = getHupRuntime(adapter);
   const boundsCheck = validateHupBounds(adapter);
   const bounds = boundsCheck.bounds;
@@ -277,8 +272,8 @@ async function handleHupOptimization(adapter, istHeizen, spreizung, hupAktiv, la
   const justEnteredHeating = !runtime.wasHeating;
   if (justEnteredHeating) {
     runtime.wasHeating = true;
-    runtime.heatingStartedAt = (_b = options == null ? void 0 : options.heatingStartedAt) != null ? _b : now;
-  } else if ((options == null ? void 0 : options.heatingStartedAt) !== void 0) {
+    runtime.heatingStartedAt = options?.heatingStartedAt ?? now;
+  } else if (options?.heatingStartedAt !== void 0) {
     runtime.heatingStartedAt = options.heatingStartedAt;
   }
   if (config.hup_optimierung_aktiv !== true) {
@@ -370,7 +365,7 @@ async function handleHupOptimization(adapter, istHeizen, spreizung, hupAktiv, la
     return lastPumpOptimization;
   }
   if (!boundsCheck.valid) {
-    const reason = `Invalid configuration bounds: ${(_c = boundsCheck.reason) != null ? _c : "unknown"}`;
+    const reason = `Invalid configuration bounds: ${boundsCheck.reason ?? "unknown"}`;
     (0, import_logger.writeLog)(`HUP: ${reason}. Skipping optimization.`, "warn", adapter);
     await recordHupStatus(adapter, {
       updatedAt: now,
@@ -391,7 +386,7 @@ async function handleHupOptimization(adapter, istHeizen, spreizung, hupAktiv, la
   }
   const minStableMs = bounds.minStableHeatingMin * 6e4;
   if (minStableMs > 0) {
-    const knownDurationMs = (options == null ? void 0 : options.heatingCycleDurationMs) !== void 0 ? options.heatingCycleDurationMs : (options == null ? void 0 : options.heatingStartedAt) !== void 0 ? Math.max(0, now - options.heatingStartedAt) : lastPumpOptimization > 0 && runtime.heatingStartedAt !== null ? Math.max(0, now - runtime.heatingStartedAt) : null;
+    const knownDurationMs = options?.heatingCycleDurationMs !== void 0 ? options.heatingCycleDurationMs : options?.heatingStartedAt !== void 0 ? Math.max(0, now - options.heatingStartedAt) : lastPumpOptimization > 0 && runtime.heatingStartedAt !== null ? Math.max(0, now - runtime.heatingStartedAt) : null;
     if (knownDurationMs !== null && knownDurationMs < minStableMs) {
       const remainingSec = Math.ceil((minStableMs - knownDurationMs) / 1e3);
       const reason = `Waiting for stable heating cycle (${Math.round(knownDurationMs / 1e3)}s / ${Math.round(minStableMs / 1e3)}s)`;

@@ -109,6 +109,19 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- Added backwards-compatible Admin `getStateUsages` support (`src/stateUsages.ts`, `src/main.ts`, `src/help.ts`, `io-package.json`): reports user-configured foreign datapoints (COP meters & dynamic tariff, PV sensors, ZIP relays & motion sensors, heating circuit sensors) with `active` flags and instance config links without requiring Admin 8 or js-controller 8
+- Added `titleCheckbox: 'enabled'` to the `heating_circuits` accordion (`src/scripts/generateConfig.ts`) for direct circuit toggling in Admin >= 8.3.19 (ignored gracefully on older Admin versions)
+- Fixed inverter and parameter scaling/range warnings reported on Alpha Innotec Hybrox 8 (V3.92.3):
+    - `Information.12_SystemInfo.pump_frequency` (C0231): automatically normalizes RPM-reporting inverter models (`> 200` -> `/ 60`) to `Hz` in `src/main.ts` while leaving Hz-reporting models unchanged
+    - `Information.03_Outputs.pump_pwm` (C0183): added `factor: 10` (tenths of a percent) in `src/mapping/info.ts`
+    - `Settings.03_HotWater.extra_dhw_duration` (P1147): added `factor: 60` (controller stores seconds, state displays minutes) in `src/mapping/settings.ts`
+    - `Settings.11_SmartGrid.smart_grid_heating_reduction` (P1120): lowered `min` to `-20 K` to match negative controller offsets
+    - `Settings.02_Heating.heating_target_temp_room_thermostat` (P1148): lowered `min` to `0 °C` for setups without an active room thermostat
+- Replaced plain `setTimeout`/`clearTimeout` calls with `adapter.setTimeout`/`adapter.clearTimeout` (with `AbortSignal.timeout` fallback) across `backupManager.ts`, `decisionLogger.ts`, `modbusManager.ts`, `notificationManager.ts`, `rawFunctions.ts`, `updateManager.ts`, `zipManager.ts`, and `main.ts` to resolve repochecker `[S5005]`, completed JSDoc annotations, aligned `heatpump_duration` in `src/virtualStates.ts`, and expanded regression tests (`src/main.test.ts`, `src/help.test.ts`)
+
 ### 2.9.4 (2026-12-20)
 
 - Fixed false stale-telemetry rejections on unchanged adapter-owned states (`src/actionHandlers.ts`, `src/hupManager.ts`, `src/virtualStates.ts`): evaluate live telemetry freshness against `info.lastUpdate` instead of individual `state.ts` timestamps written via `setStateChangedAsync()`, preventing skipped HUP optimization during steady temperature spreads, `null` spread resets on constant sensor readings, and aborted forced heating/DHW actions after extended idle periods while still blocking genuinely stale polls and bad-quality/unconfirmed states

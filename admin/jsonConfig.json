@@ -2682,6 +2682,7 @@
 								"de": "Heizkreise"
 							},
 							"titleAttr": "name",
+							"titleCheckbox": "enabled",
 							"hidden": "!data.heating_circuits_enabled",
 							"xs": 12,
 							"sm": 12,

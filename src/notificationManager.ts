@@ -122,8 +122,9 @@ interface AdapterNotificationState {
 	highestSettledErrorTimestamp: number | null;
 	highestSettledOutageTimestamp: number | null;
 	activeWorker: Promise<void> | null;
-	retryTimer: ioBroker.Timeout | ReturnType<typeof global.setTimeout> | undefined;
-	retryTimerUsesAdapter: boolean;
+	retryTimer: ioBroker.Timeout | undefined;
+	retryFallbackSignal: AbortSignal | null;
+	retryFallbackListener: (() => void) | null;
 	abortController: AbortController;
 	confirmedDeliveries: number;
 	confirmedChannelsSet: Set<NotificationChannel>;
@@ -134,6 +135,11 @@ interface AdapterNotificationState {
 	lastError: string | null;
 	lastPublishedDiagFingerprint: string;
 }
+
+/** Typ-Erweiterung für `AbortSignal.timeout()` als Fallback bei minimalen Test-Mocks ohne `adapter.setTimeout`. */
+type AbortSignalWithTimeout = typeof AbortSignal & {
+	timeout?: (milliseconds: number) => AbortSignal;
+};
 
 const MAX_DELIVERY_RETRIES = 3;
 const MAX_PENDING_QUEUE_SIZE = 20;
@@ -160,20 +166,21 @@ const shuttingDownAdapters = new WeakSet<LuxtronikAdapter>();
  * @param state - Interner Benachrichtigungszustand.
  */
 function clearRetryTimer(adapter: LuxtronikAdapter, state: AdapterNotificationState): void {
-	if (!state.retryTimer) {
-		return;
-	}
-	if (state.retryTimerUsesAdapter && typeof adapter.clearTimeout === 'function') {
-		try {
-			adapter.clearTimeout(state.retryTimer as ioBroker.Timeout);
-		} catch {
-			// Adapter bereits im Shutdown
+	if (state.retryTimer !== undefined) {
+		if (typeof adapter.clearTimeout === 'function') {
+			try {
+				adapter.clearTimeout(state.retryTimer);
+			} catch {
+				// Adapter bereits im Shutdown
+			}
 		}
-	} else {
-		global.clearTimeout(state.retryTimer);
+		state.retryTimer = undefined;
 	}
-	state.retryTimer = undefined;
-	state.retryTimerUsesAdapter = false;
+	if (state.retryFallbackSignal !== null && state.retryFallbackListener !== null) {
+		state.retryFallbackSignal.removeEventListener('abort', state.retryFallbackListener);
+		state.retryFallbackSignal = null;
+		state.retryFallbackListener = null;
+	}
 }
 
 /**
@@ -198,7 +205,8 @@ function getNotificationState(adapter: LuxtronikAdapter): AdapterNotificationSta
 			highestSettledOutageTimestamp: null,
 			activeWorker: null,
 			retryTimer: undefined,
-			retryTimerUsesAdapter: false,
+			retryFallbackSignal: null,
+			retryFallbackListener: null,
 			abortController: new AbortController(),
 			confirmedDeliveries: 0,
 			confirmedChannelsSet: new Set<NotificationChannel>(),
@@ -643,8 +651,8 @@ function evaluateTelegramResponse(response: unknown): { status: ChannelDeliveryS
 }
 
 /**
- * Sendet eine Nachricht an das ioBroker Notification Center mit eigener Fristabsicherung und `AbortSignal`,
- * sodass ein dauerhaft hängendes Notification Center den Zustell-Worker niemals blockiert.
+ * Sendet eine Nachricht an das ioBroker Notification Center mit eigener Fristabsicherung (`adapter.setTimeout`)
+ * und `AbortSignal`, sodass ein dauerhaft hängendes Notification Center den Zustell-Worker niemals blockiert.
  *
  * @param adapter - Die erweiterte Adapter-Instanz.
  * @param category - Benachrichtigungskategorie (`'lwpError'` oder `'lwpSystem'`).
@@ -666,22 +674,27 @@ async function sendNotificationCenterWithConfirmation(
 	}
 
 	const timeoutMs = getNotificationCenterTimeoutMs(adapter);
-	let timeoutHandle: ioBroker.Timeout | ReturnType<typeof global.setTimeout> | undefined;
-	let usedAdapterTimer = false;
+	const abortSignalWithTimeout = AbortSignal as AbortSignalWithTimeout;
+	let timeoutHandle: ioBroker.Timeout | undefined;
+	let fallbackTimeoutSignal: AbortSignal | null = null;
+	let onFallbackTimeout: (() => void) | null = null;
 	let onAbort: (() => void) | null = null;
 
 	const cleanup = (): void => {
-		if (timeoutHandle) {
-			if (usedAdapterTimer && typeof adapter.clearTimeout === 'function') {
+		if (timeoutHandle !== undefined) {
+			if (typeof adapter.clearTimeout === 'function') {
 				try {
-					adapter.clearTimeout(timeoutHandle as ioBroker.Timeout);
+					adapter.clearTimeout(timeoutHandle);
 				} catch {
 					// Adapter im Shutdown
 				}
-			} else {
-				global.clearTimeout(timeoutHandle);
 			}
 			timeoutHandle = undefined;
+		}
+		if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+			fallbackTimeoutSignal.removeEventListener('abort', onFallbackTimeout);
+			fallbackTimeoutSignal = null;
+			onFallbackTimeout = null;
 		}
 		if (signal && onAbort) {
 			signal.removeEventListener('abort', onAbort);
@@ -719,20 +732,12 @@ async function sendNotificationCenterWithConfirmation(
 		}
 
 		if (typeof adapter.setTimeout === 'function') {
-			usedAdapterTimer = true;
 			timeoutHandle = adapter.setTimeout(onTimeout, timeoutMs);
 		}
-		if (!timeoutHandle) {
-			usedAdapterTimer = false;
-			const fallback = global.setTimeout(onTimeout, timeoutMs);
-			if (
-				typeof fallback === 'object' &&
-				fallback !== null &&
-				typeof (fallback as { unref?: () => void }).unref === 'function'
-			) {
-				(fallback as { unref: () => void }).unref();
-			}
-			timeoutHandle = fallback;
+		if (timeoutHandle === undefined && typeof abortSignalWithTimeout.timeout === 'function') {
+			fallbackTimeoutSignal = abortSignalWithTimeout.timeout(timeoutMs);
+			onFallbackTimeout = onTimeout;
+			fallbackTimeoutSignal.addEventListener('abort', onFallbackTimeout, { once: true });
 		}
 
 		try {
@@ -751,8 +756,8 @@ async function sendNotificationCenterWithConfirmation(
 }
 
 /**
- * Sendet eine Telegram-Nachricht über `sendToAsync` oder `sendTo`-Callback mit Timeout und `AbortSignal`
- * und prüft die Rückmeldung auf eine tatsächliche Zustellbestätigung.
+ * Sendet eine Telegram-Nachricht über `sendToAsync` oder `sendTo`-Callback mit ioBroker-Timeout
+ * (`adapter.setTimeout`) und `AbortSignal` und prüft die Rückmeldung auf eine tatsächliche Zustellbestätigung.
  *
  * @param adapter - Die erweiterte Adapter-Instanz.
  * @param telegramInstance - Ziel-Instanz (z. B. `telegram.0`).
@@ -771,22 +776,27 @@ async function sendTelegramWithConfirmation(
 	}
 
 	const timeoutMs = getTelegramTimeoutMs(adapter);
-	let timeoutHandle: ioBroker.Timeout | ReturnType<typeof global.setTimeout> | undefined;
-	let usedAdapterTimer = false;
+	const abortSignalWithTimeout = AbortSignal as AbortSignalWithTimeout;
+	let timeoutHandle: ioBroker.Timeout | undefined;
+	let fallbackTimeoutSignal: AbortSignal | null = null;
+	let onFallbackTimeout: (() => void) | null = null;
 	let onAbort: (() => void) | null = null;
 
 	const cleanup = (): void => {
-		if (timeoutHandle) {
-			if (usedAdapterTimer && typeof adapter.clearTimeout === 'function') {
+		if (timeoutHandle !== undefined) {
+			if (typeof adapter.clearTimeout === 'function') {
 				try {
-					adapter.clearTimeout(timeoutHandle as ioBroker.Timeout);
+					adapter.clearTimeout(timeoutHandle);
 				} catch {
 					// Adapter im Shutdown
 				}
-			} else {
-				global.clearTimeout(timeoutHandle);
 			}
 			timeoutHandle = undefined;
+		}
+		if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+			fallbackTimeoutSignal.removeEventListener('abort', onFallbackTimeout);
+			fallbackTimeoutSignal = null;
+			onFallbackTimeout = null;
 		}
 		if (signal && onAbort) {
 			signal.removeEventListener('abort', onAbort);
@@ -824,25 +834,18 @@ async function sendTelegramWithConfirmation(
 		}
 
 		if (typeof adapter.setTimeout === 'function') {
-			usedAdapterTimer = true;
 			timeoutHandle = adapter.setTimeout(onTimeout, timeoutMs);
-			if (!timeoutHandle) {
+			if (timeoutHandle === undefined) {
 				finish({
 					status: 'accepted_unconfirmed',
 					error: 'Adapter timer unavailable; Telegram delivery unconfirmed',
 				});
 				return;
 			}
-		} else {
-			const fallback = global.setTimeout(onTimeout, timeoutMs);
-			if (
-				typeof fallback === 'object' &&
-				fallback !== null &&
-				typeof (fallback as { unref?: () => void }).unref === 'function'
-			) {
-				(fallback as { unref: () => void }).unref();
-			}
-			timeoutHandle = fallback;
+		} else if (typeof abortSignalWithTimeout.timeout === 'function') {
+			fallbackTimeoutSignal = abortSignalWithTimeout.timeout(timeoutMs);
+			onFallbackTimeout = onTimeout;
+			fallbackTimeoutSignal.addEventListener('abort', onFallbackTimeout, { once: true });
 		}
 
 		try {
@@ -1105,7 +1108,8 @@ function computeCommittedWatermark(
 }
 
 /**
- * Plant einen einzelnen kompakten Retry-Timer auf den frühesten `nextAttemptAt` ausstehender Aufträge.
+ * Plant einen einzelnen kompakten Retry-Timer über `adapter.setTimeout()` auf den frühesten `nextAttemptAt`
+ * ausstehender Aufträge.
  *
  * @param adapter - Die erweiterte Adapter-Instanz.
  * @param state - Interner Benachrichtigungszustand.
@@ -1125,7 +1129,11 @@ function scheduleNextRetryTimer(adapter: LuxtronikAdapter, state: AdapterNotific
 	const delayMs = Math.max(50, earliest - Date.now());
 	const fire = (): void => {
 		state.retryTimer = undefined;
-		state.retryTimerUsesAdapter = false;
+		if (state.retryFallbackSignal !== null && state.retryFallbackListener !== null) {
+			state.retryFallbackSignal.removeEventListener('abort', state.retryFallbackListener);
+			state.retryFallbackSignal = null;
+			state.retryFallbackListener = null;
+		}
 		if (
 			!shuttingDownAdapters.has(adapter) &&
 			!state.abortController.signal.aborted &&
@@ -1137,23 +1145,19 @@ function scheduleNextRetryTimer(adapter: LuxtronikAdapter, state: AdapterNotific
 
 	if (typeof adapter.setTimeout === 'function') {
 		const handle = adapter.setTimeout(fire, delayMs);
-		if (handle) {
+		if (handle !== undefined) {
 			state.retryTimer = handle;
-			state.retryTimerUsesAdapter = true;
 			return;
 		}
 	}
 
-	const fallback = global.setTimeout(fire, delayMs);
-	if (
-		typeof fallback === 'object' &&
-		fallback !== null &&
-		typeof (fallback as { unref?: () => void }).unref === 'function'
-	) {
-		(fallback as { unref: () => void }).unref();
+	const abortSignalWithTimeout = AbortSignal as AbortSignalWithTimeout;
+	if (typeof abortSignalWithTimeout.timeout === 'function') {
+		const fallbackSignal = abortSignalWithTimeout.timeout(delayMs);
+		state.retryFallbackSignal = fallbackSignal;
+		state.retryFallbackListener = fire;
+		fallbackSignal.addEventListener('abort', fire, { once: true });
 	}
-	state.retryTimer = fallback;
-	state.retryTimerUsesAdapter = false;
 }
 
 /**

@@ -53,8 +53,7 @@ const CONSTANTS = {
 const STRICT_NUMBER_REGEX = /^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/;
 const forcedWwOverrideMetaByAdapter = /* @__PURE__ */ new WeakMap();
 function getForcedWwOverrideMeta(adapter) {
-  var _a;
-  return (_a = forcedWwOverrideMetaByAdapter.get(adapter)) != null ? _a : null;
+  return forcedWwOverrideMetaByAdapter.get(adapter) ?? null;
 }
 function clearForcedWwOverrideMeta(adapter) {
   forcedWwOverrideMetaByAdapter.delete(adapter);
@@ -78,9 +77,8 @@ function parseConfigNumber(val, fallback) {
   return parsed !== null ? parsed : fallback;
 }
 function getMaxTelemetryAgeMs(adapter) {
-  var _a, _b;
   const cfg = adapter.config;
-  const pollSec = parseConfigNumber((_b = (_a = cfg.poll_interval) != null ? _a : cfg.interval) != null ? _b : cfg.intervall, 45);
+  const pollSec = parseConfigNumber(cfg.poll_interval ?? cfg.interval ?? cfg.intervall, 45);
   const clampedPollSec = Math.min(3600, Math.max(5, pollSec));
   return Math.max(CONSTANTS.MIN_SENSOR_MAX_AGE_MS, clampedPollSec * 5 * 1e3);
 }
@@ -127,13 +125,12 @@ function isModbusChannelEnabled(adapter, configKey, register, isCoil = false) {
   const cfg = adapter.config;
   const modbusMgr = adapter.modbusManager;
   return Boolean(
-    (modbusMgr == null ? void 0 : modbusMgr.isAvailable) && adapter.config.modbus_active && cfg[configKey] === true && (typeof modbusMgr.supportsWrite !== "function" || modbusMgr.supportsWrite(register, isCoil))
+    modbusMgr?.isAvailable && adapter.config.modbus_active && cfg[configKey] === true && (typeof modbusMgr.supportsWrite !== "function" || modbusMgr.supportsWrite(register, isCoil))
   );
 }
 function readValidatedNumberState(state, options = {}) {
-  var _a, _b, _c;
   if (!state || state.val === null || state.val === void 0 || state.val === "") {
-    return { ok: false, reason: "missing", detail: `val=${String(state == null ? void 0 : state.val)}` };
+    return { ok: false, reason: "missing", detail: `val=${String(state?.val)}` };
   }
   if (state.q !== void 0 && state.q !== null) {
     if (typeof state.q !== "number" || !Number.isFinite(state.q) || state.q !== 0) {
@@ -154,7 +151,7 @@ function readValidatedNumberState(state, options = {}) {
   if (options.integer === true && !Number.isInteger(num)) {
     return { ok: false, reason: "invalid_number", detail: `non-integer=${num}` };
   }
-  const now = (_a = options.now) != null ? _a : Date.now();
+  const now = options.now ?? Date.now();
   let ts = null;
   let ageMs = null;
   if (state.ts !== void 0 && state.ts !== null) {
@@ -186,7 +183,7 @@ function readValidatedNumberState(state, options = {}) {
     return {
       ok: false,
       reason: "out_of_range",
-      detail: `val=${num},range=[${(_b = options.min) != null ? _b : "-inf"},${(_c = options.max) != null ? _c : "+inf"}]`
+      detail: `val=${num},range=[${options.min ?? "-inf"},${options.max ?? "+inf"}]`
     };
   }
   return {

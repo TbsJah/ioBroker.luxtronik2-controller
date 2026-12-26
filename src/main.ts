@@ -53,6 +53,7 @@ import {
 	STATE_MAPPING,
 	type StateDefinition,
 } from './stateMapping';
+import { collectStateUsages, type StateUsagesRequest } from './stateUsages';
 import { generateHeatCurveSVG } from './svgGenerator';
 import type { LuxtronikAdapter, LuxtronikAdapterConfig } from './types';
 import { checkFirmwareUpdate } from './updateManager';
@@ -90,10 +91,15 @@ const MAX_CYCLE_EXTEND_MS = 35 * 60_000;
 
 /** Strukturiertes Ausführungsergebnis für virtuelle Aktionen (`Actions.action_last_result_json`). */
 interface ActionResultPayload {
+	/** Name der ausgeführten Aktion */
 	action: string;
+	/** Ausführungsergebnis der Aktion */
 	outcome: 'applied' | 'simulated' | 'blocked' | 'failed';
+	/** Verwendeter Übertragungs- bzw. Ausführungskanal */
 	channel: 'modbus' | 'tcp' | 'virtual' | 'simulation' | 'none';
+	/** Menschenlesbare Rückmeldung für UI und Diagnose */
 	message: string;
+	/** Ausführungszeitpunkt in Unix-Millisekunden */
 	timestamp: number;
 }
 
@@ -304,9 +310,13 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	private readonly MAX_ERRORS = 3;
 	/** Entprellung für echte Zähler-Resets (verhindert 0-Ausreißer, übernimmt konsistente Resets nach 3 Polls) */
 	private energyResetStreaks: Map<string, number> = new Map();
+	/** Tageszähler für native TCP-Schreibzugriffe */
 	public writeCyclesToday = 0;
+	/** Gesamtzähler für native TCP-Schreibzugriffe */
 	public writeCyclesTotal = 0;
+	/** Timer für den täglichen Mitternachts-Reset von `writeCyclesToday` */
 	private midnightTimer?: ioBroker.Timeout;
+	/** Verzögerter Start-Timer für die initiale Firmware-Update-Prüfung */
 	private initialUpdateCheckTimer?: ioBroker.Timeout;
 	/** Modbus Manager für hybride Schreib- und Lesevorgänge (SmartGrid / Vorlauf / ZIP) */
 	public modbusManager!: ModbusManager;
@@ -396,6 +406,11 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		}
 	}
 
+	/**
+	 * Verarbeitet eingehende `sendTo`-Nachrichten von Admin, Skripten, MCP-Clients und anderen Adaptern.
+	 *
+	 * @param obj - Eingehende ioBroker-Message inkl. `command`, `message` und optionalem `callback`.
+	 */
 	private async onMessage(obj: ioBroker.Message): Promise<void> {
 		if (!obj || !obj.command || this.isShuttingDown) {
 			return;
@@ -404,6 +419,23 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		if (obj.command === 'help') {
 			if (obj.callback) {
 				this.sendTo(obj.from, obj.command, getAdapterHelpResponse(), obj.callback);
+			}
+			return;
+		}
+
+		if (obj.command === 'getStateUsages') {
+			try {
+				const req = obj.message && typeof obj.message === 'object' ? (obj.message as StateUsagesRequest) : {};
+				const answer = collectStateUsages(this, req);
+				if (obj.callback) {
+					this.sendTo(obj.from, obj.command, answer, obj.callback);
+				}
+			} catch (err: unknown) {
+				const msg = formatErrorMessage(err);
+				this.log.error(`Error handling getStateUsages: ${msg}`);
+				if (obj.callback) {
+					this.sendTo(obj.from, obj.command, { version: 1, usages: [], error: msg }, obj.callback);
+				}
 			}
 			return;
 		}
@@ -1179,6 +1211,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 	/**
 	 * Prüft, ob das moderne V3.9x Smart Home Interface (SHI) per Modbus TCP aktiv und erreichbar ist.
+	 *
+	 * @returns true, wenn SHI-Modbus aktiv und für den Heizungs-Offset verfügbar ist.
 	 */
 	private isShiModbusActive(): boolean {
 		const config = this.config;
@@ -2193,6 +2227,12 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						}
 					}
 
+					// Einige neuere Inverter (z. B. Alpha Innotec Hybrox) liefern auf C0231 U/min (RPM, z. B. 1800..6000)
+					// statt ganzer Hz (20..150). Werte > 200 automatisch in Hz umrechnen (RPM / 60).
+					if (key === 'pump_frequency' && typeof value === 'number' && value > 200) {
+						value = Math.round((value / 60) * 10) / 10;
+					}
+
 					if (typeof value === 'number' && (appliedFactor || definition.unit === '°C')) {
 						value = Math.round(value * 100) / 100;
 					}
@@ -2557,9 +2597,15 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			);
 		};
 
-		let timeoutHandle: ReturnType<typeof global.setTimeout> | undefined;
+		const abortSignalWithTimeout = AbortSignal as typeof AbortSignal & {
+			timeout?: (milliseconds: number) => AbortSignal;
+		};
+		let timeoutHandle: ioBroker.Timeout | undefined;
+		let fallbackTimeoutSignal: AbortSignal | null = null;
+		let onFallbackTimeout: (() => void) | null = null;
+
 		const timeoutPromise = new Promise<void>(resolve => {
-			timeoutHandle = global.setTimeout(() => {
+			const triggerShutdownTimeout = (): void => {
 				shutdownTimedOut = true;
 				writeLog(
 					`Shutdown cleanup reached ${SHUTDOWN_TIMEOUT_MS}ms time limit. Aborting pending I/O; persisted state will recover on next start.`,
@@ -2569,12 +2615,24 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				abortAllTcpConnections(this);
 				this.modbusManager?.abortPendingOperations();
 				resolve();
-			}, SHUTDOWN_TIMEOUT_MS);
+			};
+
+			if (typeof this.setTimeout === 'function') {
+				timeoutHandle = this.setTimeout(triggerShutdownTimeout, SHUTDOWN_TIMEOUT_MS);
+			}
+			if (timeoutHandle === undefined && typeof abortSignalWithTimeout.timeout === 'function') {
+				fallbackTimeoutSignal = abortSignalWithTimeout.timeout(SHUTDOWN_TIMEOUT_MS);
+				onFallbackTimeout = triggerShutdownTimeout;
+				fallbackTimeoutSignal.addEventListener('abort', onFallbackTimeout, { once: true });
+			}
 		});
 
 		void Promise.race([shutdownWork(), timeoutPromise]).finally(() => {
-			if (timeoutHandle) {
-				global.clearTimeout(timeoutHandle);
+			if (timeoutHandle !== undefined && typeof this.clearTimeout === 'function') {
+				this.clearTimeout(timeoutHandle);
+			}
+			if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+				fallbackTimeoutSignal.removeEventListener('abort', onFallbackTimeout);
 			}
 			shutdownTimedOut = true;
 			abortAllTcpConnections(this);

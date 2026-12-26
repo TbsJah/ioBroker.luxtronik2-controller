@@ -591,7 +591,8 @@ function fetchUrl(
 }
 
 /**
- * Sendet eine Firmware-Benachrichtigung auf einem einzelnen Kanal mit eigener Zeitfrist und Shutdown-Abbruch,
+ * Sendet eine Firmware-Benachrichtigung auf einem einzelnen Kanal mit eigener Zeitfrist
+ * (`adapter.setTimeout` inkl. `AbortSignal.timeout()`-Fallback) und Shutdown-Abbruch,
  * sodass ein dauerhaft hängender Kanal niemals andere Kanäle blockiert oder fälschlich bestätigt wird.
  *
  * @param adapter - Laufende Adapter-Instanz.
@@ -618,9 +619,15 @@ async function dispatchSingleChannelWithDeadline(
 		};
 	}
 
+	const abortSignalWithTimeout = AbortSignal as typeof AbortSignal & {
+		timeout?: (milliseconds: number) => AbortSignal;
+	};
+
 	return await new Promise<Pick<NotificationDispatchResult, 'confirmed' | 'unconfirmed' | 'failed'>>(resolve => {
 		let settled = false;
-		let timer: ReturnType<typeof setTimeout> | null = null;
+		let timer: ioBroker.Timeout | undefined;
+		let fallbackTimeoutSignal: AbortSignal | null = null;
+		let onFallbackTimeout: (() => void) | null = null;
 		let onAbort: (() => void) | null = null;
 
 		const finish = (result: Pick<NotificationDispatchResult, 'confirmed' | 'unconfirmed' | 'failed'>): void => {
@@ -628,15 +635,39 @@ async function dispatchSingleChannelWithDeadline(
 				return;
 			}
 			settled = true;
-			if (timer !== null) {
-				clearTimeout(timer);
-				timer = null;
+			if (timer !== undefined && typeof adapter.clearTimeout === 'function') {
+				try {
+					adapter.clearTimeout(timer);
+				} catch {
+					// Adapter im Shutdown
+				}
+				timer = undefined;
+			}
+			if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+				fallbackTimeoutSignal.removeEventListener('abort', onFallbackTimeout);
+				fallbackTimeoutSignal = null;
+				onFallbackTimeout = null;
 			}
 			if (onAbort !== null) {
 				signal.removeEventListener('abort', onAbort);
 				onAbort = null;
 			}
 			resolve(result);
+		};
+
+		const onTimeout = (): void => {
+			finish({
+				confirmed: [],
+				unconfirmed: [
+					{
+						channel,
+						label: channel,
+						status: 'accepted_unconfirmed',
+						error: `Channel dispatch timed out after ${timeoutMs} ms`,
+					},
+				],
+				failed: [],
+			});
 		};
 
 		onAbort = (): void => {
@@ -651,26 +682,13 @@ async function dispatchSingleChannelWithDeadline(
 
 		signal.addEventListener('abort', onAbort, { once: true });
 
-		timer = setTimeout(() => {
-			finish({
-				confirmed: [],
-				unconfirmed: [
-					{
-						channel,
-						label: channel,
-						status: 'accepted_unconfirmed',
-						error: `Channel dispatch timed out after ${timeoutMs} ms`,
-					},
-				],
-				failed: [],
-			});
-		}, timeoutMs);
-		if (
-			typeof timer === 'object' &&
-			timer !== null &&
-			typeof (timer as { unref?: () => void }).unref === 'function'
-		) {
-			(timer as { unref: () => void }).unref();
+		if (typeof adapter.setTimeout === 'function') {
+			timer = adapter.setTimeout(onTimeout, timeoutMs);
+		}
+		if (timer === undefined && typeof abortSignalWithTimeout.timeout === 'function') {
+			fallbackTimeoutSignal = abortSignalWithTimeout.timeout(timeoutMs);
+			onFallbackTimeout = onTimeout;
+			fallbackTimeoutSignal.addEventListener('abort', onFallbackTimeout, { once: true });
 		}
 
 		Promise.resolve(sendUpdateNotification(adapter, message, [channel])).then(

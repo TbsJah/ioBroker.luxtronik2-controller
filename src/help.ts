@@ -46,6 +46,15 @@ export const ADAPTER_COMMAND_SPECS: ReadonlyArray<AdapterCommandSpec> = [
 		modeConstraints: 'Available in all operating modes (readonly, simulation, native, modbus).',
 	},
 	{
+		command: 'getStateUsages',
+		write: false,
+		params: 'optional StateUsagesRequest object ({ ids?: string[], lang?: string })',
+		returns:
+			'StateUsagesAnswer ({ version: 1, usages: StateUsage[], error?: string }) listing user-configured foreign datapoints',
+		sideEffects: 'None (purely read-only introspection of adapter configuration).',
+		modeConstraints: 'Available in all operating modes (readonly, simulation, native, modbus).',
+	},
+	{
 		command: 'validateConfig',
 		write: false,
 		params: 'optional partial adapter native config object (uses active config if omitted)',

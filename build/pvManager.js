@@ -108,12 +108,10 @@ function getPvState(adapter) {
   return state;
 }
 function isPvBoostActive(adapter) {
-  var _a, _b;
-  return (_b = (_a = pvStates.get(adapter)) == null ? void 0 : _a.pvIsBoostActive) != null ? _b : false;
+  return pvStates.get(adapter)?.pvIsBoostActive ?? false;
 }
 function isPvWaitingForCycleEnd(adapter) {
-  var _a, _b;
-  return (_b = (_a = pvStates.get(adapter)) == null ? void 0 : _a.pvWaitingForCycleEnd) != null ? _b : false;
+  return pvStates.get(adapter)?.pvWaitingForCycleEnd ?? false;
 }
 function asTrimmedString(val) {
   return typeof val === "string" ? val.trim() : "";
@@ -192,7 +190,6 @@ function buildSensorDetail(configured, configuredOid, sample, now, maxAgeMs) {
   };
 }
 function describeSensorIssue(label, detail, maxAgeSec) {
-  var _a;
   switch (detail.quality) {
     case "deleted":
       return `${label} state was deleted`;
@@ -205,7 +202,7 @@ function describeSensorIssue(label, detail, maxAgeSec) {
     case "invalid_number":
       return `${label} value is not a valid number`;
     case "stale":
-      return `${label} is stale (${(_a = detail.ageSec) != null ? _a : "?"}s > ${maxAgeSec}s)`;
+      return `${label} is stale (${detail.ageSec ?? "?"}s > ${maxAgeSec}s)`;
     default:
       return `${label} is unavailable`;
   }
@@ -506,7 +503,6 @@ function collectFailedTargets(state) {
   return failed;
 }
 function getPvStatusSnapshot(adapter) {
-  var _a, _b, _c, _d, _e;
   const config = adapter.config;
   const state = getPvState(adapter);
   const now = Date.now();
@@ -519,13 +515,13 @@ function getPvStatusSnapshot(adapter) {
   const stopW = parseConfigFloat(config.pv_threshold_stop, 0);
   const delayStartMin = Math.max(0, parseConfigFloat(config.pv_delay_start, 5));
   const delayStopMin = Math.max(0, parseConfigFloat(config.pv_delay_stop, 10));
-  const baseWwC = (_a = state.originalWw) != null ? _a : parseConfigFloat(config.sync_warmwater_target_temperature, 54);
+  const baseWwC = state.originalWw ?? parseConfigFloat(config.sync_warmwater_target_temperature, 54);
   const boostWwK = Math.max(0, parseConfigFloat(config.pv_boost_ww, 0));
   const targetWwC = Math.min(MAX_WW_TARGET_C, Math.max(MIN_WW_TARGET_C, Math.round((baseWwC + boostWwK) * 10) / 10));
-  const baseHzK = (_b = state.originalHz) != null ? _b : parseConfigFloat(config.sync_heating_temperature, 0);
+  const baseHzK = state.originalHz ?? parseConfigFloat(config.sync_heating_temperature, 0);
   const boostHzK = Math.max(0, parseConfigFloat(config.pv_boost_hz, 0));
   const isShiHeatingOffset = Boolean(
-    config.modbus_active === true && ((_c = adapter.modbusManager) == null ? void 0 : _c.isAvailable) && adapter.modbusManager.protocolVersion === "shi" && config.sync_modbus_holding_23 === true
+    config.modbus_active === true && adapter.modbusManager?.isAvailable && adapter.modbusManager.protocolVersion === "shi" && config.sync_modbus_holding_23 === true
   );
   const maxHzOffset = isShiHeatingOffset ? 10 : 5;
   const targetHzK = Math.min(maxHzOffset, Math.max(-maxHzOffset, Math.round((baseHzK + boostHzK) * 10) / 10));
@@ -554,7 +550,7 @@ function getPvStatusSnapshot(adapter) {
     explanation = isDe ? "PV-\xDCberschusssteuerung ist deaktiviert oder ohne Netz-Datenpunkt konfiguriert." : "PV surplus management is disabled or missing a grid feed-in datapoint.";
   } else if (state.recoveryRequired) {
     phase = "recovery_required";
-    explanation = isDe ? `R\xFCcknahme unvollst\xE4ndig (${failedTargets.join(", ") || "Ziel unbekannt"}): Bitte Regler-Sollwerte pr\xFCfen (${(_d = state.lastError) != null ? _d : "Schreibfehler"}).` : `Revert incomplete (${failedTargets.join(", ") || "unknown target"}): Please verify controller setpoints (${(_e = state.lastError) != null ? _e : "write error"}).`;
+    explanation = isDe ? `R\xFCcknahme unvollst\xE4ndig (${failedTargets.join(", ") || "Ziel unbekannt"}): Bitte Regler-Sollwerte pr\xFCfen (${state.lastError ?? "Schreibfehler"}).` : `Revert incomplete (${failedTargets.join(", ") || "unknown target"}): Please verify controller setpoints (${state.lastError ?? "write error"}).`;
   } else if (sun.status === "night") {
     phase = "blocked_night";
     const sunriseStr = formatClockTime(sun.sunriseTs, isDe);
@@ -973,13 +969,12 @@ async function getCompressorRuntimeInfo(adapter) {
       return { isCompressorRunning: true, runtimeMinutes: seconds / 60 };
     }
   }
-  if (vd1Active && typeof (vd1State == null ? void 0 : vd1State.lc) === "number" && vd1State.lc > 0) {
+  if (vd1Active && typeof vd1State?.lc === "number" && vd1State.lc > 0) {
     return { isCompressorRunning: true, runtimeMinutes: Math.max(0, (Date.now() - vd1State.lc) / 6e4) };
   }
   return { isCompressorRunning: vd1Active, runtimeMinutes: null };
 }
 async function runSinglePvEvaluation(adapter, state, forceReapply) {
-  var _a, _b, _c, _d, _e, _f;
   if (state.shuttingDown) {
     return;
   }
@@ -1007,19 +1002,19 @@ async function runSinglePvEvaluation(adapter, state, forceReapply) {
   const wwIst = readFiniteStateNumber(wwIstState);
   const rlIst = readFiniteStateNumber(rlIstState);
   const rlSoll = readFiniteStateNumber(rlSollState);
-  const hzHyst = (_a = readFiniteStateNumber(hzHystState)) != null ? _a : 1.5;
+  const hzHyst = readFiniteStateNumber(hzHystState) ?? 1.5;
   const mittelTemp = readFiniteStateNumber(mittelTempState);
   const threshLimit = readFiniteStateNumber(threshLimitState);
-  const hzLimitStr = (hzLimitState == null ? void 0 : hzLimitState.val) !== null && (hzLimitState == null ? void 0 : hzLimitState.val) !== void 0 ? String(hzLimitState.val).trim().toLowerCase() : "";
-  const isHeatingLimitEnabled = (hzLimitState == null ? void 0 : hzLimitState.val) === 1 || (hzLimitState == null ? void 0 : hzLimitState.val) === true || hzLimitStr === "1" || hzLimitStr === "true";
+  const hzLimitStr = hzLimitState?.val !== null && hzLimitState?.val !== void 0 ? String(hzLimitState.val).trim().toLowerCase() : "";
+  const isHeatingLimitEnabled = hzLimitState?.val === 1 || hzLimitState?.val === true || hzLimitStr === "1" || hzLimitStr === "true";
   const heatingBlockedByLimit = isHeatingLimitEnabled && mittelTemp !== null && threshLimit !== null && mittelTemp >= threshLimit;
   const usesModbusWw = Boolean(
-    config.modbus_active === true && ((_b = adapter.modbusManager) == null ? void 0 : _b.isAvailable) && config.sync_modbus_holding_5 === true
+    config.modbus_active === true && adapter.modbusManager?.isAvailable && config.sync_modbus_holding_5 === true
   );
   const usesModbusHz = Boolean(
-    config.modbus_active === true && ((_c = adapter.modbusManager) == null ? void 0 : _c.isAvailable) && config.sync_modbus_holding_23 === true
+    config.modbus_active === true && adapter.modbusManager?.isAvailable && config.sync_modbus_holding_23 === true
   );
-  const isShiHeatingOffset = Boolean(usesModbusHz && ((_d = adapter.modbusManager) == null ? void 0 : _d.protocolVersion) === "shi");
+  const isShiHeatingOffset = Boolean(usesModbusHz && adapter.modbusManager?.protocolVersion === "shi");
   const maxHzOffset = isShiHeatingOffset ? 10 : 5;
   const clampedWwTarget = state.originalWw !== null ? Math.min(
     MAX_WW_TARGET_C,
@@ -1073,7 +1068,7 @@ async function runSinglePvEvaluation(adapter, state, forceReapply) {
         const errObj = err instanceof Error ? err : new Error(String(err));
         state.wwTargetState = "apply_failed";
         state.lastError = errObj.message;
-        writeError = writeError != null ? writeError : errObj;
+        writeError = writeError ?? errObj;
         (0, import_logger.writeLog)(`[PV] Failed to apply Hot Water boost: ${errObj.message}`, "error", adapter);
       }
     }
@@ -1089,9 +1084,9 @@ async function runSinglePvEvaluation(adapter, state, forceReapply) {
       const errObj = err instanceof Error ? err : new Error(String(err));
       state.wwTargetState = "revert_failed";
       state.recoveryRequired = true;
-      state.recoverySince = (_e = state.recoverySince) != null ? _e : Date.now();
+      state.recoverySince = state.recoverySince ?? Date.now();
       state.lastError = errObj.message;
-      writeError = writeError != null ? writeError : errObj;
+      writeError = writeError ?? errObj;
       (0, import_logger.writeLog)(`[PV] Failed to revoke Hot Water boost: ${errObj.message}`, "error", adapter);
     }
   }
@@ -1129,7 +1124,7 @@ async function runSinglePvEvaluation(adapter, state, forceReapply) {
           const errObj = err instanceof Error ? err : new Error(String(err));
           state.hzTargetState = "apply_failed";
           state.lastError = errObj.message;
-          writeError = writeError != null ? writeError : errObj;
+          writeError = writeError ?? errObj;
           (0, import_logger.writeLog)(`[PV] Failed to apply Heating boost: ${errObj.message}`, "error", adapter);
         }
       }
@@ -1147,9 +1142,9 @@ async function runSinglePvEvaluation(adapter, state, forceReapply) {
         const errObj = err instanceof Error ? err : new Error(String(err));
         state.hzTargetState = "revert_failed";
         state.recoveryRequired = true;
-        state.recoverySince = (_f = state.recoverySince) != null ? _f : Date.now();
+        state.recoverySince = state.recoverySince ?? Date.now();
         state.lastError = errObj.message;
-        writeError = writeError != null ? writeError : errObj;
+        writeError = writeError ?? errObj;
         (0, import_logger.writeLog)(`[PV] Failed to revoke Heating boost: ${errObj.message}`, "error", adapter);
       }
     } else if (state.activeBoostHzApplied) {
@@ -1192,7 +1187,6 @@ function resetPvShutdownState(adapter) {
   }
 }
 async function initPvManagement(adapter) {
-  var _a, _b, _c;
   const state = getPvState(adapter);
   state.shuttingDown = false;
   clearStartTimer(adapter, state);
@@ -1218,9 +1212,9 @@ async function initPvManagement(adapter) {
   if (config.pv_sunset_cutoff_active === true) {
     try {
       const sysConfig = await adapter.getForeignObjectAsync("system.config");
-      const sysCommon = sysConfig == null ? void 0 : sysConfig.common;
-      const lat = parseConfigFloat(sysCommon == null ? void 0 : sysCommon.latitude, NaN);
-      const lon = parseConfigFloat(sysCommon == null ? void 0 : sysCommon.longitude, NaN);
+      const sysCommon = sysConfig?.common;
+      const lat = parseConfigFloat(sysCommon?.latitude, NaN);
+      const lon = parseConfigFloat(sysCommon?.longitude, NaN);
       if (Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0)) {
         state.systemLatitude = lat;
         state.systemLongitude = lon;
@@ -1274,7 +1268,7 @@ async function initPvManagement(adapter) {
     const dpSince = (0, import_stateMapping.getDpPath)("pv_boost_active_since");
     const prevActiveState = dpActive ? await adapter.getStateAsync(dpActive) : null;
     let recoveryComplete = true;
-    if ((prevActiveState == null ? void 0 : prevActiveState.val) === true) {
+    if (prevActiveState?.val === true) {
       const defaultWw = parseConfigFloat(config.sync_warmwater_target_temperature, 54);
       const defaultHz = parseConfigFloat(config.sync_heating_temperature, 0);
       (0, import_logger.writeLog)(
@@ -1290,7 +1284,7 @@ async function initPvManagement(adapter) {
         const msg = recErr instanceof Error ? recErr.message : String(recErr);
         state.wwTargetState = "revert_failed";
         state.recoveryRequired = true;
-        state.recoverySince = (_a = state.recoverySince) != null ? _a : Date.now();
+        state.recoverySince = state.recoverySince ?? Date.now();
         state.lastError = msg;
         (0, import_logger.writeLog)(`[PV] Failed to restore hot water baseline after restart: ${msg}`, "error", adapter);
       }
@@ -1302,8 +1296,8 @@ async function initPvManagement(adapter) {
         const msg = recErr instanceof Error ? recErr.message : String(recErr);
         state.hzTargetState = "revert_failed";
         state.recoveryRequired = true;
-        state.recoverySince = (_b = state.recoverySince) != null ? _b : Date.now();
-        state.lastError = (_c = state.lastError) != null ? _c : msg;
+        state.recoverySince = state.recoverySince ?? Date.now();
+        state.lastError = state.lastError ?? msg;
         (0, import_logger.writeLog)(`[PV] Failed to restore heating offset baseline after restart: ${msg}`, "error", adapter);
       }
     }
@@ -1607,7 +1601,6 @@ function deactivateBoost(adapter) {
   }
   let run = null;
   const work = (async () => {
-    var _a, _b, _c;
     try {
       const config = adapter.config;
       const targetWw = parseConfigFloat(config.sync_warmwater_target_temperature, 54);
@@ -1624,10 +1617,10 @@ function deactivateBoost(adapter) {
         state.wwTargetState = "inactive";
       } catch (err) {
         const errObj = err instanceof Error ? err : new Error(String(err));
-        firstError = firstError != null ? firstError : errObj;
+        firstError = firstError ?? errObj;
         state.wwTargetState = "revert_failed";
         state.recoveryRequired = true;
-        state.recoverySince = (_a = state.recoverySince) != null ? _a : Date.now();
+        state.recoverySince = state.recoverySince ?? Date.now();
         state.lastError = errObj.message;
         (0, import_logger.writeLog)(
           `[PV] Failed to revert hot water target to ${targetWw}\xB0C: ${errObj.message}`,
@@ -1642,11 +1635,11 @@ function deactivateBoost(adapter) {
           state.hzTargetState = "inactive";
         } catch (err) {
           const errObj = err instanceof Error ? err : new Error(String(err));
-          firstError = firstError != null ? firstError : errObj;
+          firstError = firstError ?? errObj;
           state.hzTargetState = "revert_failed";
           state.recoveryRequired = true;
-          state.recoverySince = (_b = state.recoverySince) != null ? _b : Date.now();
-          state.lastError = (_c = state.lastError) != null ? _c : errObj.message;
+          state.recoverySince = state.recoverySince ?? Date.now();
+          state.lastError = state.lastError ?? errObj.message;
           (0, import_logger.writeLog)(
             `[PV] Failed to revert heating offset to ${targetHz}K: ${errObj.message}`,
             "error",
@@ -1698,7 +1691,6 @@ function deactivateBoost(adapter) {
   return run;
 }
 async function initiateDeactivation(adapter) {
-  var _a, _b;
   const state = getPvState(adapter);
   state.pvStopTimer = void 0;
   state.pvStopTimerEndsAt = null;
@@ -1731,7 +1723,7 @@ async function initiateDeactivation(adapter) {
           const msg = wwErr instanceof Error ? wwErr.message : String(wwErr);
           state.wwTargetState = "revert_failed";
           state.recoveryRequired = true;
-          state.recoverySince = (_a = state.recoverySince) != null ? _a : Date.now();
+          state.recoverySince = state.recoverySince ?? Date.now();
           state.lastError = msg;
           (0, import_logger.writeLog)(`[PV] Failed to reset inactive hot water target: ${msg}`, "error", adapter);
         }
@@ -1745,7 +1737,7 @@ async function initiateDeactivation(adapter) {
             const msg = hzErr instanceof Error ? hzErr.message : String(hzErr);
             state.hzTargetState = "revert_failed";
             state.recoveryRequired = true;
-            state.recoverySince = (_b = state.recoverySince) != null ? _b : Date.now();
+            state.recoverySince = state.recoverySince ?? Date.now();
             state.lastError = msg;
             (0, import_logger.writeLog)(`[PV] Failed to reset inactive heating offset: ${msg}`, "error", adapter);
           }
@@ -1754,7 +1746,7 @@ async function initiateDeactivation(adapter) {
           state.hzTargetState = "inactive";
         }
       }
-      const runtimeMinutes = compressorInfo.runtimeMinutes !== null ? compressorInfo.runtimeMinutes : (bzState == null ? void 0 : bzState.lc) ? (Date.now() - bzState.lc) / 6e4 : 999;
+      const runtimeMinutes = compressorInfo.runtimeMinutes !== null ? compressorInfo.runtimeMinutes : bzState?.lc ? (Date.now() - bzState.lc) / 6e4 : 999;
       if (compressorInfo.isCompressorRunning && bzVal !== 5 && runtimeMinutes < 10) {
         const remainingMs = Math.max(1e4, Math.ceil((10 - runtimeMinutes) * 6e4));
         (0, import_logger.writeLog)(

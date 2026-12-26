@@ -218,8 +218,9 @@ function enqueueZipOp<T>(adapter: LuxtronikAdapter, task: () => Promise<T>): Pro
 }
 
 /**
- * Begrenzt einen asynchronen Aufruf zeitlich, damit hängende DB-, Aktor- oder Modbus-Promises
- * die serielle ZIP-Queue und zeitgesteuerte Hardwarestopps nicht dauerhaft blockieren.
+ * Begrenzt einen asynchronen Aufruf zeitlich über `AbortSignal.timeout()`,
+ * damit hängende DB-, Aktor- oder Modbus-Promises die serielle ZIP-Queue und zeitgesteuerte
+ * Hardwarestopps nicht dauerhaft blockieren und die Event-Loop beim Beenden nicht festhalten.
  *
  * @param promise - Der zeitlich zu begrenzende Promise.
  * @param timeoutMs - Maximale Wartezeit in Millisekunden.
@@ -227,24 +228,43 @@ function enqueueZipOp<T>(adapter: LuxtronikAdapter, task: () => Promise<T>): Pro
  * @returns Ergebnis des Promises oder Rejection bei Timeout.
  */
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | null = null;
+	const abortSignalWithTimeout = AbortSignal as typeof AbortSignal & {
+		timeout?: (milliseconds: number) => AbortSignal;
+	};
+	if (typeof abortSignalWithTimeout.timeout !== 'function') {
+		return promise;
+	}
+
+	const timeoutSignal = abortSignalWithTimeout.timeout(timeoutMs);
+	let onTimeout: (() => void) | null = null;
 	try {
 		return await new Promise<T>((resolve, reject) => {
-			timer = setTimeout(() => {
-				reject(new Error(`${label} timed out after ${timeoutMs} ms`));
-			}, timeoutMs);
-			if (
-				typeof timer === 'object' &&
-				timer !== null &&
-				typeof (timer as { unref?: () => void }).unref === 'function'
-			) {
-				(timer as { unref: () => void }).unref();
-			}
-			promise.then(resolve, reject);
+			let settled = false;
+			onTimeout = (): void => {
+				if (!settled) {
+					settled = true;
+					reject(new Error(`${label} timed out after ${timeoutMs} ms`));
+				}
+			};
+			timeoutSignal.addEventListener('abort', onTimeout, { once: true });
+			promise.then(
+				val => {
+					if (!settled) {
+						settled = true;
+						resolve(val);
+					}
+				},
+				(err: unknown) => {
+					if (!settled) {
+						settled = true;
+						reject(err instanceof Error ? err : new Error(String(err)));
+					}
+				},
+			);
 		});
 	} finally {
-		if (timer !== null) {
-			clearTimeout(timer);
+		if (onTimeout !== null) {
+			timeoutSignal.removeEventListener('abort', onTimeout);
 		}
 	}
 }
@@ -571,6 +591,12 @@ async function safeUpdateDisplayState(
 	}
 }
 
+/**
+ * Liefert den konfigurierten ZIP-Steuerungsmodus als normalisierten String (Standard: `'controller'`).
+ *
+ * @param adapter - Die aktuelle Adapter-Instanz.
+ * @returns Normalisierter ZIP-Steuerungsmodus (`'controller'`, `'actor'` oder `'modbus'`).
+ */
 function getZipControlMode(adapter: LuxtronikAdapter): string {
 	const raw = adapter.config.zip_control_mode;
 	return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : 'controller';

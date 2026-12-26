@@ -63,7 +63,7 @@ function trackAbortController(adapter, controller) {
   }
   set.add(controller);
   return () => {
-    set == null ? void 0 : set.delete(controller);
+    set?.delete(controller);
   };
 }
 function validateDtaPayload(buffer) {
@@ -131,22 +131,31 @@ function validateDtaPayload(buffer) {
   }
   return { valid: true, formatVerified };
 }
-async function fetchDtaWithLimit(url, shutdownSignal) {
-  var _a, _b, _c, _d, _e;
+async function fetchDtaWithLimit(adapter, url, shutdownSignal) {
   if (shutdownSignal.aborted) {
     return { buffer: null, errorKind: "aborted", detail: "DTA backup aborted before request start." };
   }
   const requestController = new AbortController();
   let timedOut = false;
   const onShutdownAbort = () => {
-    var _a2;
-    requestController.abort((_a2 = shutdownSignal.reason) != null ? _a2 : new Error("DTA backup aborted."));
+    requestController.abort(shutdownSignal.reason ?? new Error("DTA backup aborted."));
   };
   shutdownSignal.addEventListener("abort", onShutdownAbort, { once: true });
-  const timeoutHandle = setTimeout(() => {
+  const abortSignalWithTimeout = AbortSignal;
+  let timeoutHandle;
+  let fallbackTimeoutSignal = null;
+  let onFallbackTimeout = null;
+  const triggerTimeout = () => {
     timedOut = true;
     requestController.abort(new Error(`Request timed out after ${BACKUP_TIMEOUT_MS} ms`));
-  }, BACKUP_TIMEOUT_MS);
+  };
+  if (typeof adapter.setTimeout === "function") {
+    timeoutHandle = adapter.setTimeout(triggerTimeout, BACKUP_TIMEOUT_MS);
+  } else if (typeof abortSignalWithTimeout.timeout === "function") {
+    fallbackTimeoutSignal = abortSignalWithTimeout.timeout(BACKUP_TIMEOUT_MS);
+    onFallbackTimeout = triggerTimeout;
+    fallbackTimeoutSignal.addEventListener("abort", onFallbackTimeout, { once: true });
+  }
   try {
     let response;
     try {
@@ -165,7 +174,7 @@ async function fetchDtaWithLimit(url, shutdownSignal) {
       };
     }
     if (!response.ok) {
-      await ((_a = response.body) == null ? void 0 : _a.cancel().catch(() => void 0));
+      await response.body?.cancel().catch(() => void 0);
       return {
         buffer: null,
         errorKind: "endpoint_error",
@@ -173,9 +182,9 @@ async function fetchDtaWithLimit(url, shutdownSignal) {
         detail: `HTTP ${response.status}`
       };
     }
-    const contentType = (((_b = response.headers) == null ? void 0 : _b.get("content-type")) || "").toLowerCase();
+    const contentType = (response.headers?.get("content-type") || "").toLowerCase();
     if (contentType.includes("text/html") || contentType.includes("application/xhtml") || contentType.includes("application/json") || contentType.includes("application/xml") || contentType.includes("text/xml")) {
-      await ((_c = response.body) == null ? void 0 : _c.cancel().catch(() => void 0));
+      await response.body?.cancel().catch(() => void 0);
       return {
         buffer: null,
         errorKind: "invalid_file",
@@ -183,11 +192,11 @@ async function fetchDtaWithLimit(url, shutdownSignal) {
         detail: `unexpected Content-Type '${contentType}'`
       };
     }
-    const contentLengthHeader = (_d = response.headers) == null ? void 0 : _d.get("content-length");
+    const contentLengthHeader = response.headers?.get("content-length");
     if (contentLengthHeader) {
       const declaredLength = Number(contentLengthHeader);
       if (Number.isFinite(declaredLength) && declaredLength > MAX_BACKUP_SIZE_BYTES) {
-        await ((_e = response.body) == null ? void 0 : _e.cancel().catch(() => void 0));
+        await response.body?.cancel().catch(() => void 0);
         return {
           buffer: null,
           errorKind: "invalid_file",
@@ -284,7 +293,12 @@ async function fetchDtaWithLimit(url, shutdownSignal) {
       formatVerified: payloadCheck.formatVerified
     };
   } finally {
-    clearTimeout(timeoutHandle);
+    if (timeoutHandle !== void 0 && typeof adapter.clearTimeout === "function") {
+      adapter.clearTimeout(timeoutHandle);
+    }
+    if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+      fallbackTimeoutSignal.removeEventListener("abort", onFallbackTimeout);
+    }
     shutdownSignal.removeEventListener("abort", onShutdownAbort);
   }
 }
@@ -355,8 +369,7 @@ async function recordBackupResult(adapter, result, skipStateWrite = false) {
   }
 }
 function getLastDtaBackupResult(adapter) {
-  var _a;
-  return (_a = lastBackupResultByAdapter.get(adapter)) != null ? _a : null;
+  return lastBackupResultByAdapter.get(adapter) ?? null;
 }
 async function applyBackupRetention(adapter, keepFileName, shutdownSignal) {
   if (shutdownSignal.aborted) {
@@ -470,7 +483,6 @@ function abortActiveDtaBackups(adapter) {
   (0, import_logger.writeLog)("Aborted active DTA backup download(s).", "debug", adapter);
 }
 async function executeDtaBackup(adapter, externalSignal) {
-  var _a, _b, _c;
   if (runningBackups.has(adapter)) {
     const msg = "Backup skipped: Another DTA backup is already in progress.";
     (0, import_logger.writeLog)(msg, "warn", adapter);
@@ -499,8 +511,7 @@ async function executeDtaBackup(adapter, externalSignal) {
   const shutdownController = new AbortController();
   const untrackController = trackAbortController(adapter, shutdownController);
   const onExternalAbort = () => {
-    var _a2;
-    shutdownController.abort((_a2 = externalSignal == null ? void 0 : externalSignal.reason) != null ? _a2 : new Error("DTA backup aborted externally."));
+    shutdownController.abort(externalSignal?.reason ?? new Error("DTA backup aborted externally."));
   };
   if (externalSignal) {
     if (externalSignal.aborted) {
@@ -534,7 +545,7 @@ async function executeDtaBackup(adapter, externalSignal) {
         return abortResult;
       }
       (0, import_logger.writeLog)(`Fetching DTA file (${ep.path})...`, "debug", adapter);
-      const res = await fetchDtaWithLimit(`http://${cleanHost}${ep.path}`, shutdownController.signal);
+      const res = await fetchDtaWithLimit(adapter, `http://${cleanHost}${ep.path}`, shutdownController.signal);
       if (res.status !== void 0) {
         lastHttpStatus = res.status;
       }
@@ -545,14 +556,14 @@ async function executeDtaBackup(adapter, externalSignal) {
           timestamp: Date.now(),
           endpoint: ep.path,
           source: ep.isLive ? "live" : "history",
-          error: (_a = res.detail) != null ? _a : "DTA backup aborted."
+          error: res.detail ?? "DTA backup aborted."
         };
         await recordBackupResult(adapter, abortResult, true);
         (0, import_logger.writeLog)(`DTA backup aborted while fetching ${ep.path}.`, "debug", adapter);
         return abortResult;
       }
       if (res.errorKind === "network_error") {
-        const msg = `Network error reaching heat pump webserver (${cleanHost}): ${(_b = res.detail) != null ? _b : "unknown network error"}`;
+        const msg = `Network error reaching heat pump webserver (${cleanHost}): ${res.detail ?? "unknown network error"}`;
         (0, import_logger.writeLog)(`Failed to execute automated DTA backup: ${msg}`, "error", adapter);
         const netResult = {
           ok: false,
@@ -567,7 +578,7 @@ async function executeDtaBackup(adapter, externalSignal) {
         return netResult;
       }
       if (res.sizeLimitExceeded) {
-        const msg = (_c = res.detail) != null ? _c : `DTA download from ${ep.path} exceeded maximum size limit.`;
+        const msg = res.detail ?? `DTA download from ${ep.path} exceeded maximum size limit.`;
         (0, import_logger.writeLog)(`Failed to execute automated DTA backup: ${msg}`, "error", adapter);
         const limitResult = {
           ok: false,

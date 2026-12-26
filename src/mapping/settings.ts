@@ -282,14 +282,15 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: '°C',
 		write: true,
-		min: 5,
+		min: 0,
 		max: 40,
 		luxWriteId: '1148',
 		factor: 10,
 		dataSource: 'raw_parameter',
 		capability: 'native_and_modbus',
 		writePersistence: 'permanent_setting',
-		availabilityNote: 'Modbus uses SHI Holding 10060 only (no Legacy 0..23 register equivalent).',
+		availabilityNote:
+			'0 indicates unused / no room thermostat active. Modbus uses SHI Holding 10060 only (no Legacy 0..23 register equivalent).',
 		modbus: {
 			type: 'holding',
 			register: 10060,
@@ -487,7 +488,8 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		min: 0,
 		max: 1440,
 		luxWriteId: '1147',
-		dataSource: 'raw_parameter', // P1147
+		factor: 60,
+		dataSource: 'raw_parameter', // P1147 (stored in seconds by controller)
 		capability: 'native_only',
 		writePersistence: 'permanent_setting',
 	},
@@ -1408,7 +1410,7 @@ export const SETTINGS_MAPPING: Record<string, StateDefinition> = {
 		type: 'number',
 		unit: 'K',
 		write: true,
-		min: 0,
+		min: -20,
 		max: 20,
 		luxWriteId: '1120',
 		factor: 10,

@@ -337,7 +337,7 @@ function getMappedUnit(mappingKey) {
     return "W";
   }
   const entry = import_stateMapping.STATE_MAPPING[mappingKey];
-  return typeof (entry == null ? void 0 : entry.unit) === "string" && entry.unit.trim() !== "" ? entry.unit.trim() : "W";
+  return typeof entry?.unit === "string" && entry.unit.trim() !== "" ? entry.unit.trim() : "W";
 }
 async function getMappedStateSafe(adapter, mappingKey) {
   if (!Object.prototype.hasOwnProperty.call(import_stateMapping.STATE_MAPPING, mappingKey)) {
@@ -466,7 +466,7 @@ function updateDerivedPowerChannel(channel, deltaKwh, nowMs, minW, maxW) {
   return {
     watts: channel.derivedW,
     windowSec: channel.windowSec,
-    ageSec: Math.round((ageMs != null ? ageMs : 0) / 1e3),
+    ageSec: Math.round((ageMs ?? 0) / 1e3),
     derivedAt: channel.derivedTs
   };
 }
@@ -584,7 +584,7 @@ async function ensureTrackingStartDate(adapter, currentDate) {
     native: {}
   });
   const existing = await adapter.getStateAsync(TRACKING_SINCE_STATE_ID);
-  if (typeof (existing == null ? void 0 : existing.val) === "string") {
+  if (typeof existing?.val === "string") {
     const trimmed = existing.val.trim();
     if (trimmed === "unknown") {
       return null;
@@ -680,9 +680,8 @@ async function recoverInterruptedBookingJournal(adapter) {
   }
 }
 async function planMeterDelta(adapter, id, currentVal) {
-  var _a;
   const streaks = getDecreaseStreakMap(adapter);
-  const currentStreak = (_a = streaks.get(id)) != null ? _a : 0;
+  const currentStreak = streaks.get(id) ?? 0;
   if (currentVal === null) {
     return {
       id,
@@ -868,7 +867,6 @@ function classifyLiveMode(bzVal, snapshot) {
   return snapshot.isRunning ? "other" : snapshot.compressorStateKnown ? "idle" : "unknown";
 }
 async function updateLiveEfficiencyStates(adapter, bzVal, snapshot, derivedElec, derivedThermal, nowMs) {
-  var _a, _b;
   const config = adapter.config;
   await ensureLiveEfficiencyObjects(adapter);
   const { isRunning, compressorStateKnown, isDefrost, isCooling } = snapshot;
@@ -929,7 +927,7 @@ async function updateLiveEfficiencyStates(adapter, bzVal, snapshot, derivedElec,
       reliable: true
     };
   } else if (compressorStateKnown && !isRunning) {
-    elecW = (_b = (_a = extWpPower.watts) != null ? _a : internalElec.watts) != null ? _b : 0;
+    elecW = extWpPower.watts ?? internalElec.watts ?? 0;
     const measured = extWpPower.watts !== null || internalElec.watts !== null;
     elecQuality = {
       source: extWpPower.watts !== null ? "external_power_dp" : internalElec.watts !== null ? "current_power_consumption" : "idle",
@@ -1122,7 +1120,7 @@ async function updateLiveEfficiencyStates(adapter, bzVal, snapshot, derivedElec,
       ack: true
     }),
     adapter.setStateChangedAsync(LIFETIME_JAZ_SINCE_STATE_ID, {
-      val: trackingSince != null ? trackingSince : "",
+      val: trackingSince ?? "",
       ack: true
     }),
     adapter.setStateChangedAsync(LIFETIME_COOLING_EER_STATE_ID, {
@@ -1150,7 +1148,6 @@ async function runLiveAndCostPipelines(adapter, bzVal, snapshot, derivedElec, de
   }
 }
 async function processCopData(adapter, bzVal) {
-  var _a;
   const config = adapter.config;
   if (!config.cop_calculation_active) {
     return;
@@ -1269,8 +1266,8 @@ async function processCopData(adapter, bzVal) {
         adapter.getStateAsync(powerSourceId),
         adapter.getStateAsync(thermalSourceId)
       ]);
-      const powerSourceChanged = typeof (prevPowerSrcState == null ? void 0 : prevPowerSrcState.val) === "string" && prevPowerSrcState.val !== "" && prevPowerSrcState.val !== powerSourceSignature;
-      const thermalSourceChanged = typeof (prevThermalSrcState == null ? void 0 : prevThermalSrcState.val) === "string" && prevThermalSrcState.val !== "" && prevThermalSrcState.val !== thermalSourceSignature;
+      const powerSourceChanged = typeof prevPowerSrcState?.val === "string" && prevPowerSrcState.val !== "" && prevPowerSrcState.val !== powerSourceSignature;
+      const thermalSourceChanged = typeof prevThermalSrcState?.val === "string" && prevThermalSrcState.val !== "" && prevThermalSrcState.val !== thermalSourceSignature;
       for (const tracker2 of powerTrackers) {
         if (powerSourceChanged) {
           await adapter.setState(tracker2.id, { val: tracker2.current, ack: true });
@@ -1454,7 +1451,7 @@ async function processCopData(adapter, bzVal) {
     }
     await executeBookingsWithJournalAndRollback(adapter, bookings, plans);
     await Promise.all(COP_CATEGORIES.map((cat) => calculateAndWriteCop(adapter, cat, now)));
-    const tracker = (_a = livePowerTrackByAdapter.get(adapter)) != null ? _a : {
+    const tracker = livePowerTrackByAdapter.get(adapter) ?? {
       lastBzVal: bzVal,
       wasRunning: telemetrySnapshot.isRunning,
       elec: createEmptyDerivedChannel(telemetrySnapshot.isRunning ? now : 0),
@@ -1488,7 +1485,7 @@ async function buildTodaySeedPoint(adapter, category, currentDate, currentPower,
     adapter.getStateAsync(`hidden.cop_buckets.${category}_power_start_today`),
     adapter.getStateAsync(`hidden.cop_buckets.${category}_thermal_start_today`)
   ]);
-  if ((lastDateState == null ? void 0 : lastDateState.val) === currentDate) {
+  if (lastDateState?.val === currentDate) {
     const pStart = readFiniteMeter(pStartState);
     const tStart = readFiniteMeter(tStartState);
     if (pStart !== null && tStart !== null && pStart <= currentPower && tStart <= currentThermal) {
@@ -1516,7 +1513,7 @@ async function ensureInitialSnapshots(adapter, nowMs = Date.now()) {
     }
     const historyId = `hidden.cop_buckets.${cat}_history_7d`;
     const hState = await adapter.getStateAsync(historyId);
-    const parsed = parseHistory7dStore(hState == null ? void 0 : hState.val, historyId, currentDate, adapter);
+    const parsed = parseHistory7dStore(hState?.val, historyId, currentDate, adapter);
     if (parsed.store.points.length === 0 || parsed.needsPersist) {
       const seed = await buildTodaySeedPoint(adapter, cat, currentDate, powerAbs, thermalAbs);
       await update7DaysHistory(adapter, cat, seed.power, seed.thermal, currentDate);
@@ -1568,7 +1565,6 @@ async function handleTimeRollover(adapter, nowMs = Date.now()) {
   }
 }
 async function getAbsoluteValue(adapter, category, type) {
-  var _a;
   const id = `hidden.cop_buckets.${category}_${type}_absolute`;
   await ensureCopObject(adapter, id, {
     type: "state",
@@ -1576,7 +1572,7 @@ async function getAbsoluteValue(adapter, category, type) {
     native: {}
   });
   const state = await adapter.getStateAsync(id);
-  return (_a = readFiniteMeter(state)) != null ? _a : 0;
+  return readFiniteMeter(state) ?? 0;
 }
 async function setSnapshot(adapter, category, timeframe, power, thermal) {
   const powerId = `hidden.cop_buckets.${category}_power_start_${timeframe}`;
@@ -1618,7 +1614,7 @@ async function update7DaysHistory(adapter, category, currentPower, currentTherma
     native: {}
   });
   const state = await adapter.getStateAsync(historyId);
-  const parsed = parseHistory7dStore(state == null ? void 0 : state.val, historyId, currentDate, adapter);
+  const parsed = parseHistory7dStore(state?.val, historyId, currentDate, adapter);
   const points = [...parsed.store.points];
   if (!points.some((p) => p.date === currentDate)) {
     points.push({ date: currentDate, power: currentPower, thermal: currentThermal });
@@ -1660,7 +1656,6 @@ async function calculateAndWriteCop(adapter, category, nowMs = Date.now()) {
   const timeframes = ["today", "month", "year"];
   await Promise.all(
     timeframes.map(async (tf) => {
-      var _a, _b;
       const targetId = (0, import_stateMapping.getDpPath)(categoryMap[tf]);
       if (!targetId || !adapter.createdStates.has(targetId)) {
         return;
@@ -1671,8 +1666,8 @@ async function calculateAndWriteCop(adapter, category, nowMs = Date.now()) {
         adapter.getStateAsync(powerStartId),
         adapter.getStateAsync(thermalStartId)
       ]);
-      const pStart = (_a = readFiniteMeter(pState)) != null ? _a : currentPower;
-      const tStart = (_b = readFiniteMeter(tState)) != null ? _b : currentThermal;
+      const pStart = readFiniteMeter(pState) ?? currentPower;
+      const tStart = readFiniteMeter(tState) ?? currentThermal;
       const pUsed2 = currentPower - pStart;
       const tGen2 = currentThermal - tStart;
       let cop2 = 0;
@@ -1688,7 +1683,7 @@ async function calculateAndWriteCop(adapter, category, nowMs = Date.now()) {
   }
   const historyId = `hidden.cop_buckets.${category}_history_7d`;
   const hState = await adapter.getStateAsync(historyId);
-  const parsed = parseHistory7dStore(hState == null ? void 0 : hState.val, historyId, currentDate, adapter);
+  const parsed = parseHistory7dStore(hState?.val, historyId, currentDate, adapter);
   let points = parsed.store.points;
   let shouldPersist = parsed.needsPersist;
   if (points.length === 0) {

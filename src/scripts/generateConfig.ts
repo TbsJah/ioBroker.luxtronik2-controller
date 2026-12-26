@@ -8,6 +8,7 @@ import { TABLESSETTINGS_MAPPING } from '../mapping/tablesSettings';
 import { validateMappings, type MappingValidationResult } from '../mappingValidator';
 import type { StateDefinition } from '../stateMapping';
 
+/** Generisches JSON-Objekt für `admin/jsonConfig.json`-Knoten. */
 type JsonRecord = Record<string, unknown>;
 
 const FULL_WIDTH = { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } as const;
@@ -856,7 +857,8 @@ function buildCopPanel(): JsonRecord {
 }
 
 /**
- * Erzeugt das Heizkreis- & Abgleich-Panel inkl. Qualitäts- und Snapshot-Hinweisen.
+ * Erzeugt das Heizkreis- & Abgleich-Panel inkl. Qualitäts-, Snapshot-Hinweisen
+ * und abwärtskompatibler `titleCheckbox`-Unterstützung (Admin >= 8.3.19) für Heizkreise.
  *
  * @returns Konfiguriertes Heizkreis-Panel.
  */
@@ -1044,6 +1046,7 @@ function buildHeatingCircuitsPanel(): JsonRecord {
 					de: 'Heizkreise',
 				},
 				titleAttr: 'name',
+				titleCheckbox: 'enabled',
 				hidden: '!data.heating_circuits_enabled',
 				...FULL_WIDTH,
 				items: [
@@ -1620,6 +1623,12 @@ export function validateGeneratedConfigConsistency(generatedConfig: JsonRecord):
 	};
 }
 
+/**
+ * Formatiert einen beliebigen Konfigurationswert sicher als String für Fehlermeldungen.
+ *
+ * @param val - Zu formatierender Wert.
+ * @returns Lesbare String-Darstellung.
+ */
 function formatConfigValue(val: unknown): string {
 	if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' || val === null) {
 		return String(val);

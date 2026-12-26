@@ -38,6 +38,13 @@ const EXPECTED_COMMAND_CONTRACTS: ReadonlyArray<ExpectedCommandContract> = [
 		returnKeywords: ['help', 'commands'],
 	},
 	{
+		command: 'getStateUsages',
+		write: false,
+		sideEffect: 'read_only',
+		paramKeywords: ['ids', 'lang', 'optional', 'stateusages', 'request'],
+		returnKeywords: ['version', 'usages', 'stateusages', 'error'],
+	},
+	{
 		command: 'getHeatCurve',
 		write: false,
 		sideEffect: 'read_only',

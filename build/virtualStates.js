@@ -143,7 +143,6 @@ function isCreatedStateAvailable(adapter, dp) {
   return createdStates.has(dp);
 }
 async function calculateSum(adapter, sourceId1, sourceId2, targetId, logName, rawValues, rawIndex1, rawIndex2, factor = 0.1) {
-  var _a;
   if (!targetId) {
     return;
   }
@@ -193,7 +192,7 @@ async function calculateSum(adapter, sourceId1, sourceId2, targetId, logName, ra
     const currentVal = readValidatedNonNegative(currentState, 0, nowMs);
     if (currentVal !== null && newSum < currentVal) {
       if (newSum === 0) {
-        const nextStreak = ((_a = streaks.get(targetId)) != null ? _a : 0) + 1;
+        const nextStreak = (streaks.get(targetId) ?? 0) + 1;
         if (nextStreak < SUM_ZERO_RESET_CONFIRM_POLLS) {
           streaks.set(targetId, nextStreak);
           (0, import_logger.writeLog)(
@@ -253,7 +252,6 @@ async function calculateTotalEnergy(adapter, rawParams) {
   );
 }
 async function updateHistory(adapter, rawValues, timeStartIndex, codeStartIndex, targetStateId, domain, lang) {
-  var _a;
   try {
     const rawEntries = [];
     for (let i = 0; i < 5; i++) {
@@ -273,7 +271,7 @@ async function updateHistory(adapter, rawValues, timeStartIndex, codeStartIndex,
         continue;
       }
       const resolved = (0, import_codes.resolveCode)(domain, code, lang);
-      const normalizedCode = (_a = resolved.code) != null ? _a : -1;
+      const normalizedCode = resolved.code ?? -1;
       rawEntries.push({
         domain,
         recordType: "history",
@@ -353,7 +351,6 @@ async function calculateTemperatureSpread(adapter) {
   }
 }
 async function updateStatusStrings(adapter, rawValues, rawParams) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
   try {
     const cfg = adapter.config;
     const lang = (0, import_codes.normalizeCodeLanguage)(cfg.language);
@@ -378,17 +375,17 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
     const mText = lang === "de" ? m === 1 ? "Minute" : "Minuten" : m === 1 ? "minute" : "minutes";
     const sText = lang === "de" ? s === 1 ? "Sekunde" : "Sekunden" : s === 1 ? "second" : "seconds";
     const zeitStringText = `${h} ${hText} ${m} ${mText} ${s} ${sText}`;
-    const Absenkung = ((_a = rawParams[(0, import_stateMapping.getLuxIdByKey)("deltaHeatingReduction")]) != null ? _a : 0) / 10;
-    const AbsenkungMax = ((_b = rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdTemperatureSetBack")]) != null ? _b : 0) / 10;
-    const R\u00FCcklaufSollMin = ((_c = rawParams[(0, import_stateMapping.getLuxIdByKey)("returnTemperatureTargetMin")]) != null ? _c : 150) / 10;
-    const BetriebsartHeizung = (_d = rawParams[(0, import_stateMapping.getLuxIdByKey)("heating_operation_mode")]) != null ? _d : 0;
-    const Au\u00DFentemperatur = ((_e = rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_outside")]) != null ? _e : 0) / 10;
-    const HeatingLimit = (_f = rawParams[(0, import_stateMapping.getLuxIdByKey)("heatingLimit")]) != null ? _f : 0;
+    const Absenkung = (rawParams[(0, import_stateMapping.getLuxIdByKey)("deltaHeatingReduction")] ?? 0) / 10;
+    const AbsenkungMax = (rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdTemperatureSetBack")] ?? 0) / 10;
+    const R\u00FCcklaufSollMin = (rawParams[(0, import_stateMapping.getLuxIdByKey)("returnTemperatureTargetMin")] ?? 150) / 10;
+    const BetriebsartHeizung = rawParams[(0, import_stateMapping.getLuxIdByKey)("heating_operation_mode")] ?? 0;
+    const Au\u00DFentemperatur = (rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_outside")] ?? 0) / 10;
+    const HeatingLimit = rawParams[(0, import_stateMapping.getLuxIdByKey)("heatingLimit")] ?? 0;
     const opStateHeatingVal = rawValues[(0, import_stateMapping.getLuxIdByKey)("opStateHeating")];
-    const Mitteltemperatur = ((_g = rawValues[(0, import_stateMapping.getLuxIdByKey)("Mitteltemperatur")]) != null ? _g : 150) / 10;
-    const thresholdHeatingLimit = ((_h = rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdHeatingLimit")]) != null ? _h : 150) / 10;
-    const temperature_target_return = ((_i = rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_target_return")]) != null ? _i : 150) / 10;
-    const Parallelverschiebung = ((_j = rawParams[(0, import_stateMapping.getLuxIdByKey)("heating_temperature")]) != null ? _j : 0) / 10;
+    const Mitteltemperatur = (rawValues[(0, import_stateMapping.getLuxIdByKey)("Mitteltemperatur")] ?? 150) / 10;
+    const thresholdHeatingLimit = (rawParams[(0, import_stateMapping.getLuxIdByKey)("thresholdHeatingLimit")] ?? 150) / 10;
+    const temperature_target_return = (rawValues[(0, import_stateMapping.getLuxIdByKey)("temperature_target_return")] ?? 150) / 10;
+    const Parallelverschiebung = (rawParams[(0, import_stateMapping.getLuxIdByKey)("heating_temperature")] ?? 0) / 10;
     const isAtHeatingLimit = HeatingLimit === 1 && Mitteltemperatur >= thresholdHeatingLimit;
     const heatingResolved = (0, import_codes.resolveCode)("heating_state", opStateHeatingVal, lang);
     let heatingStr = heatingResolved.label;
@@ -438,7 +435,7 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
       if (codeZ1 === 3) {
         const activeFault = (0, import_codes.resolveCode)("error", codeZ3, lang);
         stateStr = activeFault.known ? activeFault.label : `${z1Resolved.label}: ${activeFault.label}`;
-        extStateStr = `${z1Resolved.label} (${(_k = activeFault.code) != null ? _k : "?"})`;
+        extStateStr = `${z1Resolved.label} (${activeFault.code ?? "?"})`;
       } else {
         stateStr = z3Resolved.label;
         if (z1Resolved.known) {
@@ -468,14 +465,14 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
         7: "K\xFChlbetrieb"
       };
       const bzMap = lang === "de" ? bzMapDe : bzMapEn;
-      const currentStateCode2 = (_l = rawValues[(0, import_stateMapping.getLuxIdByKey)("WP_BZ_akt")]) != null ? _l : 5;
+      const currentStateCode2 = rawValues[(0, import_stateMapping.getLuxIdByKey)("WP_BZ_akt")] ?? 5;
       stateStr = bzMap[currentStateCode2] || `Status ${currentStateCode2}`;
       const modeDuration = formatDurationDetailed(zeitSec || 0, lang);
       const sinceWord = lang === "de" ? "seit" : "since";
       extStateStr = `${stateStr} ${sinceWord} ${modeDuration.text}`;
       const dpDuration = (0, import_stateMapping.getDpPath)("heatpump_duration");
-      if (dpDuration && adapter.createdStates.has(dpDuration)) {
-        await adapter.setStateChangedAsync(dpDuration, zeitStringDuration, true);
+      if (isCreatedStateAvailable(adapter, dpDuration)) {
+        await adapter.setStateChangedAsync(dpDuration, { val: zeitStringDuration, ack: true });
       }
     }
     const dpExtState = (0, import_stateMapping.getDpPath)("heatpump_extendet_state_string");
@@ -505,7 +502,7 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
     if (isCreatedStateAvailable(adapter, dpCompStr)) {
       await adapter.setStateChangedAsync(dpCompStr, { val: `${compPrefix} ${compFmt.text}`, ack: true });
     }
-    const hotWaterBoilerValve = (_m = rawValues[resolveLuxId("BUPout", 38)]) != null ? _m : 0;
+    const hotWaterBoilerValve = rawValues[resolveLuxId("BUPout", 38)] ?? 0;
     const opStateHotWaterOriginal = rawValues[124];
     let hotWaterStr = lang === "de" ? "Unbekannt" : "Unknown";
     if (opStateHotWaterOriginal === 0) {
@@ -517,14 +514,14 @@ async function updateStatusStrings(adapter, rawValues, rawParams) {
     } else if (opStateHotWaterOriginal === 3) {
       hotWaterStr = lang === "de" ? "Aus" : "Off";
     } else {
-      hotWaterStr = `Unknown [${opStateHotWaterOriginal != null ? opStateHotWaterOriginal : "?"}/${hotWaterBoilerValve}]`;
+      hotWaterStr = `Unknown [${opStateHotWaterOriginal ?? "?"}/${hotWaterBoilerValve}]`;
     }
     const dpHotWater = (0, import_stateMapping.getDpPath)("opStateHotWaterString");
     if (isCreatedStateAvailable(adapter, dpHotWater)) {
       await adapter.setStateChangedAsync(dpHotWater, { val: hotWaterStr, ack: true });
     }
     const coolingOpMode = rawParams[(0, import_stateMapping.getLuxIdByKey)("cooling_operation_mode")];
-    const coolingReleaseTemp = ((_n = rawParams[resolveLuxId("cooling_release_temperature", 110)]) != null ? _n : 0) / 10;
+    const coolingReleaseTemp = (rawParams[resolveLuxId("cooling_release_temperature", 110)] ?? 0) / 10;
     const rawFreigabe = rawValues[resolveLuxId("ID_WEB_FreigabKuehl", 146)];
     const isReleased = rawFreigabe === 1 || String(rawFreigabe).toLowerCase() === "true";
     const currentStateCode = rawValues[(0, import_stateMapping.getLuxIdByKey)("WP_BZ_akt")];
@@ -690,7 +687,7 @@ async function updateCustomStates(adapter, rawValues, rawParams) {
       let finalVal;
       if (custom.type === "number") {
         const numericRaw = Number(rawVal);
-        const factor = parsedFactor != null ? parsedFactor : 1;
+        const factor = parsedFactor ?? 1;
         finalVal = Number.isFinite(numericRaw) ? Math.round(numericRaw * factor * 1e4) / 1e4 : null;
       } else if (custom.type === "boolean") {
         finalVal = rawVal === 1 || String(rawVal).toLowerCase() === "true";

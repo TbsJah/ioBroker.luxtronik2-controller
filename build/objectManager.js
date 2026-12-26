@@ -468,7 +468,7 @@ async function cleanupStates(adapter, cachedObjects) {
     }
   }
   try {
-    const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
+    const objects = cachedObjects ?? await adapter.getAdapterObjectsAsync();
     for (const fullId in objects) {
       const obj = objects[fullId];
       if (obj && obj.type === "state") {
@@ -508,7 +508,7 @@ async function migrateObsoleteManagerObjects(adapter, cachedObjects, obsoleteIds
     return result;
   }
   try {
-    const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
+    const objects = cachedObjects ?? await adapter.getAdapterObjectsAsync();
     for (const localId of obsoleteIds) {
       if (!localId || PROTECTED_DYNAMIC_EXACT_IDS.has(localId)) {
         result.skippedProtected++;
@@ -537,10 +537,9 @@ async function migrateObsoleteManagerObjects(adapter, cachedObjects, obsoleteIds
 async function cleanupEmptyFolders(adapter, cachedObjects) {
   const result = { deleted: 0, failed: 0, skippedProtected: 0 };
   try {
-    const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
+    const objects = cachedObjects ?? await adapter.getAdapterObjectsAsync();
     const folderIds = Object.keys(objects).filter((id) => {
-      var _a;
-      const type = (_a = objects[id]) == null ? void 0 : _a.type;
+      const type = objects[id]?.type;
       return type === "channel" || type === "folder" || type === "device";
     });
     folderIds.sort((a, b) => b.length - a.length);
@@ -580,7 +579,7 @@ async function cleanupCustomStates(adapter, cachedObjects) {
   const activeIds = new Set(validated.map((v) => v.stateId));
   const result = { deleted: 0, failed: 0, skippedProtected: 0 };
   try {
-    const objects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
+    const objects = cachedObjects ?? await adapter.getAdapterObjectsAsync();
     for (const id in objects) {
       if (id.startsWith(`${adapter.namespace}.Custom.`)) {
         const shortId = id.replace(`${adapter.namespace}.`, "");
@@ -613,11 +612,10 @@ async function cleanupCustomStates(adapter, cachedObjects) {
   return result;
 }
 async function ensureAllObjectsExist(adapter, cachedObjects) {
-  var _a;
   const config = adapter.config;
   const lang = config.language === "de" ? "de" : "en";
   try {
-    const existingObjects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
+    const existingObjects = cachedObjects ?? await adapter.getAdapterObjectsAsync();
     const ensuredFolders = /* @__PURE__ */ new Set();
     for (const [fullId, obj] of Object.entries(existingObjects)) {
       if (obj && (obj.type === "folder" || obj.type === "channel" || obj.type === "device")) {
@@ -635,7 +633,7 @@ async function ensureAllObjectsExist(adapter, cachedObjects) {
       if (definition.states) {
         if ("en" in definition.states || "de" in definition.states) {
           const localized = definition.states;
-          resolvedStates = (_a = localized[lang]) != null ? _a : localized.en;
+          resolvedStates = localized[lang] ?? localized.en;
         } else {
           resolvedStates = definition.states;
         }
@@ -740,7 +738,7 @@ async function ensureCustomObjectsExist(adapter, cachedObjects) {
     logWarnings: true,
     adapter
   });
-  const existingObjects = cachedObjects != null ? cachedObjects : await adapter.getAdapterObjectsAsync();
+  const existingObjects = cachedObjects ?? await adapter.getAdapterObjectsAsync();
   if (validatedStates.length > 0) {
     const customRootFullId = `${adapter.namespace}.Custom`;
     if (!existingObjects[customRootFullId]) {

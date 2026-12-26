@@ -106,10 +106,10 @@ function evaluateThrottle(state, key, windowMs, nowMs) {
 }
 function formatLogMessage(text, meta, suppressedCount) {
   const prefixes = [];
-  if ((meta == null ? void 0 : meta.component) && meta.component.trim() !== "") {
+  if (meta?.component && meta.component.trim() !== "") {
     prefixes.push(`[${meta.component.trim()}]`);
   }
-  if ((meta == null ? void 0 : meta.code) && meta.code.trim() !== "") {
+  if (meta?.code && meta.code.trim() !== "") {
     prefixes.push(`[${meta.code.trim()}]`);
   }
   let formatted = prefixes.length > 0 ? `${prefixes.join(" ")} ${text}` : text;
@@ -201,7 +201,7 @@ function writeLog(text, level = "info", adapterInstance, meta) {
   }
   const nowMs = Date.now();
   let suppressedCount = 0;
-  if ((meta == null ? void 0 : meta.throttleKey) && meta.critical !== true && state) {
+  if (meta?.throttleKey && meta.critical !== true && state) {
     const windowMs = typeof meta.throttleMs === "number" && Number.isFinite(meta.throttleMs) && meta.throttleMs > 0 ? Math.round(meta.throttleMs) : LOGGER_POLICY.defaultThrottleWindowMs;
     const throttleResult = evaluateThrottle(state, meta.throttleKey, windowMs, nowMs);
     if (!throttleResult.emit) {
@@ -211,7 +211,7 @@ function writeLog(text, level = "info", adapterInstance, meta) {
   }
   const targetLevel = level === "debug" ? "info" : level;
   const formattedMessage = formatLogMessage(text, meta, suppressedCount);
-  if (state && ((meta == null ? void 0 : meta.code) || (meta == null ? void 0 : meta.component) || (meta == null ? void 0 : meta.context))) {
+  if (state && (meta?.code || meta?.component || meta?.context)) {
     const entry = {
       ts: nowMs,
       level,

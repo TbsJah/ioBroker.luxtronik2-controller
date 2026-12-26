@@ -46,19 +46,20 @@ const MAX_RETRY_BACKOFF_MS = 12e4;
 const notificationStateByAdapter = /* @__PURE__ */ new WeakMap();
 const shuttingDownAdapters = /* @__PURE__ */ new WeakSet();
 function clearRetryTimer(adapter, state) {
-  if (!state.retryTimer) {
-    return;
-  }
-  if (state.retryTimerUsesAdapter && typeof adapter.clearTimeout === "function") {
-    try {
-      adapter.clearTimeout(state.retryTimer);
-    } catch {
+  if (state.retryTimer !== void 0) {
+    if (typeof adapter.clearTimeout === "function") {
+      try {
+        adapter.clearTimeout(state.retryTimer);
+      } catch {
+      }
     }
-  } else {
-    global.clearTimeout(state.retryTimer);
+    state.retryTimer = void 0;
   }
-  state.retryTimer = void 0;
-  state.retryTimerUsesAdapter = false;
+  if (state.retryFallbackSignal !== null && state.retryFallbackListener !== null) {
+    state.retryFallbackSignal.removeEventListener("abort", state.retryFallbackListener);
+    state.retryFallbackSignal = null;
+    state.retryFallbackListener = null;
+  }
 }
 function getNotificationState(adapter) {
   let state = notificationStateByAdapter.get(adapter);
@@ -76,7 +77,8 @@ function getNotificationState(adapter) {
       highestSettledOutageTimestamp: null,
       activeWorker: null,
       retryTimer: void 0,
-      retryTimerUsesAdapter: false,
+      retryFallbackSignal: null,
+      retryFallbackListener: null,
       abortController: new AbortController(),
       confirmedDeliveries: 0,
       confirmedChannelsSet: /* @__PURE__ */ new Set(),
@@ -124,7 +126,7 @@ function resetNotificationState(adapter) {
 }
 async function flushPendingNotifications(adapter) {
   const state = notificationStateByAdapter.get(adapter);
-  if (state == null ? void 0 : state.activeWorker) {
+  if (state?.activeWorker) {
     await state.activeWorker;
   }
 }
@@ -136,7 +138,6 @@ function safeParse(value) {
   }
 }
 function buildEventKey(entry, kind) {
-  var _a;
   if (typeof entry.eventKey === "string" && entry.eventKey.trim() !== "") {
     return entry.eventKey.trim();
   }
@@ -145,7 +146,7 @@ function buildEventKey(entry, kind) {
   if (hasNumericCode && ts > 0) {
     return `${kind}:${entry.code}:${ts}`;
   }
-  const codeStr = hasNumericCode ? String(entry.code) : String((_a = entry.code) != null ? _a : "");
+  const codeStr = hasNumericCode ? String(entry.code) : String(entry.code ?? "");
   const desc = typeof entry.beschreibung === "string" ? entry.beschreibung.trim().toLowerCase() : "";
   return `${kind}:${codeStr}:${ts}:${desc}`;
 }
@@ -198,9 +199,9 @@ function computeRetryBackoffMs(adapter, attemptNumber) {
 function getConfiguredNotificationChannels(adapter, allowBell, allowTelegram) {
   const config = adapter.config;
   const channels = [];
-  const bellEnabled = allowBell != null ? allowBell : config.notification_bell === true;
+  const bellEnabled = allowBell ?? config.notification_bell === true;
   const telegramInstance = getValidTelegramInstance(config.telegram_instance);
-  const telegramEnabled = (allowTelegram != null ? allowTelegram : config.telegram_enabled === true) && Boolean(telegramInstance);
+  const telegramEnabled = (allowTelegram ?? config.telegram_enabled === true) && Boolean(telegramInstance);
   if (bellEnabled) {
     channels.push("notification_center");
   }
@@ -219,25 +220,24 @@ function findEarliestNextRetryAt(state) {
   return earliest;
 }
 function getNotificationDiagnostics(adapter) {
-  var _a, _b, _c, _d, _e, _f, _g, _h;
   const state = notificationStateByAdapter.get(adapter);
   const configuredChannels = getConfiguredNotificationChannels(adapter);
-  const errorQueueLength = (_a = state == null ? void 0 : state.errorQueue.length) != null ? _a : 0;
-  const outageQueueLength = (_b = state == null ? void 0 : state.outageQueue.length) != null ? _b : 0;
+  const errorQueueLength = state?.errorQueue.length ?? 0;
+  const outageQueueLength = state?.outageQueue.length ?? 0;
   return {
     configuredChannels,
     errorQueueLength,
     outageQueueLength,
     totalQueueLength: errorQueueLength + outageQueueLength,
-    workerRunning: Boolean(state == null ? void 0 : state.activeWorker),
+    workerRunning: Boolean(state?.activeWorker),
     nextRetryAt: state ? findEarliestNextRetryAt(state) : null,
-    confirmedDeliveries: (_c = state == null ? void 0 : state.confirmedDeliveries) != null ? _c : 0,
+    confirmedDeliveries: state?.confirmedDeliveries ?? 0,
     confirmedChannels: state ? Array.from(state.confirmedChannelsSet) : [],
-    droppedOverflowCount: (_d = state == null ? void 0 : state.droppedOverflowCount) != null ? _d : 0,
-    givenUpCount: (_e = state == null ? void 0 : state.givenUpCount) != null ? _e : 0,
-    lastConfirmedAt: (_f = state == null ? void 0 : state.lastConfirmedAt) != null ? _f : null,
-    lastErrorAt: (_g = state == null ? void 0 : state.lastErrorAt) != null ? _g : null,
-    lastError: (_h = state == null ? void 0 : state.lastError) != null ? _h : null,
+    droppedOverflowCount: state?.droppedOverflowCount ?? 0,
+    givenUpCount: state?.givenUpCount ?? 0,
+    lastConfirmedAt: state?.lastConfirmedAt ?? null,
+    lastErrorAt: state?.lastErrorAt ?? null,
+    lastError: state?.lastError ?? null,
     shuttingDown: shuttingDownAdapters.has(adapter),
     updatedAt: Date.now()
   };
@@ -376,27 +376,32 @@ function evaluateTelegramResponse(response) {
   };
 }
 async function sendNotificationCenterWithConfirmation(adapter, category, message, signal) {
-  if (signal == null ? void 0 : signal.aborted) {
+  if (signal?.aborted) {
     return { status: "accepted_unconfirmed", error: "Notification Center delivery aborted due to shutdown" };
   }
   if (typeof adapter.registerNotification !== "function") {
     return { status: "failed", error: "ioBroker notification center unavailable" };
   }
   const timeoutMs = getNotificationCenterTimeoutMs(adapter);
+  const abortSignalWithTimeout = AbortSignal;
   let timeoutHandle;
-  let usedAdapterTimer = false;
+  let fallbackTimeoutSignal = null;
+  let onFallbackTimeout = null;
   let onAbort = null;
   const cleanup = () => {
-    if (timeoutHandle) {
-      if (usedAdapterTimer && typeof adapter.clearTimeout === "function") {
+    if (timeoutHandle !== void 0) {
+      if (typeof adapter.clearTimeout === "function") {
         try {
           adapter.clearTimeout(timeoutHandle);
         } catch {
         }
-      } else {
-        global.clearTimeout(timeoutHandle);
       }
       timeoutHandle = void 0;
+    }
+    if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+      fallbackTimeoutSignal.removeEventListener("abort", onFallbackTimeout);
+      fallbackTimeoutSignal = null;
+      onFallbackTimeout = null;
     }
     if (signal && onAbort) {
       signal.removeEventListener("abort", onAbort);
@@ -429,16 +434,12 @@ async function sendNotificationCenterWithConfirmation(adapter, category, message
       signal.addEventListener("abort", onAbort, { once: true });
     }
     if (typeof adapter.setTimeout === "function") {
-      usedAdapterTimer = true;
       timeoutHandle = adapter.setTimeout(onTimeout, timeoutMs);
     }
-    if (!timeoutHandle) {
-      usedAdapterTimer = false;
-      const fallback = global.setTimeout(onTimeout, timeoutMs);
-      if (typeof fallback === "object" && fallback !== null && typeof fallback.unref === "function") {
-        fallback.unref();
-      }
-      timeoutHandle = fallback;
+    if (timeoutHandle === void 0 && typeof abortSignalWithTimeout.timeout === "function") {
+      fallbackTimeoutSignal = abortSignalWithTimeout.timeout(timeoutMs);
+      onFallbackTimeout = onTimeout;
+      fallbackTimeoutSignal.addEventListener("abort", onFallbackTimeout, { once: true });
     }
     try {
       void Promise.resolve(adapter.registerNotification("luxtronik2-controller", category, message)).then(
@@ -455,24 +456,29 @@ async function sendNotificationCenterWithConfirmation(adapter, category, message
   });
 }
 async function sendTelegramWithConfirmation(adapter, telegramInstance, sendObj, signal) {
-  if (signal == null ? void 0 : signal.aborted) {
+  if (signal?.aborted) {
     return { status: "accepted_unconfirmed", error: "Telegram delivery aborted due to shutdown" };
   }
   const timeoutMs = getTelegramTimeoutMs(adapter);
+  const abortSignalWithTimeout = AbortSignal;
   let timeoutHandle;
-  let usedAdapterTimer = false;
+  let fallbackTimeoutSignal = null;
+  let onFallbackTimeout = null;
   let onAbort = null;
   const cleanup = () => {
-    if (timeoutHandle) {
-      if (usedAdapterTimer && typeof adapter.clearTimeout === "function") {
+    if (timeoutHandle !== void 0) {
+      if (typeof adapter.clearTimeout === "function") {
         try {
           adapter.clearTimeout(timeoutHandle);
         } catch {
         }
-      } else {
-        global.clearTimeout(timeoutHandle);
       }
       timeoutHandle = void 0;
+    }
+    if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+      fallbackTimeoutSignal.removeEventListener("abort", onFallbackTimeout);
+      fallbackTimeoutSignal = null;
+      onFallbackTimeout = null;
     }
     if (signal && onAbort) {
       signal.removeEventListener("abort", onAbort);
@@ -505,21 +511,18 @@ async function sendTelegramWithConfirmation(adapter, telegramInstance, sendObj, 
       signal.addEventListener("abort", onAbort, { once: true });
     }
     if (typeof adapter.setTimeout === "function") {
-      usedAdapterTimer = true;
       timeoutHandle = adapter.setTimeout(onTimeout, timeoutMs);
-      if (!timeoutHandle) {
+      if (timeoutHandle === void 0) {
         finish({
           status: "accepted_unconfirmed",
           error: "Adapter timer unavailable; Telegram delivery unconfirmed"
         });
         return;
       }
-    } else {
-      const fallback = global.setTimeout(onTimeout, timeoutMs);
-      if (typeof fallback === "object" && fallback !== null && typeof fallback.unref === "function") {
-        fallback.unref();
-      }
-      timeoutHandle = fallback;
+    } else if (typeof abortSignalWithTimeout.timeout === "function") {
+      fallbackTimeoutSignal = abortSignalWithTimeout.timeout(timeoutMs);
+      onFallbackTimeout = onTimeout;
+      fallbackTimeoutSignal.addEventListener("abort", onFallbackTimeout, { once: true });
     }
     try {
       if (typeof adapter.sendToAsync === "function") {
@@ -544,9 +547,8 @@ async function sendTelegramWithConfirmation(adapter, telegramInstance, sendObj, 
   });
 }
 async function dispatchNotification(adapter, message, options = {}) {
-  var _a;
   const config = adapter.config;
-  const category = (_a = options.category) != null ? _a : "lwpError";
+  const category = options.category ?? "lwpError";
   const configured = getConfiguredNotificationChannels(adapter, options.allowBell, options.allowTelegram);
   const targetChannels = options.channels ? options.channels.filter((ch) => configured.includes(ch)) : configured;
   const result = {
@@ -561,7 +563,6 @@ async function dispatchNotification(adapter, message, options = {}) {
     result.attempted.push("notification_center");
     tasks.push(
       (async () => {
-        var _a2, _b, _c;
         const outcome = await sendNotificationCenterWithConfirmation(
           adapter,
           category,
@@ -574,7 +575,7 @@ async function dispatchNotification(adapter, message, options = {}) {
           result.confirmedLabels.push("Notification Center");
         } else if (outcome.status === "accepted_unconfirmed") {
           (0, import_logger.writeLog)(
-            `ioBroker notification center delivery unconfirmed: ${(_a2 = outcome.error) != null ? _a2 : "timeout"}`,
+            `ioBroker notification center delivery unconfirmed: ${outcome.error ?? "timeout"}`,
             "warn",
             adapter
           );
@@ -582,10 +583,10 @@ async function dispatchNotification(adapter, message, options = {}) {
             channel: "notification_center",
             label: "Notification Center",
             status: "accepted_unconfirmed",
-            error: (_b = outcome.error) != null ? _b : "unconfirmed"
+            error: outcome.error ?? "unconfirmed"
           });
         } else {
-          const errText = (_c = outcome.error) != null ? _c : "unknown error";
+          const errText = outcome.error ?? "unknown error";
           (0, import_logger.writeLog)(
             `Failed to send notification to ioBroker notification center: ${errText}`,
             typeof adapter.registerNotification === "function" ? "error" : "warn",
@@ -606,7 +607,6 @@ async function dispatchNotification(adapter, message, options = {}) {
     result.attempted.push("telegram");
     tasks.push(
       (async () => {
-        var _a2, _b, _c, _d;
         const sendObj = { text: message };
         const rawReceiver = config.telegram_receiver;
         const receiver = typeof rawReceiver === "string" ? rawReceiver.trim() : "";
@@ -624,7 +624,7 @@ async function dispatchNotification(adapter, message, options = {}) {
           result.confirmedLabels.push("Telegram");
         } else if (outcome.status === "accepted_unconfirmed") {
           (0, import_logger.writeLog)(
-            `Telegram send request accepted by ${telegramInstance}, but delivery unconfirmed: ${(_a2 = outcome.error) != null ? _a2 : "no response"}`,
+            `Telegram send request accepted by ${telegramInstance}, but delivery unconfirmed: ${outcome.error ?? "no response"}`,
             "warn",
             adapter
           );
@@ -632,11 +632,11 @@ async function dispatchNotification(adapter, message, options = {}) {
             channel: "telegram",
             label: "Telegram",
             status: "accepted_unconfirmed",
-            error: (_b = outcome.error) != null ? _b : "unconfirmed"
+            error: outcome.error ?? "unconfirmed"
           });
         } else {
           (0, import_logger.writeLog)(
-            `Telegram delivery failed via ${telegramInstance}: ${(_c = outcome.error) != null ? _c : "unknown error"}`,
+            `Telegram delivery failed via ${telegramInstance}: ${outcome.error ?? "unknown error"}`,
             "error",
             adapter
           );
@@ -644,7 +644,7 @@ async function dispatchNotification(adapter, message, options = {}) {
             channel: "telegram",
             label: "Telegram",
             status: "failed",
-            error: (_d = outcome.error) != null ? _d : "unknown error"
+            error: outcome.error ?? "unknown error"
           });
         }
       })()
@@ -689,9 +689,9 @@ function enqueueAlarmBounded(adapter, state, kind, queue, entry, onDroppedOverfl
 }
 function computeCommittedWatermark(currentCommitted, highestSettled, queue) {
   if (highestSettled === null) {
-    return currentCommitted != null ? currentCommitted : void 0;
+    return currentCommitted ?? void 0;
   }
-  const base = currentCommitted != null ? currentCommitted : 0;
+  const base = currentCommitted ?? 0;
   if (queue.length === 0) {
     return Math.max(base, highestSettled);
   }
@@ -699,7 +699,7 @@ function computeCommittedWatermark(currentCommitted, highestSettled, queue) {
   if (highestSettled < oldestPendingTs) {
     return Math.max(base, highestSettled);
   }
-  return currentCommitted != null ? currentCommitted : void 0;
+  return currentCommitted ?? void 0;
 }
 function scheduleNextRetryTimer(adapter, state, onDue) {
   clearRetryTimer(adapter, state);
@@ -713,25 +713,29 @@ function scheduleNextRetryTimer(adapter, state, onDue) {
   const delayMs = Math.max(50, earliest - Date.now());
   const fire = () => {
     state.retryTimer = void 0;
-    state.retryTimerUsesAdapter = false;
+    if (state.retryFallbackSignal !== null && state.retryFallbackListener !== null) {
+      state.retryFallbackSignal.removeEventListener("abort", state.retryFallbackListener);
+      state.retryFallbackSignal = null;
+      state.retryFallbackListener = null;
+    }
     if (!shuttingDownAdapters.has(adapter) && !state.abortController.signal.aborted && notificationStateByAdapter.get(adapter) === state) {
       onDue();
     }
   };
   if (typeof adapter.setTimeout === "function") {
     const handle = adapter.setTimeout(fire, delayMs);
-    if (handle) {
+    if (handle !== void 0) {
       state.retryTimer = handle;
-      state.retryTimerUsesAdapter = true;
       return;
     }
   }
-  const fallback = global.setTimeout(fire, delayMs);
-  if (typeof fallback === "object" && fallback !== null && typeof fallback.unref === "function") {
-    fallback.unref();
+  const abortSignalWithTimeout = AbortSignal;
+  if (typeof abortSignalWithTimeout.timeout === "function") {
+    const fallbackSignal = abortSignalWithTimeout.timeout(delayMs);
+    state.retryFallbackSignal = fallbackSignal;
+    state.retryFallbackListener = fire;
+    fallbackSignal.addEventListener("abort", fire, { once: true });
   }
-  state.retryTimer = fallback;
-  state.retryTimerUsesAdapter = false;
 }
 async function processAlarmQueuePass(adapter, state, kind, queue, nowMs, hooks) {
   const dueItems = queue.filter((item) => item.nextAttemptAt <= nowMs);
@@ -845,9 +849,8 @@ function triggerDeliveryWorker(adapter) {
         if (hasDueErrors) {
           await processAlarmQueuePass(adapter, state, "error", state.errorQueue, passNow, {
             onSettled: (item) => {
-              var _a;
               state.highestSettledErrorTimestamp = Math.max(
-                (_a = state.highestSettledErrorTimestamp) != null ? _a : 0,
+                state.highestSettledErrorTimestamp ?? 0,
                 item.timestamp
               );
             }
@@ -869,9 +872,8 @@ function triggerDeliveryWorker(adapter) {
               }
             },
             onSettled: (item) => {
-              var _a;
               state.highestSettledOutageTimestamp = Math.max(
-                (_a = state.highestSettledOutageTimestamp) != null ? _a : 0,
+                state.highestSettledOutageTimestamp ?? 0,
                 item.timestamp
               );
             }
@@ -905,7 +907,7 @@ function triggerDeliveryWorker(adapter) {
 }
 function sendTelegramNotification(adapter, message) {
   const state = notificationStateByAdapter.get(adapter);
-  void dispatchNotification(adapter, message, { signal: state == null ? void 0 : state.abortController.signal }).catch((err) => {
+  void dispatchNotification(adapter, message, { signal: state?.abortController.signal }).catch((err) => {
     const msg = err instanceof Error ? err.message : String(err);
     (0, import_logger.writeLog)(`Failed to dispatch notification: ${msg}`, "error", adapter);
   });
@@ -955,7 +957,7 @@ ${history}`;
       msg = "\u2705 *Successful Test*\n\nThis is a generated test message. Communication via Telegram and ioBroker works perfectly! (There are currently no real heat pump errors).";
     }
     const state = notificationStateByAdapter.get(adapter);
-    const dispatchResult = await dispatchNotification(adapter, msg, { signal: state == null ? void 0 : state.abortController.signal });
+    const dispatchResult = await dispatchNotification(adapter, msg, { signal: state?.abortController.signal });
     const issues = [...dispatchResult.unconfirmed, ...dispatchResult.failed];
     if (obj.callback) {
       if (dispatchResult.confirmedLabels.length > 0 && issues.length === 0) {
@@ -994,7 +996,6 @@ ${history}`;
   }
 }
 async function checkAndSendErrorNotifications(adapter, oldFehlerVal, newFehlerVal, options = {}) {
-  var _a;
   if (shuttingDownAdapters.has(adapter)) {
     return;
   }
@@ -1033,7 +1034,7 @@ async function checkAndSendErrorNotifications(adapter, oldFehlerVal, newFehlerVa
       }
       const shouldScanNew = newFehlerVal !== oldFehlerVal || state.errorQueue.length === 0;
       if (shouldScanNew && newList.length > 0) {
-        const baseline = Math.max((_a = adapter.lastKnownErrorTimestamp) != null ? _a : 0, state.errorBaselineTimestamp);
+        const baseline = Math.max(adapter.lastKnownErrorTimestamp ?? 0, state.errorBaselineTimestamp);
         const newEntries = newList.filter((entry) => {
           if (!entry || typeof entry.timestamp !== "number" || !Number.isFinite(entry.timestamp) || entry.code === 0) {
             return false;
@@ -1056,9 +1057,8 @@ An error was registered on the heat pump:
 *Date:* ${entry.datum}`;
           const pending = createPendingAlarm(eventKey, ts, msg, configuredChannels, false);
           enqueueAlarmBounded(adapter, state, "error", state.errorQueue, pending, (droppedTs) => {
-            var _a2;
             state.highestSettledErrorTimestamp = Math.max(
-              (_a2 = state.highestSettledErrorTimestamp) != null ? _a2 : 0,
+              state.highestSettledErrorTimestamp ?? 0,
               droppedTs
             );
           });
@@ -1075,7 +1075,6 @@ An error was registered on the heat pump:
   }
 }
 async function checkAndSendOutageNotifications(adapter, oldOutageVal, newOutageVal, options = {}) {
-  var _a, _b, _c;
   if (shuttingDownAdapters.has(adapter)) {
     return;
   }
@@ -1114,7 +1113,7 @@ async function checkAndSendOutageNotifications(adapter, oldOutageVal, newOutageV
       }
       const shouldScanNew = newOutageVal !== oldOutageVal || state.outageQueue.length === 0;
       if (shouldScanNew && newList.length > 0) {
-        const baseline = Math.max((_a = adapter.lastKnownOutageTimestamp) != null ? _a : 0, state.outageBaselineTimestamp);
+        const baseline = Math.max(adapter.lastKnownOutageTimestamp ?? 0, state.outageBaselineTimestamp);
         const newEntries = newList.filter((entry) => {
           if (!entry || typeof entry.timestamp !== "number" || !Number.isFinite(entry.timestamp)) {
             return false;
@@ -1133,12 +1132,12 @@ async function checkAndSendOutageNotifications(adapter, oldOutageVal, newOutageV
           const isFlowIssue = entry.code === 11 || entry.code === 18 || descLower.includes("durchfluss") || descLower.includes("flow");
           const isMalfunction = entry.code === 0 || entry.code === 1 || descLower.includes("st\xF6rung") || descLower.includes("stoerung") || descLower.includes("fault");
           if (!isFlowIssue && !isMalfunction) {
-            state.highestSettledOutageTimestamp = Math.max((_b = state.highestSettledOutageTimestamp) != null ? _b : 0, ts);
+            state.highestSettledOutageTimestamp = Math.max(state.highestSettledOutageTimestamp ?? 0, ts);
             continue;
           }
           const now = Date.now();
           if (!isMalfunction && adapter.lastFlowNotificationTime && now - adapter.lastFlowNotificationTime < FLOW_COOLDOWN_MS) {
-            state.highestSettledOutageTimestamp = Math.max((_c = state.highestSettledOutageTimestamp) != null ? _c : 0, ts);
+            state.highestSettledOutageTimestamp = Math.max(state.highestSettledOutageTimestamp ?? 0, ts);
             (0, import_logger.writeLog)(
               "Outage registered, but notification skipped due to 60-minute cooldown spam protection.",
               "info",
@@ -1163,9 +1162,8 @@ Die W\xE4rmepumpe hat sich wegen geringem Durchfluss abgeschaltet:
 _Hinweis: Die Anlage versucht meist einen Neustart. Bitte Heizkreis-Druck und Stellventile pr\xFCfen._`;
           const pending = createPendingAlarm(eventKey, ts, msg, configuredChannels, !isMalfunction);
           enqueueAlarmBounded(adapter, state, "outage", state.outageQueue, pending, (droppedTs) => {
-            var _a2;
             state.highestSettledOutageTimestamp = Math.max(
-              (_a2 = state.highestSettledOutageTimestamp) != null ? _a2 : 0,
+              state.highestSettledOutageTimestamp ?? 0,
               droppedTs
             );
           });
@@ -1194,7 +1192,7 @@ async function sendUpdateNotification(adapter, message, channels) {
     category: "lwpSystem",
     allowBell: config.update_check_notification === true,
     allowTelegram: config.update_check_telegram === true,
-    signal: state == null ? void 0 : state.abortController.signal
+    signal: state?.abortController.signal
   });
 }
 // Annotate the CommonJS export names for ESM import in node:

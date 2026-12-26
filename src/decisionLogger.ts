@@ -381,15 +381,17 @@ function recordDedupeKeyWithHardCap(map: Map<string, number>, key: string, now: 
 }
 
 /**
- * Begrenzt einen asynchronen Datenbank-Schreibaufruf durch Timeout und Shutdown-AbortSignal,
- * damit ein hängender DB-Promise weder Aktions-Handler noch Shutdown unbegrenzt blockiert.
+ * Begrenzt einen asynchronen Datenbank-Schreibaufruf durch ioBroker-Timeout (`adapter.setTimeout`)
+ * und Shutdown-AbortSignal, damit ein hängender DB-Promise weder Aktions-Handler noch Shutdown unbegrenzt blockiert.
  *
+ * @param adapter - Die aktuelle Adapter-Instanz (für ioBroker-Timerverwaltung).
  * @param operation - Der auszuführende DB-Schreib-Promise.
  * @param timeoutMs - Maximale Wartezeit in Millisekunden.
  * @param signal - AbortSignal für sofortigen Abbruch bei Shutdown.
  * @returns Ausgang des Wartens (`completed`, `timeout`, `aborted` oder `error`).
  */
 async function raceWriteWithTimeoutAndAbort(
+	adapter: LuxtronikAdapter,
 	operation: Promise<unknown>,
 	timeoutMs: number,
 	signal: AbortSignal,
@@ -401,10 +403,15 @@ async function raceWriteWithTimeoutAndAbort(
 
 	const safeTimeoutMs =
 		Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.round(timeoutMs) : DEFAULT_DECISION_WRITE_TIMEOUT_MS;
+	const abortSignalWithTimeout = AbortSignal as typeof AbortSignal & {
+		timeout?: (milliseconds: number) => AbortSignal;
+	};
 
 	return await new Promise(resolve => {
 		let settled = false;
-		let timer: ReturnType<typeof setTimeout> | null = null;
+		let timer: ioBroker.Timeout | undefined;
+		let fallbackTimeoutSignal: AbortSignal | null = null;
+		let onFallbackTimeout: (() => void) | null = null;
 		let onAbort: (() => void) | null = null;
 
 		const finish = (result: {
@@ -415,9 +422,14 @@ async function raceWriteWithTimeoutAndAbort(
 				return;
 			}
 			settled = true;
-			if (timer !== null) {
-				clearTimeout(timer);
-				timer = null;
+			if (timer !== undefined && typeof adapter.clearTimeout === 'function') {
+				adapter.clearTimeout(timer);
+				timer = undefined;
+			}
+			if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+				fallbackTimeoutSignal.removeEventListener('abort', onFallbackTimeout);
+				fallbackTimeoutSignal = null;
+				onFallbackTimeout = null;
 			}
 			if (onAbort !== null) {
 				signal.removeEventListener('abort', onAbort);
@@ -432,15 +444,16 @@ async function raceWriteWithTimeoutAndAbort(
 
 		signal.addEventListener('abort', onAbort, { once: true });
 
-		timer = setTimeout(() => {
-			finish({ status: 'timeout' });
-		}, safeTimeoutMs);
-		if (
-			typeof timer === 'object' &&
-			timer !== null &&
-			typeof (timer as { unref?: () => void }).unref === 'function'
-		) {
-			(timer as { unref: () => void }).unref();
+		if (typeof adapter.setTimeout === 'function') {
+			timer = adapter.setTimeout(() => {
+				finish({ status: 'timeout' });
+			}, safeTimeoutMs);
+		} else if (typeof abortSignalWithTimeout.timeout === 'function') {
+			fallbackTimeoutSignal = abortSignalWithTimeout.timeout(safeTimeoutMs);
+			onFallbackTimeout = (): void => {
+				finish({ status: 'timeout' });
+			};
+			fallbackTimeoutSignal.addEventListener('abort', onFallbackTimeout, { once: true });
 		}
 
 		operation.then(
@@ -492,7 +505,12 @@ async function flushDecisionLog(
 					const writePromise = Promise.resolve(
 						adapter.setStateChangedAsync(dp, { val: serialized, ack: true }),
 					);
-					const outcome = await raceWriteWithTimeoutAndAbort(writePromise, writeTimeoutMs, controller.signal);
+					const outcome = await raceWriteWithTimeoutAndAbort(
+						adapter,
+						writePromise,
+						writeTimeoutMs,
+						controller.signal,
+					);
 
 					if (outcome.status === 'error') {
 						writeLog(

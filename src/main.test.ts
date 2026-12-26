@@ -45,6 +45,7 @@ import {
 } from './rawFunctions';
 import { buildGeneratedJsonConfig, validateGeneratedConfigConsistency } from './scripts/generateConfig';
 import { DYNAMIC_STATE_SCHEMA, getDpPath, STATE_MAPPING } from './stateMapping';
+import { collectStateUsages } from './stateUsages';
 import type { LuxtronikAdapter } from './types';
 import { checkFirmwareUpdate } from './updateManager';
 import { calculateTotalEnergy, updateCustomStates, updateStatusStrings } from './virtualStates';
@@ -56,6 +57,7 @@ import {
 	stopZipAndDeaeration,
 } from './zipManager';
 
+/** Steuerungs- und Inspektions-Container für deterministische Mock-Adapter-Instanzen in Tests. */
 interface MockAdapterControls {
 	adapter: LuxtronikAdapter;
 	states: Map<string, ioBroker.State>;
@@ -677,6 +679,87 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			assert.equal(badResult.ok, false);
 			assert.ok(badResult.errors.some(e => e.code === 'MODBUS_ONLY_WITH_NATIVE_ID'));
 			assert.ok(badResult.summaryByCategory.dangerous_write_path >= 1);
+		});
+	});
+
+	describe('stateUsages.ts — Admin getStateUsages foreign datapoint reporting', () => {
+		it('reports configured foreign datapoints across COP, PV, ZIP and heating circuits with active flags', () => {
+			const { adapter } = registerMock({
+				language: 'de',
+				operation_mode: 'native',
+				cop_calculation_active: true,
+				cop_source_power: 'external',
+				cop_oid_power_total: 'shelly.0.wp_energy',
+				cop_source_thermal: 'internal',
+				cop_oid_thermal_total: 'wmz.0.heat_total',
+				cop_cost_active: true,
+				cop_price_source: 'external',
+				cop_price_oid: 'tibber.0.price',
+				pv_active: true,
+				pv_feed_in_dp: 'e3dc.0.grid',
+				pv_grid_import_dp: 'e3dc.0.grid_import',
+				pv_battery_active: false,
+				pv_battery_dp: 'e3dc.0.battery',
+				pv_wp_power_active: true,
+				pv_wp_power_dp: 'shelly.0.wp_power',
+				pv_production_dp: 'e3dc.0.production',
+				zip_optimierung_aktiv: true,
+				zip_control_mode: 'actor',
+				actors: [{ name: 'Bad', zip_external_relay_id: 'shelly.0.zip_relay' }],
+				motion_sensors_aktiv: true,
+				motionSensors: [{ name: 'Flur', oid: 'hm.0.motion_flur' }],
+				heating_circuits_enabled: true,
+				hc_total_flow_dp: 'mqtt.0.total_flow',
+				heating_manifolds: [{ name: 'EG', supplyDp: 'mqtt.0.eg_vl', flowDp: 'mqtt.0.eg_flow' }],
+				heating_circuits: [
+					{ enabled: true, name: 'Wohnzimmer', returnDp: 'mqtt.0.wz_rl', roomTempDp: 'mqtt.0.wz_room' },
+					{ enabled: false, name: 'Gast', returnDp: 'mqtt.0.gast_rl' },
+				],
+			});
+
+			const answer = collectStateUsages(adapter, { lang: 'de' });
+			assert.equal(answer.version, 1);
+
+			const byId = new Map(answer.usages.map(u => [u.id, u]));
+			assert.equal(byId.get('shelly.0.wp_energy')?.active, true);
+			assert.deepEqual(byId.get('shelly.0.wp_energy')?.access, ['read']);
+			assert.equal(byId.get('wmz.0.heat_total')?.active, false);
+			assert.equal(byId.get('tibber.0.price')?.active, true);
+			assert.equal(byId.get('e3dc.0.grid')?.active, true);
+			assert.equal(byId.get('e3dc.0.battery')?.active, false);
+			assert.equal(byId.get('shelly.0.wp_power')?.active, true);
+			assert.equal(byId.get('e3dc.0.production')?.active, true);
+			assert.deepEqual(byId.get('shelly.0.zip_relay')?.access, ['read', 'write']);
+			assert.equal(byId.get('shelly.0.zip_relay')?.active, true);
+			assert.equal(byId.get('hm.0.motion_flur')?.active, true);
+			assert.equal(byId.get('mqtt.0.total_flow')?.active, true);
+			assert.equal(byId.get('mqtt.0.eg_vl')?.active, true);
+			assert.equal(byId.get('mqtt.0.wz_rl')?.active, true);
+			assert.equal(byId.get('mqtt.0.gast_rl')?.active, false);
+			assert.equal(byId.get('e3dc.0.grid')?.link, '#tab-instances/config/system.adapter.luxtronik2-controller.0');
+		});
+
+		it('excludes own adapter states and supports request.ids filtering and English localization', () => {
+			const { adapter } = registerMock({
+				language: 'de',
+				cop_calculation_active: true,
+				cop_source_power: 'external',
+				cop_oid_power_total: 'luxtronik2-controller.0.Information.10_Energy.energy_total',
+				pv_active: true,
+				pv_feed_in_dp: 'e3dc.0.grid',
+				pv_wp_power_dp: 'shelly.0.wp_power',
+			});
+
+			const allEn = collectStateUsages(adapter, { lang: 'en' });
+			assert.equal(
+				allEn.usages.some(u => u.id.startsWith('luxtronik2-controller.0.')),
+				false,
+			);
+			assert.equal(allEn.usages.find(u => u.id === 'e3dc.0.grid')?.where[0], 'PV Surplus');
+
+			const filtered = collectStateUsages(adapter, { ids: ['shelly.0.wp_power'], lang: 'en' });
+			assert.equal(filtered.usages.length, 1);
+			assert.equal(filtered.usages[0].id, 'shelly.0.wp_power');
 		});
 	});
 
@@ -1899,8 +1982,8 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		});
 	});
 
-	describe('main.ts — B01 (no native error_reset), B02 (foreign null to PV), bounds & DTA routing', () => {
-		it('blocks native fallback for error_reset (B01), forwards foreign null to PV (B02), rejects out-of-range values, and routes runDtaBackup', async function (this: {
+	describe('main.ts — B01 (no native error_reset), B02 (foreign null to PV), bounds, DTA & getStateUsages routing', () => {
+		it('blocks native fallback for error_reset (B01), forwards foreign null to PV (B02), rejects out-of-range values, and routes runDtaBackup & getStateUsages', async function (this: {
 			timeout?: (ms: number) => void;
 		}) {
 			this.timeout?.(10000);
@@ -2073,6 +2156,22 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 				assert.equal(sendToResponses.length, 1);
 				assert.equal(sendToResponses[0].command, 'runDtaBackup');
 				assert.match(String((sendToResponses[0].payload as Record<string, unknown>).result), /DTA gespeichert/);
+
+				// 5. getStateUsages mit Callback liefert konfigurierte Fremd-OIDs im v1-Format
+				await instance.onMessage({
+					command: 'getStateUsages',
+					from: 'system.adapter.admin.0',
+					message: { lang: 'de' },
+					callback: 43,
+				});
+				assert.equal(sendToResponses.length, 2);
+				assert.equal(sendToResponses[1].command, 'getStateUsages');
+				const usageAnswer = sendToResponses[1].payload as {
+					version: number;
+					usages: Array<{ id: string; active?: boolean }>;
+				};
+				assert.equal(usageAnswer.version, 1);
+				assert.ok(usageAnswer.usages.some(u => u.id === 'e3dc.0.grid' && u.active === true));
 
 				for (const h of activeTimers) {
 					global.clearTimeout(h);

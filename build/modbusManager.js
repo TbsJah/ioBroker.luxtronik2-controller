@@ -266,7 +266,7 @@ class ModbusManager {
     const exponent = Math.min(this.consecutiveCheckFailures - 1, 5);
     const backoffMs = Math.min(this.maxRecheckBackoffMs, this.baseRecheckBackoffMs * Math.pow(2, exponent));
     this.nextAvailabilityCheckTs = Date.now() + backoffMs;
-    const shouldWarn = logAsWarn != null ? logAsWarn : wasAvailable;
+    const shouldWarn = logAsWarn ?? wasAvailable;
     (0, import_logger.writeLog)(
       `[Modbus] Schnittstelle nicht erreichbar (${reason}). N\xE4chster Verf\xFCgbarkeitstest in ${Math.round(backoffMs / 1e3)}s.`,
       shouldWarn ? "warn" : "debug",
@@ -287,7 +287,7 @@ class ModbusManager {
     void this.publishDiagnostics();
   }
   /**
-   * Begrenzt eine laufende Modbus-Operation zusätzlich mit einer harten Deadline (`unref()`-Timer),
+   * Begrenzt eine laufende Modbus-Operation zusätzlich mit einer harten Deadline über `adapter.setTimeout()`,
    * damit hängende Socket-/Bibliotheks-Promises die serielle Queue nicht dauerhaft blockieren.
    *
    * @param task - Auszuführende Operation.
@@ -297,27 +297,59 @@ class ModbusManager {
    * @returns Ergebnis der Operation.
    */
   async withOperationDeadline(task, client, label, deadlineMs = this.operationDeadlineMs) {
-    let timer = null;
-    try {
-      return await new Promise((resolve, reject) => {
-        timer = setTimeout(() => {
-          try {
-            client.close(() => {
-            });
-          } catch {
-          }
-          reject(new Error(`[Modbus] ${label} exceeded deadline of ${deadlineMs} ms`));
-        }, deadlineMs);
-        if (typeof timer === "object" && timer !== null && typeof timer.unref === "function") {
-          timer.unref();
+    const abortSignalWithTimeout = AbortSignal;
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let timer;
+      let fallbackTimeoutSignal = null;
+      let onFallbackTimeout = null;
+      const cleanup = () => {
+        if (timer !== void 0 && typeof this.adapter.clearTimeout === "function") {
+          this.adapter.clearTimeout(timer);
+          timer = void 0;
         }
-        task().then(resolve, reject);
-      });
-    } finally {
-      if (timer !== null) {
-        clearTimeout(timer);
+        if (fallbackTimeoutSignal !== null && onFallbackTimeout !== null) {
+          fallbackTimeoutSignal.removeEventListener("abort", onFallbackTimeout);
+          fallbackTimeoutSignal = null;
+          onFallbackTimeout = null;
+        }
+      };
+      const settleResolve = (val) => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          resolve(val);
+        }
+      };
+      const settleReject = (err) => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+      const onDeadline = () => {
+        try {
+          client.close(() => {
+          });
+        } catch {
+        }
+        settleReject(new Error(`[Modbus] ${label} exceeded deadline of ${deadlineMs} ms`));
+      };
+      if (typeof this.adapter.setTimeout === "function") {
+        timer = this.adapter.setTimeout(onDeadline, deadlineMs);
       }
-    }
+      if (timer === void 0 && typeof abortSignalWithTimeout.timeout === "function") {
+        fallbackTimeoutSignal = abortSignalWithTimeout.timeout(deadlineMs);
+        onFallbackTimeout = onDeadline;
+        fallbackTimeoutSignal.addEventListener("abort", onFallbackTimeout, { once: true });
+      }
+      try {
+        task().then(settleResolve, settleReject);
+      } catch (err) {
+        settleReject(err);
+      }
+    });
   }
   /**
    * Reiht eine Modbus-Operation in die serielle Warteschlange ein, verfolgt den Rückstau (`queueDepth`)
@@ -414,10 +446,9 @@ class ModbusManager {
    * @returns Rohwert (`0..65535`) oder `undefined`, falls nicht lesbar.
    */
   async tryReadHoldingWireValue(client, register) {
-    var _a;
     try {
       const res = await client.readHoldingRegisters(register, 1);
-      const raw = (_a = res == null ? void 0 : res.data) == null ? void 0 : _a[0];
+      const raw = res?.data?.[0];
       if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 65535) {
         return raw;
       }
