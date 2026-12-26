@@ -7,8 +7,8 @@
 		"de": "Luxtronik PV-Überschuss-Cockpit"
 	},
 	"size": {
-		"width": 560,
-		"height": 470
+		"width": 580,
+		"height": 620
 	},
 	"settings": {
 		"type": "panel",
@@ -70,6 +70,26 @@
 					"de": "Akzentfarbe"
 				}
 			},
+			"layoutMode": {
+				"type": "select",
+				"default": "auto",
+				"options": [
+					{
+						"label": {
+							"en": "Auto (Desktop / Tablet / Mobile)",
+							"de": "Automatisch (Desktop / Tablet / Handy)"
+						},
+						"value": "auto"
+					},
+					{ "label": { "en": "Desktop mode", "de": "Desktop-Modus" }, "value": "desktop" },
+					{ "label": { "en": "Tablet mode", "de": "Tablet-Modus" }, "value": "tablet" },
+					{ "label": { "en": "Mobile mode", "de": "Handy-Modus" }, "value": "mobile" }
+				],
+				"label": {
+					"en": "Responsive layout mode",
+					"de": "Darstellungsmodus (Desktop / Tablet / Handy)"
+				}
+			},
 			"compact": {
 				"type": "checkbox",
 				"default": false,
@@ -92,6 +112,57 @@
 				"label": {
 					"en": "Show DHW & heating offset targets",
 					"de": "Warmwasser- & Heizungs-Offset-Zielwerte anzeigen"
+				}
+			},
+			"showGainAnalytics": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show PV gain & share donut (24h / 7d / 30d)",
+					"de": "PV-Gewinn & Anteil-Diagramm anzeigen (24 h / 7 T / 30 T)"
+				}
+			},
+			"gainDefaultHours": {
+				"type": "select",
+				"default": 24,
+				"options": [
+					{ "label": { "en": "24 hours", "de": "24 Stunden" }, "value": 24 },
+					{ "label": { "en": "7 days", "de": "7 Tage" }, "value": 168 },
+					{ "label": { "en": "30 days", "de": "30 Tage" }, "value": 720 }
+				],
+				"label": {
+					"en": "Default PV gain timeframe",
+					"de": "Standard-Zeitraum für PV-Gewinn"
+				}
+			},
+			"historyInstance": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "History adapter (empty = auto / system default)",
+					"de": "History-Adapter (leer = automatisch / System-Standard)"
+				}
+			},
+			"gridPriceCt": {
+				"type": "number",
+				"default": 32,
+				"min": 0,
+				"max": 150,
+				"step": 0.1,
+				"label": {
+					"en": "Grid electricity price (ct/kWh, 0 = auto / off)",
+					"de": "Strompreis Netzbezug (ct/kWh, 0 = automatisch / aus)"
+				}
+			},
+			"feedInTariffCt": {
+				"type": "number",
+				"default": 8.2,
+				"min": 0,
+				"max": 100,
+				"step": 0.1,
+				"label": {
+					"en": "PV feed-in tariff (ct/kWh)",
+					"de": "PV-Einspeisevergütung (ct/kWh)"
 				}
 			},
 			"showDiagnostics": {
