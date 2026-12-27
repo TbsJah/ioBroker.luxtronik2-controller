@@ -3,8 +3,9 @@
  * <luxtronik-pv-cockpit>
  * V2-Transparenz-Cockpit für PV-Überschusssteuerung auf Basis von `pv_status_json`
  * plus historischer PV-Gewinn- & Anteilsanalyse (SVG-Donut, DTA-Luchs-Stil Zeitraum-Popover,
- * automatische Per-OID-History-Erkennung, Tageslicht-/Autarkie-Balken, COP-Vergleich PV vs. Netz,
- * CO₂-Ersparnis & 4 Gewinn-Kacheln), ein-/ausblendbaren `(i)`-Hinweisen sowie responsivem
+ * automatische Per-OID- & Multi-Bucket-History-Erkennung, automatischem Netz-Vorzeichen-Abgleich,
+ * Tageslicht-/Autarkie-Balken, COP-Vergleich PV vs. Netz, CO₂-Ersparnis, Aktiv/Passiv-Boost-Dauer
+ * & neutraler Batterie-Standby-Anzeige), ein-/ausblendbaren `(i)`-Hinweisen sowie responsivem
  * Desktop-, Tablet- und Handy-Layout für `@iobroker/web-components`.
  */
 import {
@@ -186,6 +187,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		this._gainEnd = 0;
 		this._gainFetchSeq = 0;
 		this._gainLoading = false;
+		this._gainError = '';
 		this._gainData = null;
 		this._selectedSegment = null;
 		this._lastGainPrefix = '';
@@ -200,6 +202,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			this._cachedAdapterPrefix = '';
 			this._cachedAdapterCfg = null;
 			this._gainData = null;
+			this._gainError = '';
 		}
 		super.socket = value;
 		if (this._connected && this._rendered) {
@@ -407,6 +410,19 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			return m > 0 ? `${h} h ${m} min` : `${h} h`;
 		}
 		return `${m} min`;
+	}
+
+	_fmtDurationCompact(ms) {
+		const totalMin = Math.round(Math.max(0, ms) / 60000);
+		if (totalMin <= 0) {
+			return '0m';
+		}
+		const h = Math.floor(totalMin / 60);
+		const m = totalMin % 60;
+		if (h > 0) {
+			return m > 0 ? `${h}h ${m}m` : `${h}h`;
+		}
+		return `${m}m`;
 	}
 
 	_fmtKwh(val) {
@@ -792,7 +808,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				.sort((a, b) => a.ts - b.ts);
 		};
 
-		for (const inst of histInstances) {
+		const fetchFromInstance = async inst => {
 			const query = async opts => {
 				const qOpts = { ...opts };
 				if (inst) {
@@ -851,20 +867,45 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					pts.unshift(before[before.length - 1]);
 				}
 			}
+			return pts;
+		};
 
-			if (pts.length > 0) {
-				const series = [...pts];
-				if (liveRawVal !== null) {
-					const last = series[series.length - 1];
-					if (!last || end >= last.ts) {
-						series.push({ ts: end, val: liveRawVal * factor });
+		const namedInstances = histInstances.filter(Boolean);
+		let merged = [];
+
+		if (namedInstances.length > 0) {
+			const allResults = await Promise.all(namedInstances.map(inst => fetchFromInstance(inst)));
+			if (this._socket !== activeSocket) {
+				return [];
+			}
+			const byTs = new Map();
+			for (const pts of allResults) {
+				for (const pt of pts) {
+					if (!byTs.has(pt.ts)) {
+						byTs.set(pt.ts, pt.val);
 					}
 				}
-				return series;
+			}
+			merged = Array.from(byTs.entries())
+				.map(([ts, val]) => ({ ts, val }))
+				.sort((a, b) => a.ts - b.ts);
+		}
+
+		if (merged.length === 0 && histInstances.includes('')) {
+			merged = await fetchFromInstance('');
+			if (this._socket !== activeSocket) {
+				return [];
 			}
 		}
 
-		return [];
+		if (merged.length > 0 && liveRawVal !== null) {
+			const last = merged[merged.length - 1];
+			if (!last || end >= last.ts) {
+				merged.push({ ts: end, val: liveRawVal * factor });
+			}
+		}
+
+		return merged;
 	}
 
 	_overlapMs(aStart, aEnd, intervals) {
@@ -1208,289 +1249,344 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		this._gainStart = start;
 		this._gainEnd = end;
 		this._gainLoading = true;
+		this._gainError = '';
 		this._syncGainRangePicker();
 		this._renderGainSection();
 
-		const adapterCfg = await this._loadAdapterConfig(prefix, activeSocket);
-		if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
-			return;
-		}
+		try {
+			const adapterCfg = await this._loadAdapterConfig(prefix, activeSocket);
+			if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
+				return;
+			}
 
-		const explicitHist = String(this._settings?.historyInstance || '').trim();
-		const boostOid = `${prefix}.Information.17_PV_Surplus.pv_boost_active`;
-		const vd1Oid = `${prefix}.Information.03_Outputs.VD1out`;
-		const thermalOid = adapterCfg.extThermalOid || `${prefix}.${DEFAULT_THERMAL_RELATIVE}`;
-		const energyOid = adapterCfg.extPowerOid || `${prefix}.${DEFAULT_ENERGY_RELATIVE}`;
-		const fallbackThermalOid = adapterCfg.extThermalOid ? `${prefix}.${DEFAULT_THERMAL_RELATIVE}` : '';
-		const fallbackEnergyOid = adapterCfg.extPowerOid ? `${prefix}.${DEFAULT_ENERGY_RELATIVE}` : '';
+			const explicitHist = String(this._settings?.historyInstance || '').trim();
+			const boostOid = `${prefix}.Information.17_PV_Surplus.pv_boost_active`;
+			const vd1Oid = `${prefix}.Information.03_Outputs.VD1out`;
+			const thermalOid = adapterCfg.extThermalOid || `${prefix}.${DEFAULT_THERMAL_RELATIVE}`;
+			const energyOid = adapterCfg.extPowerOid || `${prefix}.${DEFAULT_ENERGY_RELATIVE}`;
+			const fallbackThermalOid = adapterCfg.extThermalOid ? `${prefix}.${DEFAULT_THERMAL_RELATIVE}` : '';
+			const fallbackEnergyOid = adapterCfg.extPowerOid ? `${prefix}.${DEFAULT_ENERGY_RELATIVE}` : '';
 
-		const [boostMeta, vd1Meta, thermalMeta, energyMeta, gridMeta, gridImpMeta, prodMeta] = await Promise.all([
-			this._getOidHistoryMeta(boostOid, activeSocket),
-			this._getOidHistoryMeta(vd1Oid, activeSocket),
-			this._getOidHistoryMeta(thermalOid, activeSocket),
-			this._getOidHistoryMeta(energyOid, activeSocket),
-			adapterCfg.gridFeedInOid
-				? this._getOidHistoryMeta(adapterCfg.gridFeedInOid, activeSocket)
-				: Promise.resolve({ unit: '', historyInstances: [] }),
-			adapterCfg.gridSeparateImport && adapterCfg.gridImportOid
-				? this._getOidHistoryMeta(adapterCfg.gridImportOid, activeSocket)
-				: Promise.resolve({ unit: '', historyInstances: [] }),
-			adapterCfg.pvProdOid
-				? this._getOidHistoryMeta(adapterCfg.pvProdOid, activeSocket)
-				: Promise.resolve({ unit: '', historyInstances: [] }),
-		]);
-
-		if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
-			return;
-		}
-
-		const connState = this._getBoolTriState('connected', { staleAfterSec: 0 });
-		const allowLive = isLive && connState !== false;
-		const liveBoost = allowLive ? this._getBoolTriState('boostActive', { staleAfterSec: 0 }) : null;
-
-		const [liveThermalRaw, liveEnergyRaw, liveGridRaw] = await Promise.all([
-			allowLive ? this._readLiveNumericVal(thermalOid, 'thermalTotal', activeSocket) : Promise.resolve(null),
-			allowLive ? this._readLiveNumericVal(energyOid, 'energyTotal', activeSocket) : Promise.resolve(null),
-			adapterCfg.gridFeedInOid && !adapterCfg.gridSeparateImport
-				? this._readLiveNumericVal(adapterCfg.gridFeedInOid, null, activeSocket)
-				: Promise.resolve(null),
-		]);
-
-		if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
-			return;
-		}
-
-		// Automatisches Vorzeichen-Matching gegen pv_status_json.surplus.netGridW
-		const rawGridUnitFactor = unitToWattsFactor(gridMeta.unit, adapterCfg.gridFeedInUnit);
-		let effectiveInverted = adapterCfg.gridInverted;
-		const snapNetGridW = this._toNum(this._lastSnapshot?.surplus?.netGridW);
-		if (
-			!adapterCfg.gridSeparateImport &&
-			liveGridRaw !== null &&
-			snapNetGridW !== null &&
-			Math.abs(liveGridRaw * rawGridUnitFactor) >= 30 &&
-			Math.abs(snapNetGridW) >= 30
-		) {
-			effectiveInverted = liveGridRaw * rawGridUnitFactor * snapNetGridW < 0;
-		}
-
-		const boostCands = this._buildHistoryCandidatesFromMeta(
-			explicitHist,
-			boostMeta,
-			adapterCfg.historyInstance,
-			false,
-		);
-		const vd1Cands = this._buildHistoryCandidatesFromMeta(explicitHist, vd1Meta, adapterCfg.historyInstance, false);
-		const thermalCands = this._buildHistoryCandidatesFromMeta(
-			explicitHist,
-			thermalMeta,
-			adapterCfg.historyInstance,
-			false,
-		);
-		const energyCands = this._buildHistoryCandidatesFromMeta(
-			explicitHist,
-			energyMeta,
-			adapterCfg.historyInstance,
-			false,
-		);
-		const gridCands = this._buildHistoryCandidatesFromMeta(
-			explicitHist,
-			gridMeta,
-			adapterCfg.historyInstance,
-			true,
-		);
-		const gridImpCands = this._buildHistoryCandidatesFromMeta(
-			explicitHist,
-			gridImpMeta,
-			adapterCfg.historyInstance,
-			true,
-		);
-		const prodCands = this._buildHistoryCandidatesFromMeta(
-			explicitHist,
-			prodMeta,
-			adapterCfg.historyInstance,
-			true,
-		);
-
-		const gridFactor = rawGridUnitFactor * (effectiveInverted ? -1 : 1);
-		const gridImpFactor = unitToWattsFactor(gridImpMeta.unit, adapterCfg.gridImportUnit);
-		const prodFactor = unitToWattsFactor(prodMeta.unit, adapterCfg.pvProdUnit);
-
-		const [boostRes, vd1Res, thermalPtsPrimary, energyPtsPrimary, gridPts, gridImportPts, prodPts] =
-			await Promise.all([
-				this._queryBoolIntervals(boostOid, start, end, boostCands, activeSocket, liveBoost),
-				this._queryBoolIntervals(vd1Oid, start, end, vd1Cands, activeSocket, null),
-				this._queryNumericSeries(
-					thermalOid,
-					start,
-					end,
-					thermalCands,
-					activeSocket,
-					unitToKwhFactor(thermalMeta.unit),
-					aggCount,
-					liveThermalRaw,
-				),
-				this._queryNumericSeries(
-					energyOid,
-					start,
-					end,
-					energyCands,
-					activeSocket,
-					unitToKwhFactor(energyMeta.unit),
-					aggCount,
-					liveEnergyRaw,
-				),
-				gridCands.length > 0
-					? this._queryNumericSeries(
-							adapterCfg.gridFeedInOid,
-							start,
-							end,
-							gridCands,
-							activeSocket,
-							gridFactor,
-							aggCount,
-							null,
-						)
-					: Promise.resolve([]),
-				gridImpCands.length > 0
-					? this._queryNumericSeries(
-							adapterCfg.gridImportOid,
-							start,
-							end,
-							gridImpCands,
-							activeSocket,
-							gridImpFactor,
-							aggCount,
-							null,
-						)
-					: Promise.resolve([]),
-				prodCands.length > 0
-					? this._queryNumericSeries(
-							adapterCfg.pvProdOid,
-							start,
-							end,
-							prodCands,
-							activeSocket,
-							prodFactor,
-							aggCount,
-							null,
-						)
-					: Promise.resolve([]),
+			const [boostMeta, vd1Meta, thermalMeta, energyMeta, gridMeta, gridImpMeta, prodMeta] = await Promise.all([
+				this._getOidHistoryMeta(boostOid, activeSocket),
+				this._getOidHistoryMeta(vd1Oid, activeSocket),
+				this._getOidHistoryMeta(thermalOid, activeSocket),
+				this._getOidHistoryMeta(energyOid, activeSocket),
+				adapterCfg.gridFeedInOid
+					? this._getOidHistoryMeta(adapterCfg.gridFeedInOid, activeSocket)
+					: Promise.resolve({ unit: '', historyInstances: [] }),
+				adapterCfg.gridSeparateImport && adapterCfg.gridImportOid
+					? this._getOidHistoryMeta(adapterCfg.gridImportOid, activeSocket)
+					: Promise.resolve({ unit: '', historyInstances: [] }),
+				adapterCfg.pvProdOid
+					? this._getOidHistoryMeta(adapterCfg.pvProdOid, activeSocket)
+					: Promise.resolve({ unit: '', historyInstances: [] }),
 			]);
 
-		if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
-			return;
-		}
+			if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
+				return;
+			}
 
-		let thermalPts = thermalPtsPrimary;
-		if (thermalPts.length < 2 && fallbackThermalOid) {
-			const fbMeta = await this._getOidHistoryMeta(fallbackThermalOid, activeSocket);
-			const fbCands = this._buildHistoryCandidatesFromMeta(
+			const connState = this._getBoolTriState('connected', { staleAfterSec: 0 });
+			const allowLive = isLive && connState !== false;
+			const liveBoost = allowLive ? this._getBoolTriState('boostActive', { staleAfterSec: 0 }) : null;
+
+			const [liveThermalRaw, liveEnergyRaw, liveGridRaw] = await Promise.all([
+				allowLive ? this._readLiveNumericVal(thermalOid, 'thermalTotal', activeSocket) : Promise.resolve(null),
+				allowLive ? this._readLiveNumericVal(energyOid, 'energyTotal', activeSocket) : Promise.resolve(null),
+				adapterCfg.gridFeedInOid && !adapterCfg.gridSeparateImport
+					? this._readLiveNumericVal(adapterCfg.gridFeedInOid, null, activeSocket)
+					: Promise.resolve(null),
+			]);
+
+			if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
+				return;
+			}
+
+			// Automatisches Vorzeichen-Matching gegen pv_status_json.surplus.netGridW (auch beim Kaltstart)
+			const rawGridUnitFactor = unitToWattsFactor(gridMeta.unit, adapterCfg.gridFeedInUnit);
+			let effectiveInverted = adapterCfg.gridInverted;
+			let snapNetGridW = this._toNum(this._lastSnapshot?.surplus?.netGridW);
+			if (
+				snapNetGridW === null &&
+				!adapterCfg.gridSeparateImport &&
+				typeof activeSocket?.getState === 'function'
+			) {
+				try {
+					const stSnap = await activeSocket.getState(`${prefix}.${this.constructor.stateMap.statusJson}`);
+					const parsedSnap = this._parseJson(stSnap?.val, null);
+					snapNetGridW = this._toNum(parsedSnap?.surplus?.netGridW);
+				} catch {
+					/* optional */
+				}
+			}
+			if (
+				!adapterCfg.gridSeparateImport &&
+				liveGridRaw !== null &&
+				snapNetGridW !== null &&
+				Math.abs(liveGridRaw * rawGridUnitFactor) >= 30 &&
+				Math.abs(snapNetGridW) >= 30
+			) {
+				effectiveInverted = liveGridRaw * rawGridUnitFactor * snapNetGridW < 0;
+			}
+
+			const boostCands = this._buildHistoryCandidatesFromMeta(
 				explicitHist,
-				fbMeta,
+				boostMeta,
 				adapterCfg.historyInstance,
 				false,
 			);
-			const fbLive = allowLive ? this._getConfirmedNum('thermalTotal', { staleAfterSec: 0 }) : null;
-			thermalPts = await this._queryNumericSeries(
-				fallbackThermalOid,
-				start,
-				end,
-				fbCands,
-				activeSocket,
-				unitToKwhFactor(fbMeta.unit),
-				aggCount,
-				fbLive,
-			);
-		}
-
-		let energyPts = energyPtsPrimary;
-		if (energyPts.length < 2 && fallbackEnergyOid) {
-			const fbMeta = await this._getOidHistoryMeta(fallbackEnergyOid, activeSocket);
-			const fbCands = this._buildHistoryCandidatesFromMeta(
+			const vd1Cands = this._buildHistoryCandidatesFromMeta(
 				explicitHist,
-				fbMeta,
+				vd1Meta,
 				adapterCfg.historyInstance,
 				false,
 			);
-			const fbLive = allowLive ? this._getConfirmedNum('energyTotal', { staleAfterSec: 0 }) : null;
-			energyPts = await this._queryNumericSeries(
-				fallbackEnergyOid,
+			const thermalCands = this._buildHistoryCandidatesFromMeta(
+				explicitHist,
+				thermalMeta,
+				adapterCfg.historyInstance,
+				false,
+			);
+			const energyCands = this._buildHistoryCandidatesFromMeta(
+				explicitHist,
+				energyMeta,
+				adapterCfg.historyInstance,
+				false,
+			);
+			const gridCands = this._buildHistoryCandidatesFromMeta(
+				explicitHist,
+				gridMeta,
+				adapterCfg.historyInstance,
+				true,
+			);
+			const gridImpCands = this._buildHistoryCandidatesFromMeta(
+				explicitHist,
+				gridImpMeta,
+				adapterCfg.historyInstance,
+				true,
+			);
+			const prodCands = this._buildHistoryCandidatesFromMeta(
+				explicitHist,
+				prodMeta,
+				adapterCfg.historyInstance,
+				true,
+			);
+
+			const gridFactor = rawGridUnitFactor * (effectiveInverted ? -1 : 1);
+			const gridImpFactor = unitToWattsFactor(gridImpMeta.unit, adapterCfg.gridImportUnit);
+			const prodFactor = unitToWattsFactor(prodMeta.unit, adapterCfg.pvProdUnit);
+
+			const [boostRes, vd1Res, thermalPtsPrimary, energyPtsPrimary, gridPts, gridImportPts, prodPts] =
+				await Promise.all([
+					this._queryBoolIntervals(boostOid, start, end, boostCands, activeSocket, liveBoost),
+					this._queryBoolIntervals(vd1Oid, start, end, vd1Cands, activeSocket, null),
+					this._queryNumericSeries(
+						thermalOid,
+						start,
+						end,
+						thermalCands,
+						activeSocket,
+						unitToKwhFactor(thermalMeta.unit),
+						aggCount,
+						liveThermalRaw,
+					),
+					this._queryNumericSeries(
+						energyOid,
+						start,
+						end,
+						energyCands,
+						activeSocket,
+						unitToKwhFactor(energyMeta.unit),
+						aggCount,
+						liveEnergyRaw,
+					),
+					gridCands.length > 0
+						? this._queryNumericSeries(
+								adapterCfg.gridFeedInOid,
+								start,
+								end,
+								gridCands,
+								activeSocket,
+								gridFactor,
+								aggCount,
+								null,
+							)
+						: Promise.resolve([]),
+					gridImpCands.length > 0
+						? this._queryNumericSeries(
+								adapterCfg.gridImportOid,
+								start,
+								end,
+								gridImpCands,
+								activeSocket,
+								gridImpFactor,
+								aggCount,
+								null,
+							)
+						: Promise.resolve([]),
+					prodCands.length > 0
+						? this._queryNumericSeries(
+								adapterCfg.pvProdOid,
+								start,
+								end,
+								prodCands,
+								activeSocket,
+								prodFactor,
+								aggCount,
+								null,
+							)
+						: Promise.resolve([]),
+				]);
+
+			if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
+				return;
+			}
+
+			let thermalPts = thermalPtsPrimary;
+			if (thermalPts.length < 2 && fallbackThermalOid) {
+				const fbMeta = await this._getOidHistoryMeta(fallbackThermalOid, activeSocket);
+				const fbCands = this._buildHistoryCandidatesFromMeta(
+					explicitHist,
+					fbMeta,
+					adapterCfg.historyInstance,
+					false,
+				);
+				const fbLive = allowLive ? this._getConfirmedNum('thermalTotal', { staleAfterSec: 0 }) : null;
+				thermalPts = await this._queryNumericSeries(
+					fallbackThermalOid,
+					start,
+					end,
+					fbCands,
+					activeSocket,
+					unitToKwhFactor(fbMeta.unit),
+					aggCount,
+					fbLive,
+				);
+			}
+
+			let energyPts = energyPtsPrimary;
+			if (energyPts.length < 2 && fallbackEnergyOid) {
+				const fbMeta = await this._getOidHistoryMeta(fallbackEnergyOid, activeSocket);
+				const fbCands = this._buildHistoryCandidatesFromMeta(
+					explicitHist,
+					fbMeta,
+					adapterCfg.historyInstance,
+					false,
+				);
+				const fbLive = allowLive ? this._getConfirmedNum('energyTotal', { staleAfterSec: 0 }) : null;
+				energyPts = await this._queryNumericSeries(
+					fallbackEnergyOid,
+					start,
+					end,
+					fbCands,
+					activeSocket,
+					unitToKwhFactor(fbMeta.unit),
+					aggCount,
+					fbLive,
+				);
+			}
+
+			if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
+				return;
+			}
+
+			const energySplit = this._splitCounterEnergy(
+				energyPts,
 				start,
 				end,
-				fbCands,
-				activeSocket,
-				unitToKwhFactor(fbMeta.unit),
-				aggCount,
-				fbLive,
+				boostRes.intervals,
+				vd1Res.intervals,
+				gridPts,
+				gridImportPts,
+				prodPts,
+				adapterCfg.gridSeparateImport,
+				true,
+				maxGapMs,
 			);
+			const fallbackWpW =
+				energySplit && energySplit.total > 0 && vd1Res.activeMs > 0
+					? (energySplit.total * 3600000 * 1000) / vd1Res.activeMs
+					: null;
+			const thermalSplit = this._splitCounterEnergy(
+				thermalPts,
+				start,
+				end,
+				boostRes.intervals,
+				vd1Res.intervals,
+				gridPts,
+				gridImportPts,
+				prodPts,
+				adapterCfg.gridSeparateImport,
+				false,
+				maxGapMs,
+				fallbackWpW,
+			);
+			const runtimeSplit = this._splitRuntime(
+				vd1Res.intervals,
+				boostRes.intervals,
+				gridPts,
+				gridImportPts,
+				prodPts,
+				adapterCfg.gridSeparateImport,
+				maxGapMs,
+				fallbackWpW,
+			);
+
+			let boostRunningMs = 0;
+			if (vd1Res.hasHistory && boostRes.intervals.length > 0) {
+				for (const iv of boostRes.intervals) {
+					boostRunningMs += this._overlapMs(iv.start, iv.end, vd1Res.intervals);
+				}
+			}
+			boostRunningMs = Math.min(boostRes.activeMs, boostRunningMs);
+			const boostPassiveMs = Math.max(0, boostRes.activeMs - boostRunningMs);
+
+			const maxValOf = pts => {
+				if (!pts || pts.length === 0) {
+					return null;
+				}
+				let m = -Infinity;
+				for (const p of pts) {
+					if (p.val > m) {
+						m = p.val;
+					}
+				}
+				return Number.isFinite(m) ? m : null;
+			};
+
+			this._gainData = {
+				spanMs,
+				thermalSplit,
+				energySplit,
+				runtimeSplit,
+				boostActivations: boostRes.activations,
+				boostActiveMs: boostRes.activeMs,
+				boostRunningMs,
+				boostPassiveMs,
+				hasBoostHistory: boostRes.hasHistory,
+				hasVd1History: vd1Res.hasHistory,
+				hasDirectSolarDetection: gridPts.length >= 2 || prodPts.length >= 2,
+				gridPtsCount: gridPts.length,
+				prodPtsCount: prodPts.length,
+				gridMaxW: maxValOf(gridPts),
+				prodMaxW: maxValOf(prodPts),
+				gridSignInverted: effectiveInverted,
+				adapterGridPriceCt: adapterCfg.adapterGridPriceCt,
+				adapterFeedInCt: adapterCfg.adapterFeedInCt,
+			};
+		} catch (err) {
+			if (seq === this._gainFetchSeq) {
+				this._gainError =
+					err && typeof err.message === 'string' ? err.message : 'Fehler beim Laden der PV-Historie';
+			}
+		} finally {
+			if (this._connected && seq === this._gainFetchSeq) {
+				this._gainLoading = false;
+				this._syncGainRangePicker();
+				this._renderGainSection();
+			}
 		}
-
-		if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
-			return;
-		}
-
-		const energySplit = this._splitCounterEnergy(
-			energyPts,
-			start,
-			end,
-			boostRes.intervals,
-			vd1Res.intervals,
-			gridPts,
-			gridImportPts,
-			prodPts,
-			adapterCfg.gridSeparateImport,
-			true,
-			maxGapMs,
-		);
-		const fallbackWpW =
-			energySplit && energySplit.total > 0 && vd1Res.activeMs > 0
-				? (energySplit.total * 3600000 * 1000) / vd1Res.activeMs
-				: null;
-		const thermalSplit = this._splitCounterEnergy(
-			thermalPts,
-			start,
-			end,
-			boostRes.intervals,
-			vd1Res.intervals,
-			gridPts,
-			gridImportPts,
-			prodPts,
-			adapterCfg.gridSeparateImport,
-			false,
-			maxGapMs,
-			fallbackWpW,
-		);
-		const runtimeSplit = this._splitRuntime(
-			vd1Res.intervals,
-			boostRes.intervals,
-			gridPts,
-			gridImportPts,
-			prodPts,
-			adapterCfg.gridSeparateImport,
-			maxGapMs,
-			fallbackWpW,
-		);
-
-		this._gainData = {
-			spanMs,
-			thermalSplit,
-			energySplit,
-			runtimeSplit,
-			boostActivations: boostRes.activations,
-			boostActiveMs: boostRes.activeMs,
-			hasBoostHistory: boostRes.hasHistory,
-			hasVd1History: vd1Res.hasHistory,
-			hasDirectSolarDetection: gridPts.length >= 2 || prodPts.length >= 2,
-			gridPtsCount: gridPts.length,
-			prodPtsCount: prodPts.length,
-			gridSignInverted: effectiveInverted,
-			adapterGridPriceCt: adapterCfg.adapterGridPriceCt,
-			adapterFeedInCt: adapterCfg.adapterFeedInCt,
-		};
-		this._gainLoading = false;
-		this._syncGainRangePicker();
-		this._renderGainSection();
 	}
 
 	_getTariffInfo() {
@@ -1585,6 +1681,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			r.gainExtras.classList.toggle('hidden', cfg.showCopCo2Extras === false);
 		}
 		if (r.gainInfoBtn) {
+			r.gainInfoBtn.classList.toggle('warn', Boolean(this._gainError));
 			r.gainInfoBtn.setAttribute('aria-expanded', String(this._gainInfoOpen));
 		}
 
@@ -1593,19 +1690,13 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			this._renderDaylightBar(null);
 			if (r.donutPct) {
 				r.donutPct.textContent = '\u2026';
+				r.donutPct.style.color = '';
 			}
 			if (r.donutLbl) {
 				r.donutLbl.textContent = 'lade';
 			}
 			if (r.gainSourceNote) {
-				const basisText =
-					basisType === 'energy'
-						? 'Stromzähler'
-						: basisType === 'thermal'
-							? 'Wärmezähler'
-							: 'Verdichter-Laufzeit';
-				const signText = d.gridSignInverted ? 'invertiert' : 'normal';
-				r.gainSourceNote.textContent = `Donut-Basis: ${basisText} · Direkt-PV-Daten: Netz ${d.gridPtsCount || 0} Pkt. (${signText}), PV-Erzeugung ${d.prodPtsCount || 0} Pkt. · CO₂-Schätzung mit ${luxFmt(CO2_KG_PER_KWH, 2)} kg/kWh.`;
+				r.gainSourceNote.textContent = 'Lade PV-Auswertung aus History …';
 				r.gainSourceNote.classList.toggle('hidden', !this._gainInfoOpen);
 			}
 			return;
@@ -1621,9 +1712,10 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			this._renderDaylightBar(null);
 			if (r.donutPct) {
 				r.donutPct.textContent = '\u2013';
+				r.donutPct.style.color = '';
 			}
 			if (r.donutLbl) {
-				r.donutLbl.textContent = 'keine Daten';
+				r.donutLbl.textContent = this._gainError ? 'Fehler' : 'keine Daten';
 			}
 			if (r.gainLegend) {
 				r.gainLegend.replaceChildren();
@@ -1633,27 +1725,32 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			}
 			if (r.gainCo2Val) {
 				r.gainCo2Val.textContent = '\u2013';
+				r.gainCo2Val.classList.remove('pos');
 			}
 			if (r.gainHeatVal) {
 				r.gainHeatVal.textContent = '\u2013';
+				r.gainHeatVal.classList.remove('pos');
 			}
 			if (r.gainHeatSub) {
 				r.gainHeatSub.textContent = 'keine Zähler-Historie';
 			}
 			if (r.gainElecVal) {
 				r.gainElecVal.textContent = '\u2013';
+				r.gainElecVal.classList.remove('pos');
 			}
 			if (r.gainElecSub) {
 				r.gainElecSub.textContent = 'keine Zähler-Historie';
 			}
 			if (r.gainSaveVal) {
 				r.gainSaveVal.textContent = '\u2013';
+				r.gainSaveVal.classList.remove('pos');
 			}
 			if (r.gainSaveSub) {
 				r.gainSaveSub.textContent = 'History erforderlich';
 			}
 			if (r.gainBoostVal) {
 				r.gainBoostVal.textContent = '\u2013';
+				r.gainBoostVal.classList.remove('pos');
 			}
 			if (r.gainBoostSub) {
 				const lastStr = this._fmtShortLastBoost(
@@ -1662,8 +1759,9 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				r.gainBoostSub.textContent = lastStr ? `Zuletzt: ${lastStr}` : 'keine Boost-Historie';
 			}
 			if (r.gainSourceNote) {
-				r.gainSourceNote.textContent =
-					'Für den PV-Anteil bitte History-Logging in den Adapter-Einstellungen („History- & Bucket-Zuweisung“) aktivieren.';
+				r.gainSourceNote.textContent = this._gainError
+					? `Fehler bei PV-Auswertung: ${this._gainError}`
+					: 'Für den PV-Anteil bitte History-Logging in den Adapter-Einstellungen („History- & Bucket-Zuweisung“) aktivieren.';
 				r.gainSourceNote.classList.toggle('hidden', !this._gainInfoOpen);
 			}
 			return;
@@ -1871,16 +1969,28 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		}
 
 		if (r.gainBoostVal && r.gainBoostSub) {
+			const boostTile = r.gainBoostVal.closest?.('.pv-gain-kpi');
 			if (d.hasBoostHistory) {
 				r.gainBoostVal.textContent = `${d.boostActivations}× · ${this._fmtDurationShort(d.boostActiveMs)}`;
 				r.gainBoostVal.classList.toggle('pos', d.boostActivations > 0);
-				if (d.boostActivations > 0) {
+				if (d.boostActivations > 0 && d.hasVd1History) {
+					r.gainBoostSub.innerHTML = `<span class="pv-boost-act">Aktiv ${this._fmtDurationCompact(d.boostRunningMs)}</span> · Passiv ${this._fmtDurationCompact(d.boostPassiveMs)}`;
+					if (boostTile) {
+						boostTile.title = `PV-Boosts gesamt: ${d.boostActivations}× (${this._fmtDurationShort(d.boostActiveMs)}) · Aktiv (Verdichter EIN): ${this._fmtDurationShort(d.boostRunningMs)} · Passiv (Standby / Ziel erreicht): ${this._fmtDurationShort(d.boostPassiveMs)}`;
+					}
+				} else if (d.boostActivations > 0) {
 					r.gainBoostSub.textContent = `aktiv im ${this._formatGainSpanText(d.spanMs)}-Fenster`;
+					if (boostTile) {
+						boostTile.title = '';
+					}
 				} else {
 					const lastStr = this._fmtShortLastBoost(
 						this._getStateMeta('boostLast', { staleAfterSec: 0 }).confirmedVal,
 					);
 					r.gainBoostSub.textContent = lastStr ? `Zuletzt: ${lastStr}` : 'kein Boost im Fenster';
+					if (boostTile) {
+						boostTile.title = '';
+					}
 				}
 			} else {
 				r.gainBoostVal.textContent = '\u2013';
@@ -1889,6 +1999,9 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					this._getStateMeta('boostLast', { staleAfterSec: 0 }).confirmedVal,
 				);
 				r.gainBoostSub.textContent = lastStr ? `Zuletzt: ${lastStr}` : 'keine Boost-Historie';
+				if (boostTile) {
+					boostTile.title = '';
+				}
 			}
 		}
 
@@ -1899,8 +2012,10 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					: basisType === 'thermal'
 						? 'Wärmezähler'
 						: 'Verdichter-Laufzeit';
-			const solarSource = d.hasDirectSolarDetection ? 'PV-Boost + Netzbilanz' : 'PV-Boost-Status';
-			r.gainSourceNote.textContent = `Donut-Basis: ${basisText} (${solarSource}) · Direkt-PV = normaler Betrieb mit gleichzeitigem Solarstrom · CO₂-Schätzung mit ${luxFmt(CO2_KG_PER_KWH, 2)} kg/kWh (kein geeichter Herkunftsnachweis).`;
+			const signText = d.gridSignInverted ? 'invertiert' : 'normal';
+			const gridPeak = d.gridMaxW !== null ? `, max ${this._fmtPower(d.gridMaxW, true)}` : '';
+			const prodPeak = d.prodMaxW !== null ? ` (max ${luxPower(d.prodMaxW)})` : '';
+			r.gainSourceNote.textContent = `Donut-Basis: ${basisText} · Direkt-PV-Daten: Netz ${d.gridPtsCount || 0} Pkt. (${signText}${gridPeak}), PV-Erzeugung ${d.prodPtsCount || 0} Pkt.${prodPeak} · CO₂-Schätzung mit ${luxFmt(CO2_KG_PER_KWH, 2)} kg/kWh.`;
 			r.gainSourceNote.classList.toggle('hidden', !this._gainInfoOpen);
 		}
 	}
@@ -1950,6 +2065,9 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		}
 		if (r.flowGridSub) {
 			r.flowGridSub.textContent = 'ungültige Bilanz';
+		}
+		if (r.flowBatBox) {
+			r.flowBatBox.title = '';
 		}
 		if (r.flowBatVal) {
 			r.flowBatVal.textContent = '\u2013';
@@ -2479,6 +2597,10 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					overflow: hidden;
 					text-overflow: ellipsis;
 				}
+				.pv-boost-act {
+					color: var(--lux-green);
+					font-weight: 650;
+				}
 
 				.pv-source-note {
 					margin: 0;
@@ -3006,6 +3128,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 		const phase = String(data.phase || 'idle');
 		const baseMeta = PHASE_META[phase] || PHASE_META.idle;
+		const isNightNow = phase === 'blocked_night' || sun.status === 'night' || !this._isDaytimeTs(Date.now());
 
 		const netGridW = this._toNum(s.netGridW);
 		const gridInvalid =
@@ -3033,8 +3156,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		if (r.prodMeta) {
 			r.prodMeta.classList.toggle('hidden', !showProd);
 			if (showProd) {
-				const isNightNow =
-					phase === 'blocked_night' || sun.status === 'night' || !this._isDaytimeTs(Date.now());
 				const prodFresh = !snapshotStale && sens.productionFresh !== false && prodW !== null;
 				r.prodMeta.classList.remove('active', 'warn');
 
@@ -3083,17 +3204,32 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 		const netBatW = this._toNum(s.netBatteryW);
 		const batValid = !snapshotStale && sens.batteryFresh !== false && netBatW !== null;
+		const batStandby =
+			!snapshotStale &&
+			((batValid && Math.abs(netBatW) < 5) ||
+				(sens.batteryFresh === false && (isNightNow || (netBatW !== null && Math.abs(netBatW) < 5))));
 		if (r.flowBatBox && r.flowBatVal && r.flowBatSub) {
 			r.flowBatBox.classList.toggle('hidden', !showBat);
 			if (showBat) {
-				if (batValid && netBatW !== null) {
+				if (batStandby) {
+					r.flowBatVal.textContent = '0 W';
+					r.flowBatVal.className = 'pv-flow-val';
+					r.flowBatSub.textContent = 'Standby (ruhend)';
+					r.flowBatBox.title =
+						sens.batteryFresh === false
+							? 'Batterie auf 0 W (Standby / unverändert seit letztem Update)'
+							: 'Batterie im Standby (0 W)';
+				} else if (batValid && netBatW !== null) {
 					r.flowBatVal.textContent = this._fmtPower(Math.abs(netBatW), false);
 					r.flowBatVal.className = `pv-flow-val ${netBatW >= 0 ? 'pos' : 'neg'}`;
 					r.flowBatSub.textContent = netBatW >= 0 ? 'Ladeleistung' : 'Entladeleistung';
+					r.flowBatBox.title = '';
 				} else {
 					r.flowBatVal.textContent = '\u2013';
 					r.flowBatVal.className = 'pv-flow-val';
 					r.flowBatSub.textContent = sens.batteryFresh === false ? 'Sensor veraltet' : 'kein Messwert';
+					r.flowBatBox.title =
+						sens.batteryFresh === false ? 'Batteriesensor liefert im Betrieb keine aktuellen Werte' : '';
 				}
 			}
 		}
