@@ -8,7 +8,7 @@
 	},
 	"size": {
 		"width": 580,
-		"height": 620
+		"height": 640
 	},
 	"settings": {
 		"type": "panel",
@@ -37,16 +37,31 @@
 						"label": { "en": "Auto (Host / System)", "de": "Automatisch (Dashboard / System)" },
 						"value": "auto"
 					},
-					{ "label": { "en": "Light (V2)", "de": "Hell (V2)" }, "value": "light" },
-					{ "label": { "en": "Dark (V2)", "de": "Dunkel (V2)" }, "value": "dark" },
+					{ "label": { "en": "Light", "de": "Hell" }, "value": "light" },
+					{ "label": { "en": "Dark", "de": "Dark" }, "value": "dark" },
 					{
 						"label": { "en": "Transparent (Host Theme)", "de": "Transparent (Dashboard-Theme)" },
 						"value": "transparent"
-					}
+					},
+					{ "label": { "en": "Lovelace", "de": "Lovelace" }, "value": "lovelace" },
+					{ "label": { "en": "AMOLED", "de": "AMOLED" }, "value": "amoled" },
+					{ "label": { "en": "Glass", "de": "Glass" }, "value": "glass" },
+					{ "label": { "en": "Material 3", "de": "Material 3" }, "value": "material3" },
+					{ "label": { "en": "Material 3 Dark", "de": "Material 3 Dark" }, "value": "material3-dark" },
+					{ "label": { "en": "Frosted Glass", "de": "Frosted Glass" }, "value": "frosted-glass" },
+					{ "label": { "en": "Catppuccin Latte", "de": "Catppuccin Latte" }, "value": "catppuccin-latte" },
+					{ "label": { "en": "Catppuccin Frappé", "de": "Catppuccin Frappé" }, "value": "catppuccin-frappe" },
+					{
+						"label": { "en": "Catppuccin Macchiato", "de": "Catppuccin Macchiato" },
+						"value": "catppuccin-macchiato"
+					},
+					{ "label": { "en": "Catppuccin Mocha", "de": "Catppuccin Mocha" }, "value": "catppuccin-mocha" },
+					{ "label": { "en": "Liquid Glass", "de": "Liquid Glass" }, "value": "liquid-glass" },
+					{ "label": { "en": "Liquid Glass Dark", "de": "Liquid Glass Dark" }, "value": "liquid-glass-dark" }
 				],
 				"label": {
-					"en": "Card design",
-					"de": "Karten-Design"
+					"en": "Card design / theme preset",
+					"de": "Karten-Design / Farbprofil"
 				}
 			},
 			"accentColor": {
@@ -98,12 +113,68 @@
 					"de": "Kompakte Kartenansicht erzwingen"
 				}
 			},
+			"showProduction": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show PV generation pill in header",
+					"de": "PV-Erzeugung oben rechts anzeigen"
+				}
+			},
 			"showPowerFlow": {
 				"type": "checkbox",
 				"default": true,
 				"label": {
 					"en": "Show power tiles (grid, battery, HP compensation)",
 					"de": "Leistungskacheln anzeigen (Netz, Batterie, WP-Kompensation)"
+				}
+			},
+			"showGrid": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show grid tile",
+					"de": "Kachel anzeigen: Netz"
+				}
+			},
+			"showBattery": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show battery tile",
+					"de": "Kachel anzeigen: Batterie"
+				}
+			},
+			"showWpPower": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show HP compensation tile",
+					"de": "Kachel anzeigen: WP-Kompensation"
+				}
+			},
+			"showSurplus": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show decision surplus & countdown",
+					"de": "Regelentscheidung & Timer anzeigen"
+				}
+			},
+			"showThresholds": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show stop/start threshold bar",
+					"de": "Stopp-/Start-Schwellenbalken anzeigen"
+				}
+			},
+			"showExplain": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Enable 'Why?' explanation info icon",
+					"de": "„Warum?“-Erklärung über Info-Icon aktivieren"
 				}
 			},
 			"showTargets": {
@@ -118,8 +189,32 @@
 				"type": "checkbox",
 				"default": true,
 				"label": {
-					"en": "Show PV gain & share donut (24h / 7d / 30d)",
-					"de": "PV-Gewinn & Anteil-Diagramm anzeigen (24 h / 7 T / 30 T)"
+					"en": "Show PV gain & share analytics",
+					"de": "PV-Gewinn & Anteil-Auswertung anzeigen"
+				}
+			},
+			"showDateSelector": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show date & time range picker",
+					"de": "Datums- & Zeitraum-Selektor anzeigen"
+				}
+			},
+			"showDaylightBar": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show daylight window & autarky progress bar",
+					"de": "Tageslicht- & Autarkie-Fortschrittsbalken anzeigen"
+				}
+			},
+			"showCopCo2Extras": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show PV vs. Grid COP comparison & CO₂ savings",
+					"de": "Ø COP-Vergleich (PV vs. Netz) & CO₂-Ersparnis anzeigen"
 				}
 			},
 			"gainDefaultHours": {
@@ -139,8 +234,8 @@
 				"type": "text",
 				"default": "",
 				"label": {
-					"en": "History adapter (empty = auto / system default)",
-					"de": "History-Adapter (leer = automatisch / System-Standard)"
+					"en": "History adapter (empty = auto per data point)",
+					"de": "History-Adapter (leer = automatisch je Datenpunkt)"
 				}
 			},
 			"gridPriceCt": {
@@ -150,8 +245,8 @@
 				"max": 150,
 				"step": 0.1,
 				"label": {
-					"en": "Grid electricity price (ct/kWh, 0 = auto / off)",
-					"de": "Strompreis Netzbezug (ct/kWh, 0 = automatisch / aus)"
+					"en": "Grid electricity price (ct/kWh, 0 = auto from adapter / off)",
+					"de": "Strompreis Netzbezug (ct/kWh, 0 = automatisch aus Adapter / aus)"
 				}
 			},
 			"feedInTariffCt": {
@@ -169,8 +264,8 @@
 				"type": "checkbox",
 				"default": true,
 				"label": {
-					"en": "Show sensor freshness & daylight window",
-					"de": "Sensor-Frische & Tageslicht-Fenster anzeigen"
+					"en": "Show sensor freshness & daylight window footer",
+					"de": "Sensor-Frische & Tageslicht-Fußzeile anzeigen"
 				}
 			}
 		}

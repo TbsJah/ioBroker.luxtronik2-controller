@@ -3065,6 +3065,139 @@
 							"md": 4,
 							"lg": 4,
 							"xl": 4
+						},
+						"widget_history_header": {
+							"type": "header",
+							"text": {
+								"en": "Web Component History / Bucket Assignment",
+								"de": "History- & Bucket-Zuweisung für Webkomponenten"
+							},
+							"size": 3
+						},
+						"widget_history_target": {
+							"type": "selectSendTo",
+							"command": "getHistoryInstancesWithBuckets",
+							"label": {
+								"en": "Target history instance / bucket",
+								"de": "Ziel-History-Instanz / Bucket"
+							},
+							"help": {
+								"en": "Shows installed InfluxDB/History/SQL instances including bucket name",
+								"de": "Zeigt alle installierten InfluxDB-/History-/SQL-Instanzen inkl. Bucket-Namen"
+							},
+							"xs": 12,
+							"md": 6,
+							"doNotSave": true
+						},
+						"widget_history_group": {
+							"type": "select",
+							"default": "cycle_timeline",
+							"options": [
+								{
+									"label": {
+										"en": "Cycle Timeline (Takte verstehen)",
+										"de": "Takte verstehen (Takte, Energie, COP, Ø Außen)"
+									},
+									"value": "cycle_timeline"
+								},
+								{
+									"label": {
+										"en": "PV Cockpit (PV Gain & Share)",
+										"de": "PV sinnvoll nutzen (PV-Boost, Energie, Wärme)"
+									},
+									"value": "pv_cockpit"
+								},
+								{
+									"label": {
+										"en": "History Chart (Temperatures & Modes)",
+										"de": "Temperatur- & Modusverlauf (Kurven & Bänder)"
+									},
+									"value": "history_chart"
+								},
+								{
+									"label": {
+										"en": "All Widgets",
+										"de": "Alle Widgets zusammen"
+									},
+									"value": "all"
+								}
+							],
+							"label": {
+								"en": "Widget data point group",
+								"de": "Widget-Datenpunktgruppe"
+							},
+							"xs": 12,
+							"md": 6,
+							"doNotSave": true
+						},
+						"widget_history_mode": {
+							"type": "select",
+							"default": "move",
+							"options": [
+								{
+									"label": {
+										"en": "Move own points to target (keep foreign meters)",
+										"de": "Umziehen auf Ziel-Bucket (Fremd-Zähler schonen)"
+									},
+									"value": "move"
+								},
+								{
+									"label": {
+										"en": "Enable additionally on target",
+										"de": "Zusätzlich auf Ziel-Bucket aktivieren"
+									},
+									"value": "add"
+								},
+								{
+									"label": {
+										"en": "Only configure points without logging",
+										"de": "Nur fehlende (ungeloggte) Punkte ergänzen"
+									},
+									"value": "missing_only"
+								}
+							],
+							"label": {
+								"en": "Assignment mode",
+								"de": "Zuweisungsmodus"
+							},
+							"xs": 12,
+							"md": 6,
+							"doNotSave": true
+						},
+						"widget_history_include_solar": {
+							"type": "checkbox",
+							"default": false,
+							"label": {
+								"en": "Also log PV/Grid power sensors (for Direct-PV in donut)",
+								"de": "Auch PV-/Netz-Leistungssensoren loggen (für Direkt-PV im Donut)"
+							},
+							"xs": 12,
+							"md": 6,
+							"doNotSave": true
+						},
+						"widget_history_include_return_ext": {
+							"type": "checkbox",
+							"default": false,
+							"label": {
+								"en": "Also log external return sensor (temperature_return_ext)",
+								"de": "Auch externen Rücklauf-Sensor loggen (temperature_return_ext)"
+							},
+							"xs": 12,
+							"md": 6,
+							"doNotSave": true
+						},
+						"widget_history_apply_btn": {
+							"type": "sendTo",
+							"command": "configureWidgetHistory",
+							"jsonData": "{\"widgetGroup\":\"${data.widget_history_group}\",\"targetInstance\":\"${data.widget_history_target}\",\"mode\":\"${data.widget_history_mode}\",\"includeSolarSensors\":${data.widget_history_include_solar},\"includeReturnExt\":${data.widget_history_include_return_ext},\"keepForeignExisting\":true}",
+							"label": {
+								"en": "Apply History / Bucket for selected widget",
+								"de": "History / Bucket für gewähltes Widget setzen"
+							},
+							"variant": "contained",
+							"useNative": false,
+							"xs": 12,
+							"md": 6
 						}
 					}
 				},

@@ -45,6 +45,7 @@ var import_svgGenerator = require("./svgGenerator");
 var import_updateManager = require("./updateManager");
 var import_utils = require("./utils");
 var import_virtualStates = require("./virtualStates");
+var import_widgetHistoryManager = require("./widgetHistoryManager");
 var import_zipManager = require("./zipManager");
 const ENERGY_RESET_CONFIRM_POLLS = 3;
 const SHUTDOWN_TIMEOUT_MS = 4e3;
@@ -383,6 +384,38 @@ class Luxtronik2Controller extends utils.Adapter {
       } catch (err) {
         const msg = formatErrorMessage(err);
         this.log.error(`Error executing manual DTA backup: ${msg}`);
+        if (obj.callback) {
+          this.sendTo(obj.from, obj.command, { error: msg }, obj.callback);
+        }
+      }
+    } else if (obj.command === "getHistoryInstancesWithBuckets") {
+      try {
+        const list = await (0, import_widgetHistoryManager.listHistoryInstancesWithBuckets)(this);
+        if (obj.callback) {
+          this.sendTo(obj.from, obj.command, list, obj.callback);
+        }
+      } catch (err) {
+        const msg = formatErrorMessage(err);
+        this.log.error(`Error listing history instances: ${msg}`);
+        if (obj.callback) {
+          this.sendTo(obj.from, obj.command, [], obj.callback);
+        }
+      }
+    } else if (obj.command === "configureWidgetHistory") {
+      try {
+        const payload = obj.message && typeof obj.message === "object" ? obj.message : {};
+        const res = await (0, import_widgetHistoryManager.configureWidgetHistory)(this, payload);
+        if (obj.callback) {
+          this.sendTo(
+            obj.from,
+            obj.command,
+            res.ok ? { result: res.message, details: res } : { error: res.message, details: res },
+            obj.callback
+          );
+        }
+      } catch (err) {
+        const msg = formatErrorMessage(err);
+        this.log.error(`Error configuring widget history: ${msg}`);
         if (obj.callback) {
           this.sendTo(obj.from, obj.command, { error: msg }, obj.callback);
         }

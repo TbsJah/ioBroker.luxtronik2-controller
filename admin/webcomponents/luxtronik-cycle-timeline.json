@@ -7,7 +7,7 @@
 		"de": "Luxtronik Takt- & Modus-Timeline"
 	},
 	"size": {
-		"width": 920,
+		"width": 940,
 		"height": 620
 	},
 	"settings": {
@@ -37,16 +37,31 @@
 						"label": { "en": "Auto (Host / System)", "de": "Automatisch (Dashboard / System)" },
 						"value": "auto"
 					},
-					{ "label": { "en": "Light (V2)", "de": "Hell (V2)" }, "value": "light" },
-					{ "label": { "en": "Dark (V2)", "de": "Dunkel (V2)" }, "value": "dark" },
+					{ "label": { "en": "Light", "de": "Hell" }, "value": "light" },
+					{ "label": { "en": "Dark", "de": "Dark" }, "value": "dark" },
 					{
 						"label": { "en": "Transparent (Host Theme)", "de": "Transparent (Dashboard-Theme)" },
 						"value": "transparent"
-					}
+					},
+					{ "label": { "en": "Lovelace", "de": "Lovelace" }, "value": "lovelace" },
+					{ "label": { "en": "AMOLED", "de": "AMOLED" }, "value": "amoled" },
+					{ "label": { "en": "Glass", "de": "Glass" }, "value": "glass" },
+					{ "label": { "en": "Material 3", "de": "Material 3" }, "value": "material3" },
+					{ "label": { "en": "Material 3 Dark", "de": "Material 3 Dark" }, "value": "material3-dark" },
+					{ "label": { "en": "Frosted Glass", "de": "Frosted Glass" }, "value": "frosted-glass" },
+					{ "label": { "en": "Catppuccin Latte", "de": "Catppuccin Latte" }, "value": "catppuccin-latte" },
+					{ "label": { "en": "Catppuccin Frappé", "de": "Catppuccin Frappé" }, "value": "catppuccin-frappe" },
+					{
+						"label": { "en": "Catppuccin Macchiato", "de": "Catppuccin Macchiato" },
+						"value": "catppuccin-macchiato"
+					},
+					{ "label": { "en": "Catppuccin Mocha", "de": "Catppuccin Mocha" }, "value": "catppuccin-mocha" },
+					{ "label": { "en": "Liquid Glass", "de": "Liquid Glass" }, "value": "liquid-glass" },
+					{ "label": { "en": "Liquid Glass Dark", "de": "Liquid Glass Dark" }, "value": "liquid-glass-dark" }
 				],
 				"label": {
-					"en": "Card design",
-					"de": "Karten-Design"
+					"en": "Card design / theme preset",
+					"de": "Karten-Design / Farbprofil"
 				}
 			},
 			"accentColor": {
@@ -116,6 +131,102 @@
 					"de": "Standard-Zeitraum (Stunden)"
 				}
 			},
+			"showDateSelector": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show date selector (browse past days)",
+					"de": "Datums-Selektor anzeigen (vergangene Tage durchblättern)"
+				}
+			},
+			"showHeaderStatusPills": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show live mode/status pills in header",
+					"de": "Aktuellen Betriebsmodus oben rechts anzeigen"
+				}
+			},
+			"showCoverageBadge": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show data coverage badge & info icon",
+					"de": "Datenabdeckung & Info-Icon anzeigen"
+				}
+			},
+			"showMetricStarts": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show KPI: Compressor starts",
+					"de": "Kennzahl anzeigen: Starts"
+				}
+			},
+			"showMetricMedian": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show KPI: Median cycle duration",
+					"de": "Kennzahl anzeigen: Median-Taktlänge"
+				}
+			},
+			"showMetricDefrost": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show KPI: Defrost cycles",
+					"de": "Kennzahl anzeigen: Abtauungen"
+				}
+			},
+			"showMetricHeat": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show KPI: Thermal energy (kWh)",
+					"de": "Kennzahl anzeigen: Wärmemenge"
+				}
+			},
+			"showMetricEnergy": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show KPI: Electrical energy (kWh)",
+					"de": "Kennzahl anzeigen: Energie (Strom)"
+				}
+			},
+			"showMetricCop": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show KPI: COP",
+					"de": "Kennzahl anzeigen: COP"
+				}
+			},
+			"showMetricAvgTemp": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show KPI: Average outside temperature",
+					"de": "Kennzahl anzeigen: Ø Außentemperatur (Min/Max)"
+				}
+			},
+			"showTimeline": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show 3-track timeline bars",
+					"de": "3-spurige Timeline-Balken anzeigen"
+				}
+			},
+			"showLegend": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show timeline color legend",
+					"de": "Farblegende anzeigen"
+				}
+			},
 			"thermalEnergyOid": {
 				"type": "text",
 				"default": "",
@@ -130,6 +241,14 @@
 				"label": {
 					"en": "Electrical energy counter OID (empty = auto from adapter)",
 					"de": "Stromzähler OID (leer = automatisch aus Adapter)"
+				}
+			},
+			"outsideTempOid": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Outside temperature OID (empty = adapter outside sensor)",
+					"de": "Außentemperatur OID (leer = Adapter-Außensensor)"
 				}
 			},
 			"track3State": {
@@ -159,7 +278,7 @@
 			"decisionVisibleCount": {
 				"type": "number",
 				"default": 3,
-				"min": 2,
+				"min": 1,
 				"max": 10,
 				"label": {
 					"en": "Visible log entries without scrolling",

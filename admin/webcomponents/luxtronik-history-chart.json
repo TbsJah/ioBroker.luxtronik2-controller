@@ -8,7 +8,7 @@
 	},
 	"size": {
 		"width": 920,
-		"height": 460
+		"height": 480
 	},
 	"settings": {
 		"type": "panel",
@@ -37,16 +37,31 @@
 						"label": { "en": "Auto (Host / System)", "de": "Automatisch (Dashboard / System)" },
 						"value": "auto"
 					},
-					{ "label": { "en": "Light (V2)", "de": "Hell (V2)" }, "value": "light" },
-					{ "label": { "en": "Dark (V2)", "de": "Dunkel (V2)" }, "value": "dark" },
+					{ "label": { "en": "Light", "de": "Hell" }, "value": "light" },
+					{ "label": { "en": "Dark", "de": "Dark" }, "value": "dark" },
 					{
 						"label": { "en": "Transparent (Host Theme)", "de": "Transparent (Dashboard-Theme)" },
 						"value": "transparent"
-					}
+					},
+					{ "label": { "en": "Lovelace", "de": "Lovelace" }, "value": "lovelace" },
+					{ "label": { "en": "AMOLED", "de": "AMOLED" }, "value": "amoled" },
+					{ "label": { "en": "Glass", "de": "Glass" }, "value": "glass" },
+					{ "label": { "en": "Material 3", "de": "Material 3" }, "value": "material3" },
+					{ "label": { "en": "Material 3 Dark", "de": "Material 3 Dark" }, "value": "material3-dark" },
+					{ "label": { "en": "Frosted Glass", "de": "Frosted Glass" }, "value": "frosted-glass" },
+					{ "label": { "en": "Catppuccin Latte", "de": "Catppuccin Latte" }, "value": "catppuccin-latte" },
+					{ "label": { "en": "Catppuccin Frappé", "de": "Catppuccin Frappé" }, "value": "catppuccin-frappe" },
+					{
+						"label": { "en": "Catppuccin Macchiato", "de": "Catppuccin Macchiato" },
+						"value": "catppuccin-macchiato"
+					},
+					{ "label": { "en": "Catppuccin Mocha", "de": "Catppuccin Mocha" }, "value": "catppuccin-mocha" },
+					{ "label": { "en": "Liquid Glass", "de": "Liquid Glass" }, "value": "liquid-glass" },
+					{ "label": { "en": "Liquid Glass Dark", "de": "Liquid Glass Dark" }, "value": "liquid-glass-dark" }
 				],
 				"label": {
-					"en": "Card design",
-					"de": "Karten-Design"
+					"en": "Card design / theme preset",
+					"de": "Karten-Design / Farbprofil"
 				}
 			},
 			"accentColor": {
@@ -123,12 +138,52 @@
 					"de": "Rücklauf-Sensor"
 				}
 			},
+			"showDateSelector": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show date & time range picker",
+					"de": "Datums- & Zeitraum-Selektor anzeigen"
+				}
+			},
 			"showReturnSwitch": {
 				"type": "checkbox",
 				"default": true,
 				"label": {
 					"en": "Show return sensor switch in chart",
 					"de": "Rücklauf-Umschalter im Chart anzeigen"
+				}
+			},
+			"showHeaderActivePills": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show active mode/ZIP pills in header",
+					"de": "Aktive Modus-/ZIP-Pills oben rechts anzeigen"
+				}
+			},
+			"showLiveReadout": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show live temperature & HUP readout",
+					"de": "Live-Messwerte in der Werkzeugleiste anzeigen"
+				}
+			},
+			"showLegend": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show interactive legend buttons",
+					"de": "Interaktive Legende anzeigen"
+				}
+			},
+			"showFooter": {
+				"type": "checkbox",
+				"default": false,
+				"label": {
+					"en": "Show bottom footer bar",
+					"de": "Fußzeile anzeigen"
 				}
 			},
 			"fillGaps": {
@@ -143,8 +198,8 @@
 				"type": "text",
 				"default": "",
 				"label": {
-					"en": "History adapter (empty = auto / system default)",
-					"de": "History-Adapter (leer = automatisch / System-Standard)"
+					"en": "History adapter (empty = auto per data point)",
+					"de": "History-Adapter (leer = automatisch je Datenpunkt)"
 				}
 			},
 			"defaultHours": {

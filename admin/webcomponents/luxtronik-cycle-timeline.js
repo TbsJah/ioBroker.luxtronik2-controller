@@ -2,28 +2,38 @@
 /**
  * <luxtronik-cycle-timeline>
  * V2-Taktanalyse & 3-spurige Zustands-Timeline (Verdichter, Anlagen-Modus, Adapter-Eingriff)
- * mit einzeiligem Status-/Modus-Header, Zeitraum-Kennzahlen (Starts, Median, Abtauungen,
- * Wärmemenge, Energie & COP mit automatischer Adapter-/Zähler-/Leistungserkennung),
+ * mit DTA-Luchs-Stil Zeitraum-Popover (Presets, Von/Bis & Kalender), automatischer
+ * Per-OID-History-Erkennung, einzeiligem Status-/Modus-Header, ein-/ausblendbarem `(i)`-Hinweis,
+ * optionalen Zeitraum-Kennzahlen (Starts, Median, Abtauungen, Wärmemenge, Energie, COP & Ø Außen),
  * Stützpunkt-Lookback ohne Rückwärts-Extrapolation (W04), responsivem Desktop-/Tablet-/Handy-Layout
- * sowie abgesetztem, höhenbegrenztem Entscheidungs-/Simulationsprotokoll inkl. Modbus-/EEPROM-Filter
- * für `@iobroker/web-components`.
+ * sowie abgesetztem Entscheidungs-/Simulationsprotokoll inkl. Modbus-/EEPROM-Filter.
  */
-import { LUX_COLORS, LUX_DESIGN_STYLES, LuxtronikBaseCard, luxBadge, luxFmt, luxIcon } from './luxtronik-base.js';
+import {
+	LUX_COLORS,
+	LUX_DESIGN_STYLES,
+	LuxDateRangeController,
+	LuxtronikBaseCard,
+	luxBadge,
+	luxDateRangePickerHtml,
+	luxFmt,
+	luxIcon,
+} from './luxtronik-base.js';
 
 const DEFAULT_TRACK3_RELATIVE = 'Information.08_OperatingState.adapter_override_state';
 const DEFAULT_THERMAL_RELATIVE = 'Information.09_ThermalEnergy.thermalenergy_total';
 const DEFAULT_ENERGY_RELATIVE = 'Information.10_Energy.energy_total';
+const DEFAULT_OUTSIDE_TEMP_RELATIVE = 'Information.01_Temperatures.temperature_outside';
 const HISTORY_LIMIT = 2000;
 const SHORT_CYCLE_MIN = 15;
 const MIN_ENERGY_FOR_COP_KWH = 0.05;
-const MAX_POWER_INTEGRATION_GAP_MS = 6 * 3600 * 1000;
+const MAX_INTEGRATION_GAP_MS = 6 * 3600 * 1000;
 
 const TIMEFRAMES = [
-	{ hours: 1, label: '1h', stepMin: 15 },
-	{ hours: 3, label: '3h', stepMin: 30 },
-	{ hours: 6, label: '6h', stepMin: 60 },
-	{ hours: 12, label: '12h', stepMin: 120 },
-	{ hours: 24, label: '24h', stepMin: 240 },
+	{ hours: 1, label: '1h' },
+	{ hours: 3, label: '3h' },
+	{ hours: 6, label: '6h' },
+	{ hours: 12, label: '12h' },
+	{ hours: 24, label: '24h' },
 ];
 
 const IDLE_COLOR = 'rgba(132, 152, 179, 0.24)';
@@ -123,25 +133,6 @@ function isExplicitlyInternalSource(val) {
 	return s === 'internal' || s === 'intern' || s === 'luxtronik' || s === 'off' || s === 'none';
 }
 
-function extractEnabledHistoryInstances(obj) {
-	const custom = obj?.common?.custom;
-	if (!custom || typeof custom !== 'object') {
-		return [];
-	}
-	const found = [];
-	for (const [inst, entry] of Object.entries(custom)) {
-		if (
-			entry &&
-			typeof entry === 'object' &&
-			entry.enabled === true &&
-			/^(influxdb|sql|history)\.\d+$/i.test(inst)
-		) {
-			found.push(inst);
-		}
-	}
-	return found;
-}
-
 class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 	static get defaultAccent() {
 		return 'amber';
@@ -157,6 +148,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			zipActive: 'Information.03_Outputs.Virtual_ZIP_Status',
 			thermalTotal: DEFAULT_THERMAL_RELATIVE,
 			energyTotal: DEFAULT_ENERGY_RELATIVE,
+			outsideTemp: DEFAULT_OUTSIDE_TEMP_RELATIVE,
 			decisionLogJson: 'Information.08_OperatingState.decision_log_json',
 		};
 	}
@@ -165,6 +157,8 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		super();
 		this._hours = 6;
 		this._hoursInitialized = false;
+		this._customRange = null; // null = Live-Modus, sonst { start, end, presetKey }
+		this._rangePicker = null;
 		this._effectiveLayout = 'desktop';
 		this._isWideDesktop = false;
 		this._isNarrowMobile = false;
@@ -174,7 +168,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		this._lastPrefix = '';
 		this._lastTrack3Id = '';
 		this._lastHistorySetting = '';
-		this._lastEnergySettingsKey = '';
+		this._lastMetricFetchKey = '';
 		this._subscribedTrack3Id = '';
 		this._track3Handler = null;
 		this._track3Seq = 0;
@@ -186,7 +180,6 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		this._fetchSeq = 0;
 		this._cachedAdapterPrefix = '';
 		this._cachedAdapterCfg = null;
-		this._oidMetaCache = new Map();
 		this._hasLoadedHistory = false;
 		this._historyTruncated = false;
 		this._loggingCheckKey = '';
@@ -200,9 +193,16 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			energySourceInfo: '',
 			cop: null,
 		};
+		this._tempSummary = {
+			avg: null,
+			min: null,
+			max: null,
+			sourceInfo: '',
+		};
 		this._decisionLogOpen = null;
 		this._decisionFilter = 'all';
 		this._decisionChannelFilter = 'all';
+		this._coverageInfoOpen = false;
 		this._lastDecisionRaw = null;
 		this._lastDecisionRangeKey = '';
 		this._activeTouchPointerId = null;
@@ -215,7 +215,6 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			this._fetchSeq++;
 			this._cachedAdapterPrefix = '';
 			this._cachedAdapterCfg = null;
-			this._oidMetaCache.clear();
 			this._loggingCheckKey = '';
 			this._loggingConfigured = null;
 		}
@@ -235,7 +234,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			globalThis.clearInterval(this._refreshTimer);
 		}
 		this._refreshTimer = globalThis.setInterval(() => {
-			if (this._connected) {
+			if (this._connected && this._isLiveMode()) {
 				void this._fetchHistory();
 			}
 		}, 30000);
@@ -248,6 +247,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			this._resizeObserver = new ResizeObserver(() => {
 				if (this._connected) {
 					this._updateResponsiveLayout();
+					this._syncMetricsVisibility();
 					this._renderTimeline();
 					this._scheduleDecisionHeightSync();
 				}
@@ -272,8 +272,41 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			cancelAnimationFrame(this._heightRaf);
 			this._heightRaf = null;
 		}
+		this._rangePicker?.destroy();
 		this._unsubscribeTrack3();
 		super.disconnectedCallback();
+	}
+
+	_isLiveMode() {
+		return this._customRange === null;
+	}
+
+	_getActiveWindow() {
+		if (this._customRange) {
+			return {
+				start: this._customRange.start,
+				end: this._customRange.end,
+				isLive: false,
+			};
+		}
+		const end = Date.now();
+		return {
+			start: end - this._hours * 3600 * 1000,
+			end,
+			isLive: true,
+		};
+	}
+
+	_formatSpanBadge() {
+		if (this._isLiveMode()) {
+			return `${this._hours} h`;
+		}
+		const spanMs = Math.max(60000, this._customRange.end - this._customRange.start);
+		const hours = spanMs / 3600000;
+		if (hours >= 48) {
+			return `${Math.round(hours / 24)} T`;
+		}
+		return `${Math.max(1, Math.round(hours))} h`;
 	}
 
 	_resolveLayoutMode() {
@@ -326,6 +359,25 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		return changed;
 	}
 
+	_syncRangePicker() {
+		const showPicker = this._settings?.showDateSelector !== false;
+		const win =
+			this._rangeStart > 0 && this._rangeEnd > this._rangeStart
+				? { start: this._rangeStart, end: this._rangeEnd, isLive: this._isLiveMode() }
+				: this._getActiveWindow();
+
+		this._rangePicker?.sync({
+			visible: showPicker,
+			start: win.start,
+			end: win.end,
+			isLive: win.isLive,
+		});
+
+		if (this._refs?.rangeLabel) {
+			this._refs.rangeLabel.classList.toggle('hidden', showPicker);
+		}
+	}
+
 	_updateSubtitle() {
 		const sub = this._refs?.subtitle;
 		if (!sub) {
@@ -340,10 +392,11 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			sub.textContent = `${prefix} · Verbinde …`;
 			return;
 		}
+		const spanText = this._isLiveMode() ? `Letzte ${this._hours} h` : `Zeitraum (${this._formatSpanBadge()})`;
 		if (this._effectiveLayout === 'mobile') {
-			sub.textContent = `Letzte ${this._hours} h · Takte & Effizienz`;
+			sub.textContent = `${spanText} · Takte & Effizienz`;
 		} else {
-			sub.textContent = `Letzte ${this._hours} h · Verdichter, Betriebsart, Adaptereingriff & Effizienz`;
+			sub.textContent = `${spanText} · Verdichter, Betriebsart, Adaptereingriff & Effizienz`;
 		}
 	}
 
@@ -388,10 +441,12 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				const valid = Boolean(state && state.val !== null && state.val !== undefined && q < 0x40);
 				this._track3LiveValid = valid;
 				this._track3LiveVal = valid ? state.val : null;
-				this._updateLiveSegment();
+				if (this._isLiveMode()) {
+					this._updateLiveSegment();
+					this._renderTimeline();
+					this._updateSummaryMetrics();
+				}
 				this._renderHeaderStatusPills();
-				this._renderTimeline();
-				this._updateSummaryMetrics();
 			};
 			try {
 				activeSocket.subscribeState(fullId, this._track3Handler);
@@ -408,10 +463,12 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 						const valid = Boolean(state && state.val !== null && state.val !== undefined && q < 0x40);
 						this._track3LiveValid = valid;
 						this._track3LiveVal = valid ? state.val : null;
-						this._updateLiveSegment();
+						if (this._isLiveMode()) {
+							this._updateLiveSegment();
+							this._renderTimeline();
+							this._updateSummaryMetrics();
+						}
 						this._renderHeaderStatusPills();
-						this._renderTimeline();
-						this._updateSummaryMetrics();
 					})
 					.catch(() => {});
 			}
@@ -450,6 +507,9 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 	}
 
 	_updateLiveSegment() {
+		if (!this._isLiveMode()) {
+			return;
+		}
 		const prefix = this._getInstancePrefix();
 		const connState = this._getBoolTriState('connected', { staleAfterSec: 0 });
 		if (!prefix || !this._hasLoadedHistory || this._tracks.length < 3 || !this._rangeEnd || connState === false) {
@@ -508,6 +568,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				});
 			}
 		}
+		this._syncRangePicker();
 	}
 
 	_resolveTrack3FullId(prefix) {
@@ -570,58 +631,12 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					cfg.pvWpPowerUnit = String(n.pv_wp_power_unit || 'W').trim() || 'W';
 				}
 			} catch {
-				/* Fallback auf Default-Zähler */
+				/* Fallback */
 			}
 		}
 		this._cachedAdapterPrefix = prefix;
 		this._cachedAdapterCfg = cfg;
 		return cfg;
-	}
-
-	async _getOidMeta(oid, activeSocket) {
-		if (!oid) {
-			return { unit: '', historyInstances: [] };
-		}
-		if (this._oidMetaCache.has(oid)) {
-			return this._oidMetaCache.get(oid);
-		}
-		let meta = { unit: '', historyInstances: [] };
-		if (typeof activeSocket?.getObject === 'function') {
-			try {
-				const obj = await activeSocket.getObject(oid);
-				if (this._socket === activeSocket && obj) {
-					meta = {
-						unit: typeof obj.common?.unit === 'string' ? obj.common.unit.trim() : '',
-						historyInstances: extractEnabledHistoryInstances(obj),
-					};
-				}
-			} catch {
-				/* ignore */
-			}
-		}
-		this._oidMetaCache.set(oid, meta);
-		return meta;
-	}
-
-	_buildHistoryInstanceCandidates(explicitWidgetInst, oidMeta, adapterHistoryInst) {
-		const list = [];
-		const add = inst => {
-			const clean = String(inst || '').trim();
-			if (!list.includes(clean)) {
-				list.push(clean);
-			}
-		};
-		if (explicitWidgetInst) {
-			add(explicitWidgetInst);
-		}
-		for (const inst of oidMeta?.historyInstances || []) {
-			add(inst);
-		}
-		if (adapterHistoryInst) {
-			add(adapterHistoryInst);
-		}
-		add('');
-		return list;
 	}
 
 	async _readLiveNumericVal(oid, fallbackStateKey, activeSocket) {
@@ -687,7 +702,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				start,
 				end,
 				aggregate: 'minmax',
-				count: 160,
+				count: 180,
 				limit: HISTORY_LIMIT,
 				from: false,
 				ack: false,
@@ -742,21 +757,26 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		adapterHistoryInst,
 		activeSocket,
 		fallbackStateKey,
-		isOffline,
+		allowLive,
 	) {
 		if (!oid) {
 			return null;
 		}
-		const meta = await this._getOidMeta(oid, activeSocket);
+		const meta = await this._getOidHistoryMeta(oid, activeSocket);
 		if (this._socket !== activeSocket) {
 			return null;
 		}
 		const factor = unitToKwhFactor(meta.unit);
-		const histInstances = this._buildHistoryInstanceCandidates(explicitWidgetInst, meta, adapterHistoryInst);
+		const histInstances = await this._resolveOidHistoryCandidates(
+			oid,
+			explicitWidgetInst,
+			adapterHistoryInst,
+			activeSocket,
+		);
 
 		const [pts, liveRaw] = await Promise.all([
 			this._fetchNumericHistoryPoints(oid, start, end, histInstances, activeSocket, factor),
-			isOffline ? Promise.resolve(null) : this._readLiveNumericVal(oid, fallbackStateKey, activeSocket),
+			allowLive ? this._readLiveNumericVal(oid, fallbackStateKey, activeSocket) : Promise.resolve(null),
 		]);
 
 		if (this._socket !== activeSocket || pts.length === 0) {
@@ -814,21 +834,26 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		adapterHistoryInst,
 		activeSocket,
 		fallbackUnit,
-		isOffline,
+		allowLive,
 	) {
 		if (!oid) {
 			return null;
 		}
-		const meta = await this._getOidMeta(oid, activeSocket);
+		const meta = await this._getOidHistoryMeta(oid, activeSocket);
 		if (this._socket !== activeSocket) {
 			return null;
 		}
 		const factor = unitToKwFactor(meta.unit, fallbackUnit);
-		const histInstances = this._buildHistoryInstanceCandidates(explicitWidgetInst, meta, adapterHistoryInst);
+		const histInstances = await this._resolveOidHistoryCandidates(
+			oid,
+			explicitWidgetInst,
+			adapterHistoryInst,
+			activeSocket,
+		);
 
 		const [pts, liveRaw] = await Promise.all([
 			this._fetchNumericHistoryPoints(oid, start, end, histInstances, activeSocket, factor),
-			isOffline ? Promise.resolve(null) : this._readLiveNumericVal(oid, null, activeSocket),
+			allowLive ? this._readLiveNumericVal(oid, null, activeSocket) : Promise.resolve(null),
 		]);
 
 		if (this._socket !== activeSocket || pts.length === 0) {
@@ -856,7 +881,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				continue;
 			}
 			const dtRaw = p1.ts - p0.ts;
-			if (dtRaw <= 0 || dtRaw > MAX_POWER_INTEGRATION_GAP_MS) {
+			if (dtRaw <= 0 || dtRaw > MAX_INTEGRATION_GAP_MS) {
 				continue;
 			}
 			const tA = Math.max(start, p0.ts);
@@ -875,6 +900,99 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		return coveredMs > 0 ? Math.max(0, totalKwh) : null;
 	}
 
+	async _queryTempStats(oid, start, end, explicitWidgetInst, adapterHistoryInst, activeSocket, allowLive) {
+		if (!oid) {
+			return { avg: null, min: null, max: null, sourceInfo: '' };
+		}
+		const histInstances = await this._resolveOidHistoryCandidates(
+			oid,
+			explicitWidgetInst,
+			adapterHistoryInst,
+			activeSocket,
+		);
+
+		const [pts, liveRaw] = await Promise.all([
+			this._fetchNumericHistoryPoints(oid, start, end, histInstances, activeSocket, 1),
+			allowLive ? this._readLiveNumericVal(oid, 'outsideTemp', activeSocket) : Promise.resolve(null),
+		]);
+
+		if (this._socket !== activeSocket || pts.length === 0) {
+			return { avg: null, min: null, max: null, sourceInfo: `Geprüft (ohne History): ${oid}` };
+		}
+
+		const series = [...pts];
+		if (liveRaw !== null) {
+			const last = series[series.length - 1];
+			if (!last || end >= last.ts) {
+				series.push({ ts: end, val: liveRaw });
+			}
+		}
+
+		let minVal = Infinity;
+		let maxVal = -Infinity;
+		let weightedSum = 0;
+		let coveredMs = 0;
+		let inWinSum = 0;
+		let inWinCount = 0;
+
+		for (const pt of series) {
+			if (pt.ts >= start && pt.ts <= end) {
+				if (pt.val < minVal) {
+					minVal = pt.val;
+				}
+				if (pt.val > maxVal) {
+					maxVal = pt.val;
+				}
+				inWinSum += pt.val;
+				inWinCount++;
+			}
+		}
+
+		for (let i = 1; i < series.length; i++) {
+			const p0 = series[i - 1];
+			const p1 = series[i];
+			if (p1.ts <= start || p0.ts >= end) {
+				continue;
+			}
+			const dtRaw = p1.ts - p0.ts;
+			if (dtRaw <= 0 || dtRaw > MAX_INTEGRATION_GAP_MS) {
+				continue;
+			}
+			const tA = Math.max(start, p0.ts);
+			const tB = Math.min(end, p1.ts);
+			if (tB <= tA) {
+				continue;
+			}
+			const ratioA = (tA - p0.ts) / dtRaw;
+			const ratioB = (tB - p0.ts) / dtRaw;
+			const vA = p0.val + (p1.val - p0.val) * ratioA;
+			const vB = p0.val + (p1.val - p0.val) * ratioB;
+			if (vA < minVal) {
+				minVal = vA;
+			}
+			if (vA > maxVal) {
+				maxVal = vA;
+			}
+			if (vB < minVal) {
+				minVal = vB;
+			}
+			if (vB > maxVal) {
+				maxVal = vB;
+			}
+			const dt = tB - tA;
+			weightedSum += ((vA + vB) / 2) * dt;
+			coveredMs += dt;
+		}
+
+		const avg = coveredMs > 0 ? weightedSum / coveredMs : inWinCount > 0 ? inWinSum / inWinCount : null;
+		return {
+			avg,
+			min: Number.isFinite(minVal) ? minVal : avg,
+			max: Number.isFinite(maxVal) ? maxVal : avg,
+			sourceInfo: `Quelle: ${oid}`,
+		};
+	}
+
 	async _resolveWindowEnergyMetric(
 		candidates,
 		start,
@@ -882,7 +1000,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		explicitWidgetInst,
 		adapterHistoryInst,
 		activeSocket,
-		isOffline,
+		allowLive,
 	) {
 		const checked = [];
 		const seen = new Set();
@@ -904,7 +1022,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 							adapterHistoryInst,
 							activeSocket,
 							cand.fallbackUnit || 'W',
-							isOffline,
+							allowLive,
 						)
 					: await this._queryCounterDeltaKwh(
 							cand.oid,
@@ -914,7 +1032,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 							adapterHistoryInst,
 							activeSocket,
 							cand.stateKey || null,
-							isOffline,
+							allowLive,
 						);
 
 			if (this._socket !== activeSocket) {
@@ -1053,26 +1171,14 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			return null;
 		}
 		try {
-			const [objMode, objVd1] = await Promise.all([
-				activeSocket.getObject(`${prefix}.Information.08_OperatingState.WP_BZ_akt`),
-				activeSocket.getObject(`${prefix}.Information.03_Outputs.VD1out`),
+			const [metaMode, metaVd1] = await Promise.all([
+				this._getOidHistoryMeta(`${prefix}.Information.08_OperatingState.WP_BZ_akt`, activeSocket),
+				this._getOidHistoryMeta(`${prefix}.Information.03_Outputs.VD1out`, activeSocket),
 			]);
 			if (this._socket !== activeSocket) {
 				return null;
 			}
-			const hasEnabledCustom = obj => {
-				const custom = obj?.common?.custom;
-				if (!custom || typeof custom !== 'object') {
-					return false;
-				}
-				if (historyInstance) {
-					return custom[historyInstance]?.enabled === true;
-				}
-				return Object.values(custom).some(
-					entry => entry && typeof entry === 'object' && entry.enabled === true,
-				);
-			};
-			const configured = hasEnabledCustom(objMode) || hasEnabledCustom(objVd1);
+			const configured = metaMode.historyInstances.length > 0 || metaVd1.historyInstances.length > 0;
 			this._loggingCheckKey = cacheKey;
 			this._loggingConfigured = configured;
 			return configured;
@@ -1081,7 +1187,18 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		}
 	}
 
-	async _queryStateHistory(stateId, start, end, historyInstance, activeSocket) {
+	/**
+	 * Liest History-Punkte für eine Spur mit automatischer Per-OID-Instanz-Erkennung (`common.custom`).
+	 *
+	 * @param {string} stateId - Vollständige State-ID.
+	 * @param {number} start - Fensterbeginn in ms.
+	 * @param {number} end - Fensterende in ms.
+	 * @param {string} explicitWidgetInst - Optionale Widget-Instanzvorgabe.
+	 * @param {string} adapterHistoryInst - Standard-History-Instanz aus Adapter.
+	 * @param {Record<string, unknown>} activeSocket - Aktiver Socket.
+	 * @returns {Promise<{ points: Array<{ ts: number, val: unknown, unknown: boolean }>, truncated: boolean }>} History-Punkte.
+	 */
+	async _queryStateHistory(stateId, start, end, explicitWidgetInst, adapterHistoryInst, activeSocket) {
 		if (!activeSocket || typeof activeSocket.getHistory !== 'function') {
 			return { points: [], truncated: false };
 		}
@@ -1105,60 +1222,69 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			return { points: deduped, rawCount: rawList.length };
 		};
 
-		const baseOpts = {
-			start,
-			end,
-			aggregate: 'onchange',
-			limit: HISTORY_LIMIT,
-			from: false,
-			ack: false,
-			q: true,
-		};
-		if (historyInstance) {
-			baseOpts.instance = historyInstance;
-		}
+		const histInstances = await this._resolveOidHistoryCandidates(
+			stateId,
+			explicitWidgetInst,
+			adapterHistoryInst,
+			activeSocket,
+		);
 
-		try {
-			const mainRes = await activeSocket.getHistory(stateId, baseOpts);
-			if (this._socket !== activeSocket) {
-				return { points: [], truncated: false };
+		for (const inst of histInstances) {
+			const baseOpts = {
+				start,
+				end,
+				aggregate: 'onchange',
+				limit: HISTORY_LIMIT,
+				from: false,
+				ack: false,
+				q: true,
+			};
+			if (inst) {
+				baseOpts.instance = inst;
 			}
-			const main = normalize(mainRes);
-			const truncated = main.rawCount >= HISTORY_LIMIT;
-
-			const hasAnchorBeforeStart = main.points.some(p => p.ts <= start);
-			if (!hasAnchorBeforeStart) {
-				const lookbackStart = start - 24 * 3600 * 1000;
-				const anchorOpts = {
-					start: lookbackStart,
-					end: start,
-					aggregate: 'onchange',
-					limit: 200,
-					from: false,
-					ack: false,
-					q: true,
-				};
-				if (historyInstance) {
-					anchorOpts.instance = historyInstance;
+			try {
+				const mainRes = await activeSocket.getHistory(stateId, baseOpts);
+				if (this._socket !== activeSocket) {
+					return { points: [], truncated: false };
 				}
-				try {
-					const anchorRes = await activeSocket.getHistory(stateId, anchorOpts);
-					if (this._socket === activeSocket) {
-						const anchorNorm = normalize(anchorRes);
-						const before = anchorNorm.points.filter(p => p.ts <= start);
-						if (before.length > 0) {
-							main.points.unshift(before[before.length - 1]);
-						}
+				const main = normalize(mainRes);
+				const truncated = main.rawCount >= HISTORY_LIMIT;
+
+				if (!main.points.some(p => p.ts <= start)) {
+					const anchorOpts = {
+						start: start - 48 * 3600 * 1000,
+						end: start,
+						aggregate: 'onchange',
+						limit: 200,
+						from: false,
+						ack: false,
+						q: true,
+					};
+					if (inst) {
+						anchorOpts.instance = inst;
 					}
-				} catch {
-					/* optional */
+					try {
+						const anchorRes = await activeSocket.getHistory(stateId, anchorOpts);
+						if (this._socket === activeSocket) {
+							const before = normalize(anchorRes).points.filter(p => p.ts <= start);
+							if (before.length > 0) {
+								main.points.unshift(before[before.length - 1]);
+							}
+						}
+					} catch {
+						/* optional */
+					}
 				}
-			}
 
-			return { points: main.points, truncated };
-		} catch {
-			return { points: [], truncated: false };
+				if (main.points.length > 0) {
+					return { points: main.points, truncated };
+				}
+			} catch {
+				/* nächste Instanz versuchen */
+			}
 		}
+
+		return { points: [], truncated: false };
 	}
 
 	_buildSegments(trackIdx, points, liveVal, start, end) {
@@ -1256,10 +1382,11 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		}
 
 		const seq = ++this._fetchSeq;
-		const end = Date.now();
-		const start = end - this._hours * 3600 * 1000;
+		const win = this._getActiveWindow();
+		const { start, end, isLive } = win;
+		const cfg = this._settings || {};
 
-		if (r.statusBadgeWrap) {
+		if (r.statusBadgeWrap && cfg.showCoverageBadge !== false) {
 			r.statusBadgeWrap.innerHTML = luxBadge('info', 'Lade …');
 		}
 
@@ -1268,15 +1395,20 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			return;
 		}
 
-		const explicitWidgetHist = String(this._settings?.historyInstance || '').trim();
-		const historyInstance = explicitWidgetHist || adapterCfg.historyInstance;
+		const explicitWidgetHist = String(cfg.historyInstance || '').trim();
 
 		const id1 = `${prefix}.Information.03_Outputs.VD1out`;
 		const id2 = `${prefix}.Information.08_OperatingState.WP_BZ_akt`;
 		const id3 = this._resolveTrack3FullId(prefix);
 
-		const manualThermalOid = this._normalizeOid(prefix, this._settings?.thermalEnergyOid);
-		const manualEnergyOid = this._normalizeOid(prefix, this._settings?.electricalEnergyOid);
+		const needHeat = cfg.showMetricHeat !== false || cfg.showMetricCop !== false;
+		const needEnergy = cfg.showMetricEnergy !== false || cfg.showMetricCop !== false;
+		const needTemp = cfg.showMetricAvgTemp !== false;
+
+		const manualThermalOid = this._normalizeOid(prefix, cfg.thermalEnergyOid);
+		const manualEnergyOid = this._normalizeOid(prefix, cfg.electricalEnergyOid);
+		const outsideTempOid =
+			this._normalizeOid(prefix, cfg.outsideTempOid) || `${prefix}.${DEFAULT_OUTSIDE_TEMP_RELATIVE}`;
 
 		const thermalCandidates = [
 			...(manualThermalOid ? [{ kind: 'counter', oid: manualThermalOid, caption: 'WMZ (Widget)' }] : []),
@@ -1339,33 +1471,48 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		];
 
 		const connState = this._getBoolTriState('connected', { staleAfterSec: 0 });
-		const isOffline = connState === false;
-		const liveVd1 = isOffline ? null : this._getBoolTriState('vd1', { staleAfterSec: 0 });
-		const liveMode = isOffline ? null : this._getConfirmedNum('modeCode', { staleAfterSec: 0 });
-		const live3 = this._getLiveTrack3Value(prefix);
+		const allowLive = isLive && connState !== false;
+		const liveVd1 = allowLive ? this._getBoolTriState('vd1', { staleAfterSec: 0 }) : null;
+		const liveMode = allowLive ? this._getConfirmedNum('modeCode', { staleAfterSec: 0 }) : null;
+		const live3 = allowLive ? this._getLiveTrack3Value(prefix) : null;
 
-		const [res1, res2, res3, thermalRes, energyRes] = await Promise.all([
-			this._queryStateHistory(id1, start, end, historyInstance, activeSocket),
-			this._queryStateHistory(id2, start, end, historyInstance, activeSocket),
-			this._queryStateHistory(id3, start, end, historyInstance, activeSocket),
-			this._resolveWindowEnergyMetric(
-				thermalCandidates,
-				start,
-				end,
-				explicitWidgetHist,
-				adapterCfg.historyInstance,
-				activeSocket,
-				isOffline,
-			),
-			this._resolveWindowEnergyMetric(
-				energyCandidates,
-				start,
-				end,
-				explicitWidgetHist,
-				adapterCfg.historyInstance,
-				activeSocket,
-				isOffline,
-			),
+		const [res1, res2, res3, thermalRes, energyRes, tempRes] = await Promise.all([
+			this._queryStateHistory(id1, start, end, explicitWidgetHist, adapterCfg.historyInstance, activeSocket),
+			this._queryStateHistory(id2, start, end, explicitWidgetHist, adapterCfg.historyInstance, activeSocket),
+			this._queryStateHistory(id3, start, end, explicitWidgetHist, adapterCfg.historyInstance, activeSocket),
+			needHeat
+				? this._resolveWindowEnergyMetric(
+						thermalCandidates,
+						start,
+						end,
+						explicitWidgetHist,
+						adapterCfg.historyInstance,
+						activeSocket,
+						allowLive,
+					)
+				: Promise.resolve({ kwh: null, caption: 'deaktiviert', sourceInfo: '' }),
+			needEnergy
+				? this._resolveWindowEnergyMetric(
+						energyCandidates,
+						start,
+						end,
+						explicitWidgetHist,
+						adapterCfg.historyInstance,
+						activeSocket,
+						allowLive,
+					)
+				: Promise.resolve({ kwh: null, caption: 'deaktiviert', sourceInfo: '' }),
+			needTemp
+				? this._queryTempStats(
+						outsideTempOid,
+						start,
+						end,
+						explicitWidgetHist,
+						adapterCfg.historyInstance,
+						activeSocket,
+						allowLive,
+					)
+				: Promise.resolve({ avg: null, min: null, max: null, sourceInfo: '' }),
 		]);
 
 		if (
@@ -1404,19 +1551,69 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			energySourceInfo: energyRes.sourceInfo,
 			cop: computedCop,
 		};
+		this._tempSummary = tempRes;
 
 		if (!this._hasLoadedHistory) {
-			const configured = await this._isHistoryLoggingConfigured(prefix, historyInstance, activeSocket);
+			const configured = await this._isHistoryLoggingConfigured(
+				prefix,
+				explicitWidgetHist || adapterCfg.historyInstance,
+				activeSocket,
+			);
 			if (!this._connected || seq !== this._fetchSeq || this._socket !== activeSocket) {
 				return;
 			}
 			this._loggingConfigured = configured;
 		}
 
+		this._syncRangePicker();
 		this._renderHeaderStatusPills();
 		this._renderTimeline();
 		this._updateSummaryMetrics();
 		this._renderDecisionLog(true);
+	}
+
+	_syncMetricsVisibility() {
+		const r = this._refs;
+		if (!r?.metricsGrid) {
+			return;
+		}
+		const cfg = this._settings || {};
+		const tileDefs = [
+			[r.metricStartsTile, cfg.showMetricStarts !== false],
+			[r.metricMedianTile, cfg.showMetricMedian !== false],
+			[r.metricDefrostTile, cfg.showMetricDefrost !== false],
+			[r.metricHeatTile, cfg.showMetricHeat !== false],
+			[r.metricEnergyTile, cfg.showMetricEnergy !== false],
+			[r.metricCopTile, cfg.showMetricCop !== false],
+			[r.metricTempTile, cfg.showMetricAvgTemp !== false],
+		];
+
+		let visibleCount = 0;
+		for (const [el, visible] of tileDefs) {
+			if (el) {
+				el.classList.toggle('hidden', !visible);
+				if (visible) {
+					visibleCount++;
+				}
+			}
+		}
+
+		r.metricsGrid.classList.toggle('hidden', visibleCount === 0);
+		if (visibleCount === 0) {
+			return;
+		}
+
+		let cols;
+		if (this._effectiveLayout === 'mobile') {
+			cols = Math.min(2, visibleCount);
+		} else if (this._effectiveLayout === 'tablet') {
+			cols = visibleCount <= 2 ? visibleCount : Math.min(3, visibleCount);
+		} else if (this._isWideDesktop) {
+			cols = Math.min(visibleCount, 7);
+		} else {
+			cols = visibleCount <= 4 ? visibleCount : Math.min(4, Math.ceil(visibleCount / 2));
+		}
+		r.metricsGrid.style.setProperty('--tl-metric-cols', String(Math.max(1, cols)));
 	}
 
 	_renderHeaderStatusPills() {
@@ -1424,6 +1621,13 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		if (!container) {
 			return;
 		}
+		if (this._settings?.showHeaderStatusPills === false) {
+			container.replaceChildren();
+			container.classList.add('hidden');
+			return;
+		}
+		container.classList.remove('hidden');
+
 		const prefix = this._getInstancePrefix();
 		const connState = this._getBoolTriState('connected', { staleAfterSec: 0 });
 		if (!prefix || !this._socket || connState === false) {
@@ -1493,8 +1697,8 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			span.className = 'tl-status-pill';
 			span.title = p.title;
 			span.style.color = parseColorRgba(p.color, LUX_COLORS.slate, 1);
-			span.style.borderColor = parseColorRgba(p.color, LUX_COLORS.slate, 0.52);
-			span.style.backgroundColor = parseColorRgba(p.color, LUX_COLORS.slate, 0.15);
+			span.style.borderColor = parseColorRgba(p.color, LUX_COLORS.slate, 0.42);
+			span.style.backgroundColor = parseColorRgba(p.color, LUX_COLORS.slate, 0.16);
 
 			const dot = document.createElement('span');
 			dot.className = `tl-status-dot${p.solidGlow ? ' glow' : ''}`;
@@ -1513,51 +1717,70 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		return luxFmt(val, digits, 'kWh');
 	}
 
-	_updateEnergyMetrics() {
+	_updateEnergyAndTempMetrics() {
 		const r = this._refs;
-		if (!r?.metricHeatVal || !r.metricEnergyVal || !r.metricCopVal) {
-			return;
-		}
 		const e = this._energySummary;
-		const hLabel = `${this._hours} h`;
+		const t = this._tempSummary;
+		const spanLabel = this._formatSpanBadge();
 
 		if (r.metricHeatLabel) {
-			r.metricHeatLabel.textContent = `Wärmemenge (${hLabel})`;
+			r.metricHeatLabel.textContent = `Wärmemenge (${spanLabel})`;
 		}
 		if (r.metricEnergyLabel) {
-			r.metricEnergyLabel.textContent = `Energie (${hLabel})`;
+			r.metricEnergyLabel.textContent = `Energie (${spanLabel})`;
 		}
 		if (r.metricCopLabel) {
-			r.metricCopLabel.textContent = `COP (${hLabel})`;
+			r.metricCopLabel.textContent = `COP (${spanLabel})`;
+		}
+		if (r.metricTempLabel) {
+			r.metricTempLabel.textContent = `Ø Außen (${spanLabel})`;
 		}
 
-		r.metricHeatVal.textContent = this._fmtKwh(e.thermalKwh);
-		r.metricHeatCap.textContent = e.thermalCaption;
-		if (r.metricHeatTile) {
-			r.metricHeatTile.title = e.thermalSourceInfo || '';
-		}
-
-		r.metricEnergyVal.textContent = this._fmtKwh(e.energyKwh);
-		r.metricEnergyCap.textContent = e.energyCaption;
-		if (r.metricEnergyTile) {
-			r.metricEnergyTile.title = e.energySourceInfo || '';
-		}
-
-		r.metricCopVal.textContent = e.cop !== null ? luxFmt(e.cop, 2) : '\u2013';
-		r.metricCopVal.classList.remove('cop-good', 'cop-warn', 'cop-bad');
-		if (e.cop !== null) {
-			if (e.cop >= 3.5) {
-				r.metricCopVal.classList.add('cop-good');
-			} else if (e.cop >= 2.5) {
-				r.metricCopVal.classList.add('cop-warn');
-			} else {
-				r.metricCopVal.classList.add('cop-bad');
+		if (r.metricHeatVal && r.metricHeatCap) {
+			r.metricHeatVal.textContent = this._fmtKwh(e.thermalKwh);
+			r.metricHeatCap.textContent = e.thermalCaption;
+			if (r.metricHeatTile) {
+				r.metricHeatTile.title = e.thermalSourceInfo || '';
 			}
-			r.metricCopCap.textContent = 'Wärme / Strom';
-		} else if (e.thermalKwh !== null && e.energyKwh !== null && e.energyKwh < MIN_ENERGY_FOR_COP_KWH) {
-			r.metricCopCap.textContent = 'Verbrauch < 0,05 kWh';
-		} else {
-			r.metricCopCap.textContent = 'Wärme / Strom';
+		}
+
+		if (r.metricEnergyVal && r.metricEnergyCap) {
+			r.metricEnergyVal.textContent = this._fmtKwh(e.energyKwh);
+			r.metricEnergyCap.textContent = e.energyCaption;
+			if (r.metricEnergyTile) {
+				r.metricEnergyTile.title = e.energySourceInfo || '';
+			}
+		}
+
+		if (r.metricCopVal && r.metricCopCap) {
+			r.metricCopVal.textContent = e.cop !== null ? luxFmt(e.cop, 2) : '\u2013';
+			r.metricCopVal.classList.remove('cop-good', 'cop-warn', 'cop-bad');
+			if (e.cop !== null) {
+				if (e.cop >= 3.5) {
+					r.metricCopVal.classList.add('cop-good');
+				} else if (e.cop >= 2.5) {
+					r.metricCopVal.classList.add('cop-warn');
+				} else {
+					r.metricCopVal.classList.add('cop-bad');
+				}
+				r.metricCopCap.textContent = 'Wärme / Strom';
+			} else if (e.thermalKwh !== null && e.energyKwh !== null && e.energyKwh < MIN_ENERGY_FOR_COP_KWH) {
+				r.metricCopCap.textContent = 'Verbrauch < 0,05 kWh';
+			} else {
+				r.metricCopCap.textContent = 'Wärme / Strom';
+			}
+		}
+
+		if (r.metricTempVal && r.metricTempCap) {
+			r.metricTempVal.textContent = t.avg !== null ? luxFmt(t.avg, 1, '°C') : '\u2013';
+			if (t.avg !== null && t.min !== null && t.max !== null) {
+				r.metricTempCap.textContent = `Min ${luxFmt(t.min, 1)}° · Max ${luxFmt(t.max, 1)}°`;
+			} else {
+				r.metricTempCap.textContent = 'keine Temp.-Historie';
+			}
+			if (r.metricTempTile) {
+				r.metricTempTile.title = t.sourceInfo || '';
+			}
 		}
 	}
 
@@ -1566,40 +1789,58 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		if (!r?.metricStartsVal) {
 			return;
 		}
+		const cfg = this._settings || {};
+		const spanLabel = this._formatSpanBadge();
 
-		this._updateEnergyMetrics();
+		this._syncMetricsVisibility();
+		this._updateEnergyAndTempMetrics();
 
 		const span = Math.max(1, this._rangeEnd - this._rangeStart);
 		const vdSegs = this._tracks[0]?.segments || [];
 		const modeSegs = this._tracks[1]?.segments || [];
 
+		const showTimeline = cfg.showTimeline !== false;
+		const showLegend = cfg.showLegend !== false;
+		const showCov = cfg.showCoverageBadge !== false;
+
+		if (r.statusBadgeWrap) {
+			r.statusBadgeWrap.classList.toggle('hidden', !showCov);
+		}
+
 		const hasHistory = this._hasLoadedHistory && (vdSegs.length > 0 || modeSegs.length > 0);
 		if (r.timelineWrap) {
-			r.timelineWrap.classList.toggle('hidden', !hasHistory);
+			r.timelineWrap.classList.toggle('hidden', !showTimeline || !hasHistory);
+		}
+		if (r.legend) {
+			r.legend.classList.toggle('hidden', !showTimeline || !showLegend || !hasHistory);
 		}
 		if (r.emptyState) {
-			r.emptyState.classList.toggle('hidden', hasHistory);
+			r.emptyState.classList.toggle('hidden', !showTimeline || hasHistory);
 			if (!hasHistory) {
 				const reason =
 					this._loggingConfigured === false
-						? 'History-Logging für Verdichter (VD1out) und Betriebsart (WP_BZ_akt) ist noch nicht aktiviert.'
+						? 'History-Logging für Verdichter (VD1out) und Betriebsart (WP_BZ_akt) ist noch nicht aktiviert (in den Adapter-Einstellungen konfigurierbar).'
 						: 'Für den gewählten Zeitraum liegen keine gespeicherten Zustandswechsel vor.';
-				r.emptyState.innerHTML = `<strong>Keine Historie im Zeitraum (${this._hours} h).</strong><br>Keine erfundenen Starts oder rückwirkend verlängerten Taktzeiten.<br>${reason}`;
+				r.emptyState.innerHTML = `<strong>Keine Historie im Zeitraum (${spanLabel}).</strong><br>Keine erfundenen Starts oder rückwirkend verlängerten Taktzeiten.<br>${reason}`;
 			}
 		}
 
 		if (!hasHistory) {
-			r.metricStartsLabel.textContent = `Starts (${this._hours} h)`;
+			r.metricStartsLabel.textContent = `Starts (${spanLabel})`;
 			r.metricStartsVal.textContent = '\u2013';
 			r.metricStartsCap.textContent = 'kein Lebenszeitdurchschnitt';
 			r.metricMedianVal.textContent = '\u2013';
 			r.metricMedianCap.textContent = 'nur erfasste Takte';
 			r.metricDefrostVal.textContent = '\u2013';
 			r.metricDefrostCap.textContent = 'separate Betriebsart';
+			if (r.coverageInfoBtn) {
+				r.coverageInfoBtn.classList.add('hidden');
+				r.coverageInfoBtn.setAttribute('aria-expanded', 'false');
+			}
 			if (r.coverageNote) {
 				r.coverageNote.classList.add('hidden');
 			}
-			if (r.statusBadgeWrap) {
+			if (r.statusBadgeWrap && showCov) {
 				r.statusBadgeWrap.innerHTML = luxBadge(
 					this._loggingConfigured === false ? 'pending' : 'missing',
 					this._loggingConfigured === false ? 'History inaktiv' : 'Keine Historie',
@@ -1650,7 +1891,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		const covParts = [covVd, covMode].filter(v => v !== null);
 		const coveragePct = covParts.length > 0 ? Math.round(Math.min(...covParts)) : 0;
 
-		r.metricStartsLabel.textContent = `Starts (${this._hours} h)`;
+		r.metricStartsLabel.textContent = `Starts (${spanLabel})`;
 		r.metricStartsVal.textContent = luxFmt(startsInWindow, 0);
 		r.metricStartsCap.textContent =
 			shortPct !== null ? `Kurztakte (<${SHORT_CYCLE_MIN}m): ${shortPct} %` : 'kein Lebenszeitdurchschnitt';
@@ -1662,7 +1903,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		r.metricDefrostVal.textContent = luxFmt(defrosts, 0);
 		r.metricDefrostCap.textContent = 'separate Betriebsart';
 
-		if (r.statusBadgeWrap) {
+		if (r.statusBadgeWrap && showCov) {
 			const qual = this._historyTruncated || coveragePct < 90 ? 'pending' : 'confirmed';
 			const text = this._historyTruncated
 				? `Limit (${HISTORY_LIMIT})`
@@ -1672,14 +1913,20 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			r.statusBadgeWrap.innerHTML = luxBadge(qual, text);
 		}
 
+		const isCoverageWarn = this._historyTruncated || coveragePct < 85;
+		if (r.coverageInfoBtn) {
+			r.coverageInfoBtn.classList.toggle('hidden', !showCov);
+			r.coverageInfoBtn.classList.toggle('warn', isCoverageWarn);
+			r.coverageInfoBtn.setAttribute('aria-expanded', String(this._coverageInfoOpen));
+		}
+
 		if (r.coverageNote) {
-			r.coverageNote.classList.remove('hidden');
 			const limitHint = this._historyTruncated
 				? ` Hinweis: History-Limit (${HISTORY_LIMIT} Einträge) erreicht – kleineren Zeitraum wählen.`
 				: '';
-			r.coverageNote.className =
-				`lux-note tl-note ${this._historyTruncated || coveragePct < 85 ? 'warn' : ''}`.trim();
-			r.coverageNote.textContent = `Datenabdeckung ${coveragePct} % im ${this._hours}-h-Fenster. Unbekannte Bereiche bleiben sichtbar; Zustände werden nicht rückwirkend aufgefüllt.${limitHint}`;
+			r.coverageNote.className = `lux-note tl-note ${isCoverageWarn ? 'warn' : ''}`.trim();
+			r.coverageNote.classList.toggle('hidden', !showCov || !this._coverageInfoOpen);
+			r.coverageNote.textContent = `Datenabdeckung ${coveragePct} % im ${spanLabel}-Fenster. Unbekannte Bereiche bleiben sichtbar; Zustände werden nicht rückwirkend aufgefüllt.${limitHint}`;
 		}
 	}
 
@@ -1749,7 +1996,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					min-width: 0;
 				}
 
-				/* Header: Titel + Betriebszustand (Leerlauf/Heizen/...) + Abdeckung einzeilig oben */
+				/* Header: Titel + Betriebszustand + Abdeckung + (i)-Icon exakt auf einer Linie */
 				.tl-header {
 					margin-bottom: 2px;
 					align-items: center;
@@ -1775,11 +2022,26 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					margin-left: auto;
 					flex-shrink: 0;
 				}
+				.tl-badge-wrap {
+					display: inline-flex;
+					align-items: center;
+					flex-shrink: 0;
+				}
 				.tl-head-right .lux-badge {
+					display: inline-flex;
+					align-items: center;
 					white-space: nowrap;
 					height: 24px;
 					padding: 0 9px;
+					font-size: 11px;
+					font-weight: 650;
+					line-height: 1;
+					border: 1px solid transparent;
 					box-sizing: border-box;
+				}
+				.tl-head-right .lux-info-btn {
+					width: 24px;
+					height: 24px;
 				}
 
 				.tl-status-pills {
@@ -1799,7 +2061,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					padding: 0 9px;
 					border-radius: 999px;
 					font-size: 11px;
-					font-weight: 700;
+					font-weight: 650;
 					line-height: 1;
 					border: 1px solid currentColor;
 					white-space: nowrap;
@@ -1819,6 +2081,14 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 				.tl-controls {
 					margin-bottom: 0;
+					gap: 6px 10px;
+				}
+				.tl-controls-left {
+					display: flex;
+					align-items: center;
+					flex-wrap: wrap;
+					gap: 6px 8px;
+					min-width: 0;
 				}
 				.tl-range-label {
 					white-space: nowrap;
@@ -1827,18 +2097,15 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 				.tl-metrics {
 					display: grid;
-					grid-template-columns: repeat(3, minmax(0, 1fr));
+					grid-template-columns: repeat(var(--tl-metric-cols, 7), minmax(0, 1fr));
 					gap: 8px;
 					min-width: 0;
 				}
-				.tl-card.tl-wide .tl-metrics {
-					grid-template-columns: repeat(6, minmax(0, 1fr));
-				}
 				.tl-metrics .lux-metric {
-					padding: 10px 11px;
+					padding: 10px 10px;
 				}
 				.tl-metrics .lux-metric strong {
-					font-size: 19px;
+					font-size: 18px;
 					margin-top: 4px;
 				}
 				.tl-metrics .lux-metric strong.cop-good { color: var(--lux-green); }
@@ -2125,10 +2392,11 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					overflow-wrap: anywhere;
 				}
 
-				/* Kompaktmodus: Balken bleiben großzügig (30 px), Absatz bleibt spürbar */
+				/* Kompaktmodus */
 				:host([data-compact="true"]) .tl-card { gap: 7px; }
 				:host([data-compact="true"]) .tl-wrap { gap: 8px; }
 				:host([data-compact="true"]) .tl-lane { height: 30px; }
+				:host([data-compact="true"]) .tl-metrics .lux-metric strong { font-size: 16.5px; }
 				:host([data-compact="true"]) .dec-wrap { margin-top: 14px; padding-top: 12px; gap: 6px; }
 				:host([data-compact="true"]) .dec-item { padding: 6px 9px; }
 
@@ -2137,24 +2405,15 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					padding: 15px;
 					gap: 9px;
 				}
-				.tl-card[data-layout="tablet"] .lux-head h2 {
-					font-size: 15.5px;
-				}
-				.tl-card[data-layout="tablet"] .tl-metrics {
-					grid-template-columns: repeat(3, minmax(0, 1fr));
-					gap: 7px;
-				}
-				.tl-card[data-layout="tablet"] .tl-metrics .lux-metric strong {
-					font-size: 18px;
-				}
+				.tl-card[data-layout="tablet"] .lux-head h2 { font-size: 15.5px; }
+				.tl-card[data-layout="tablet"] .tl-metrics { gap: 7px; }
+				.tl-card[data-layout="tablet"] .tl-metrics .lux-metric strong { font-size: 17.5px; }
 				.tl-card[data-layout="tablet"] .tl-track-row,
 				.tl-card[data-layout="tablet"] .tl-axis-row {
 					grid-template-columns: 102px minmax(0, 1fr);
 					gap: 8px;
 				}
-				.tl-card[data-layout="tablet"] .tl-lane {
-					height: 32px;
-				}
+				.tl-card[data-layout="tablet"] .tl-lane { height: 32px; }
 				.tl-card[data-layout="tablet"] .lux-segments button {
 					padding: 6px 10px;
 					min-height: 30px;
@@ -2183,23 +2442,25 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					width: 17px;
 					height: 17px;
 				}
-				.tl-card[data-layout="mobile"] .lux-head h2 {
-					font-size: 14px;
-				}
-				.tl-card[data-layout="mobile"] .lux-sub {
-					font-size: 10.5px;
-					margin-top: 2px;
-				}
-				.tl-card[data-layout="mobile"] .tl-head-right {
-					gap: 4px;
-				}
+				.tl-card[data-layout="mobile"] .lux-head h2 { font-size: 14px; }
+				.tl-card[data-layout="mobile"] .lux-sub { font-size: 10.5px; margin-top: 2px; }
+				.tl-card[data-layout="mobile"] .tl-head-right { gap: 4px; }
 				.tl-card[data-layout="mobile"] .tl-status-pill,
 				.tl-card[data-layout="mobile"] .tl-head-right .lux-badge {
-					height: 21px;
+					height: 22px;
 					padding: 0 7px;
 					font-size: 10px;
 				}
+				.tl-card[data-layout="mobile"] .tl-head-right .lux-info-btn {
+					width: 22px;
+					height: 22px;
+				}
 				.tl-card[data-layout="mobile"] .tl-controls {
+					flex-direction: column;
+					align-items: stretch;
+					gap: 6px;
+				}
+				.tl-card[data-layout="mobile"] .tl-controls-left {
 					flex-direction: column;
 					align-items: stretch;
 					gap: 5px;
@@ -2215,39 +2476,32 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					font-size: 11.5px;
 					text-align: center;
 				}
+				.tl-card[data-layout="mobile"] .lux-rp-wrap,
+				.tl-card[data-layout="mobile"] .lux-rp-bar {
+					width: 100%;
+				}
+				.tl-card[data-layout="mobile"] .lux-rp-trigger {
+					flex: 1 1 auto;
+					justify-content: space-between;
+				}
 				.tl-card[data-layout="mobile"] .tl-controls .tl-range-label {
 					align-self: flex-end;
 				}
-				.tl-card[data-layout="mobile"] .tl-metrics {
-					grid-template-columns: repeat(2, minmax(0, 1fr));
-					gap: 6px;
-				}
-				.tl-card[data-layout="mobile"] .tl-metrics .lux-metric {
-					padding: 8px 9px;
-				}
+				.tl-card[data-layout="mobile"] .tl-metrics { gap: 6px; }
+				.tl-card[data-layout="mobile"] .tl-metrics .lux-metric { padding: 8px 9px; }
 				.tl-card[data-layout="mobile"] .tl-metrics .lux-metric strong {
-					font-size: 17px;
+					font-size: 16.5px;
 					margin-top: 3px;
 				}
-				.tl-card[data-layout="mobile"] .tl-wrap {
-					gap: 8px;
-				}
+				.tl-card[data-layout="mobile"] .tl-wrap { gap: 8px; }
 				.tl-card[data-layout="mobile"] .tl-track-row {
 					grid-template-columns: 1fr;
 					gap: 3px;
 				}
-				.tl-card[data-layout="mobile"] .tl-lane {
-					height: 28px;
-				}
-				.tl-card[data-layout="mobile"] .tl-seg {
-					font-size: 10.5px;
-				}
-				.tl-card[data-layout="mobile"] .tl-axis-row {
-					grid-template-columns: 1fr;
-				}
-				.tl-card[data-layout="mobile"] .tl-axis-spacer {
-					display: none;
-				}
+				.tl-card[data-layout="mobile"] .tl-lane { height: 28px; }
+				.tl-card[data-layout="mobile"] .tl-seg { font-size: 10.5px; }
+				.tl-card[data-layout="mobile"] .tl-axis-row { grid-template-columns: 1fr; }
+				.tl-card[data-layout="mobile"] .tl-axis-spacer { display: none; }
 				.tl-card[data-layout="mobile"] .tl-legend {
 					flex-wrap: nowrap;
 					overflow-x: auto;
@@ -2255,32 +2509,20 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					scrollbar-width: none;
 					padding-bottom: 2px;
 				}
-				.tl-card[data-layout="mobile"] .tl-legend::-webkit-scrollbar {
-					display: none;
-				}
+				.tl-card[data-layout="mobile"] .tl-legend::-webkit-scrollbar { display: none; }
 				.tl-card[data-layout="mobile"] .tl-legend span {
 					white-space: nowrap;
 					flex-shrink: 0;
 				}
-				.tl-card[data-layout="mobile"] .tl-note {
-					font-size: 11px;
-					padding: 8px 10px;
-				}
-				.tl-card[data-layout="mobile"] .dec-wrap {
-					margin-top: 14px;
-					padding-top: 12px;
-				}
-				.tl-card[data-layout="mobile"] .dec-preview {
-					display: none;
-				}
+				.tl-card[data-layout="mobile"] .tl-note { font-size: 11px; padding: 8px 10px; }
+				.tl-card[data-layout="mobile"] .dec-wrap { margin-top: 14px; padding-top: 12px; }
+				.tl-card[data-layout="mobile"] .dec-preview { display: none; }
 				.tl-card[data-layout="mobile"] .dec-filters-row {
 					flex-direction: column;
 					align-items: stretch;
 					gap: 5px;
 				}
-				.tl-card[data-layout="mobile"] .dec-channel-label {
-					display: none;
-				}
+				.tl-card[data-layout="mobile"] .dec-channel-label { display: none; }
 				.tl-card[data-layout="mobile"] .dec-panel .lux-segments {
 					display: flex;
 					flex-wrap: nowrap;
@@ -2288,9 +2530,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					scrollbar-width: none;
 					width: 100%;
 				}
-				.tl-card[data-layout="mobile"] .dec-panel .lux-segments::-webkit-scrollbar {
-					display: none;
-				}
+				.tl-card[data-layout="mobile"] .dec-panel .lux-segments::-webkit-scrollbar { display: none; }
 				.tl-card[data-layout="mobile"] .dec-panel .lux-segments button {
 					white-space: nowrap;
 					flex-shrink: 0;
@@ -2309,12 +2549,8 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				}
 
 				/* Extra-schmale Smartphones (<= 370 px) */
-				.tl-card.tl-narrow .lux-symbol {
-					display: none;
-				}
-				.tl-card.tl-narrow .tl-metrics .lux-metric strong {
-					font-size: 16px;
-				}
+				.tl-card.tl-narrow .lux-symbol { display: none; }
+				.tl-card.tl-narrow .tl-metrics .lux-metric strong { font-size: 15.5px; }
 			</style>
 
 			<article class="lux-card tl-card" data-ref="card" data-layout="desktop">
@@ -2326,27 +2562,31 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					</div>
 					<div class="lux-head-right tl-head-right">
 						<div class="tl-status-pills" data-ref="statusPills" aria-live="polite"></div>
-						<div data-ref="statusBadgeWrap">${luxBadge('missing', 'Warte auf Daten')}</div>
+						<div class="tl-badge-wrap" data-ref="statusBadgeWrap">${luxBadge('missing', 'Warte auf Daten')}</div>
+						<button type="button" class="lux-info-btn hidden" data-ref="coverageInfoBtn" aria-expanded="false" aria-label="Hinweis zur Datenabdeckung anzeigen" title="Hinweis zur Datenabdeckung">${luxIcon('info')}</button>
 					</div>
 				</header>
 
 				<div class="lux-split tl-controls">
-					<div class="lux-segments" role="group" aria-label="Zeitraum auswählen" data-ref="tfGroup">${btns}</div>
-					<span class="lux-tiny lux-muted lux-num tl-range-label" data-ref="rangeLabel">\u2013</span>
+					<div class="tl-controls-left">
+						<div class="lux-segments" role="group" aria-label="Zeitraum auswählen" data-ref="tfGroup">${btns}</div>
+						${luxDateRangePickerHtml('Zeitraum für Taktanalyse wählen')}
+					</div>
+					<span class="lux-tiny lux-muted lux-num tl-range-label hidden" data-ref="rangeLabel">\u2013</span>
 				</div>
 
-				<div class="tl-metrics">
-					<div class="lux-metric">
+				<div class="tl-metrics" data-ref="metricsGrid">
+					<div class="lux-metric" data-ref="metricStartsTile">
 						<span class="lux-metric-label" data-ref="metricStartsLabel">Starts</span>
 						<strong data-ref="metricStartsVal">\u2013</strong>
 						<span class="lux-caption" data-ref="metricStartsCap">kein Lebenszeitdurchschnitt</span>
 					</div>
-					<div class="lux-metric">
+					<div class="lux-metric" data-ref="metricMedianTile">
 						<span class="lux-metric-label">Median-Taktlänge</span>
 						<strong data-ref="metricMedianVal">\u2013</strong>
 						<span class="lux-caption" data-ref="metricMedianCap">nur erfasste Takte</span>
 					</div>
-					<div class="lux-metric">
+					<div class="lux-metric" data-ref="metricDefrostTile">
 						<span class="lux-metric-label">Abtauungen</span>
 						<strong data-ref="metricDefrostVal">\u2013</strong>
 						<span class="lux-caption" data-ref="metricDefrostCap">separate Betriebsart</span>
@@ -2361,10 +2601,15 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 						<strong data-ref="metricEnergyVal">\u2013</strong>
 						<span class="lux-caption" data-ref="metricEnergyCap">elektrisch (Zähler)</span>
 					</div>
-					<div class="lux-metric">
+					<div class="lux-metric" data-ref="metricCopTile">
 						<span class="lux-metric-label" data-ref="metricCopLabel">COP</span>
 						<strong data-ref="metricCopVal">\u2013</strong>
 						<span class="lux-caption" data-ref="metricCopCap">Wärme / Strom</span>
+					</div>
+					<div class="lux-metric" data-ref="metricTempTile">
+						<span class="lux-metric-label" data-ref="metricTempLabel">Ø Außen</span>
+						<strong data-ref="metricTempVal">\u2013</strong>
+						<span class="lux-caption" data-ref="metricTempCap">Min / Max</span>
 					</div>
 				</div>
 
@@ -2432,6 +2677,41 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		super._collectRefs();
 		const r = this._refs;
 
+		this._rangePicker = new LuxDateRangeController({
+			shadowRoot: this.shadowRoot,
+			hostEl: r.card,
+			getCurrentRange: () =>
+				this._rangeStart > 0 && this._rangeEnd > this._rangeStart
+					? { start: this._rangeStart, end: this._rangeEnd, isLive: this._isLiveMode() }
+					: this._getActiveWindow(),
+			onApply: range => {
+				this._customRange = range;
+				this._hideTooltip();
+				this._syncTimeframeButtons();
+				this._syncRangePicker();
+				this._updateSubtitle();
+				void this._fetchHistory();
+			},
+			onResetLive: () => {
+				this._customRange = null;
+				this._hideTooltip();
+				this._syncTimeframeButtons();
+				this._syncRangePicker();
+				this._updateSubtitle();
+				void this._fetchHistory();
+			},
+		});
+
+		if (r.coverageInfoBtn) {
+			r.coverageInfoBtn.addEventListener('click', () => {
+				this._coverageInfoOpen = !this._coverageInfoOpen;
+				r.coverageInfoBtn.setAttribute('aria-expanded', String(this._coverageInfoOpen));
+				if (r.coverageNote) {
+					r.coverageNote.classList.toggle('hidden', !this._coverageInfoOpen);
+				}
+			});
+		}
+
 		if (r.tfGroup) {
 			r.tfGroup.addEventListener('click', ev => {
 				const btn = ev.target?.closest?.('.tf-btn');
@@ -2439,10 +2719,12 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 					return;
 				}
 				const h = parseInt(btn.dataset.hours, 10);
-				if (Number.isFinite(h) && h > 0 && h !== this._hours) {
+				if (Number.isFinite(h) && h > 0 && (h !== this._hours || !this._isLiveMode())) {
 					this._hours = h;
+					this._customRange = null;
 					this._hideTooltip();
 					this._syncTimeframeButtons();
+					this._syncRangePicker();
 					this._updateSubtitle();
 					void this._fetchHistory();
 				}
@@ -2515,9 +2797,10 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 	}
 
 	_syncTimeframeButtons() {
+		const isLive = this._isLiveMode();
 		const buttons = this.shadowRoot?.querySelectorAll('.tf-btn') || [];
 		for (const btn of buttons) {
-			const active = parseInt(btn.dataset.hours, 10) === this._hours;
+			const active = isLive && parseInt(btn.dataset.hours, 10) === this._hours;
 			btn.setAttribute('aria-pressed', String(active));
 			btn.classList.toggle('active', active);
 		}
@@ -2595,16 +2878,13 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		}
 
 		const axisFrag = document.createDocumentFragment();
-		const tfMeta = TIMEFRAMES.find(tf => tf.hours === this._hours) || TIMEFRAMES[2];
 		const lanePx = r.axisLane.clientWidth || 560;
-		const minStepMin =
-			lanePx < 300
-				? Math.max(tfMeta.stepMin * 2, 60)
-				: lanePx < 440
-					? Math.max(tfMeta.stepMin, 60)
-					: tfMeta.stepMin;
-		const stepMs = minStepMin * 60 * 1000;
+		const spanMin = span / 60000;
+		const targetTicks = Math.max(3, Math.floor(lanePx / (lanePx < 360 ? 72 : 98)));
+		const niceStepsMin = [15, 30, 60, 120, 180, 240, 360, 720, 1440, 2880, 4320, 10080, 20160, 43200];
+		const stepMs = (niceStepsMin.find(m => m >= spanMin / targetTicks) || 43200) * 60000;
 		const firstTick = Math.ceil(this._rangeStart / stepMs) * stepMs;
+		const multiDay = span >= 48 * 3600 * 1000;
 
 		for (let ts = firstTick; ts <= this._rangeEnd; ts += stepMs) {
 			const pct = ((ts - this._rangeStart) / span) * 100;
@@ -2615,7 +2895,11 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			tick.className = 'tl-axis-tick';
 			tick.style.left = `${pct.toFixed(2)}%`;
 			const d = new Date(ts);
-			tick.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+			const isMidnight = d.getHours() === 0 && d.getMinutes() === 0;
+			tick.textContent =
+				multiDay || isMidnight
+					? `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.`
+					: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 			axisFrag.appendChild(tick);
 		}
 		r.axisLane.replaceChildren(axisFrag);
@@ -2653,9 +2937,14 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			this._decisionLogOpen = this._settings?.decisionLogDefaultOpen !== false;
 		}
 
-		const rangeEnd = this._rangeEnd || Date.now();
-		const rangeStart = this._rangeStart || rangeEnd - this._hours * 3600 * 1000;
-		const rangeKey = `${this._hours}|${Math.floor(rangeStart / 30000)}|${visCount}|${this._decisionFilter}|${this._decisionChannelFilter}`;
+		const win =
+			this._rangeStart > 0 && this._rangeEnd > this._rangeStart
+				? { start: this._rangeStart, end: this._rangeEnd }
+				: this._getActiveWindow();
+		const rangeStart = win.start;
+		const rangeEnd = win.end;
+		const spanLabel = this._formatSpanBadge();
+		const rangeKey = `${spanLabel}|${Math.floor(rangeStart / 30000)}|${Math.floor(rangeEnd / 30000)}|${visCount}|${this._decisionFilter}|${this._decisionChannelFilter}`;
 
 		const decMeta = this._getStateMeta('decisionLogJson', { staleAfterSec: 0 });
 		const raw = decMeta.isMissing || decMeta.isError ? null : decMeta.confirmedVal;
@@ -2684,7 +2973,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			r.decisionChevron.textContent = this._decisionLogOpen ? '\u25be' : '\u25b8';
 		}
 		if (r.decisionHeaderText) {
-			r.decisionHeaderText.textContent = `Warum macht die Wärmepumpe das? (${entries.length} · ${this._hours} h)`;
+			r.decisionHeaderText.textContent = `Warum macht die Wärmepumpe das? (${entries.length} · ${spanLabel})`;
 		}
 		r.decisionPanel.classList.toggle('hidden', !this._decisionLogOpen);
 
@@ -2696,7 +2985,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				});
 				r.decisionPreview.textContent = `${latestTime} · ${String(entries[0].summary)}`;
 			} else {
-				r.decisionPreview.textContent = `Keine Einträge in den letzten ${this._hours} h`;
+				r.decisionPreview.textContent = `Keine Einträge im gewählten Zeitraum (${spanLabel})`;
 			}
 		}
 
@@ -2755,7 +3044,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			empty.className = 'lux-empty';
 			empty.textContent =
 				entries.length === 0
-					? `Keine Regelentscheidungen im ${this._hours}-h-Zeitraum.`
+					? `Keine Regelentscheidungen im gewählten Zeitraum (${spanLabel}).`
 					: this._decisionChannelFilter === 'eeprom'
 						? 'Keine EEPROM-Schreibvorgänge für den gewählten Filter (0 % Flash-Verschleiß).'
 						: 'Keine Einträge für den gewählten Filter.';
@@ -2997,12 +3286,15 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 		if (!r?.title) {
 			return;
 		}
+		const cfg = this._settings || {};
 
 		this._updateResponsiveLayout();
-		r.title.textContent = String(this._settings?.title || 'Takte verstehen');
+		this._syncRangePicker();
+		this._syncMetricsVisibility();
+		r.title.textContent = String(cfg.title || 'Takte verstehen');
 
 		if (!this._hoursInitialized) {
-			const cfgHours = this._toNum(this._settings?.defaultHours);
+			const cfgHours = this._toNum(cfg.defaultHours);
 			if (cfgHours && TIMEFRAMES.some(tf => tf.hours === cfgHours)) {
 				this._hours = cfgHours;
 			}
@@ -3012,8 +3304,16 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 
 		const prefix = this._getInstancePrefix();
 		const track3Id = prefix ? this._resolveTrack3FullId(prefix) : '';
-		const historySetting = String(this._settings?.historyInstance || '').trim();
-		const energySettingsKey = `${String(this._settings?.thermalEnergyOid || '').trim()}|${String(this._settings?.electricalEnergyOid || '').trim()}`;
+		const historySetting = String(cfg.historyInstance || '').trim();
+		const metricFetchKey = [
+			String(cfg.thermalEnergyOid || '').trim(),
+			String(cfg.electricalEnergyOid || '').trim(),
+			String(cfg.outsideTempOid || '').trim(),
+			cfg.showMetricHeat !== false ? '1' : '0',
+			cfg.showMetricEnergy !== false ? '1' : '0',
+			cfg.showMetricCop !== false ? '1' : '0',
+			cfg.showMetricAvgTemp !== false ? '1' : '0',
+		].join('|');
 
 		this._renderHeaderStatusPills();
 
@@ -3021,6 +3321,12 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			this._updateSubtitle();
 			if (r.statusBadgeWrap) {
 				r.statusBadgeWrap.innerHTML = luxBadge('missing', 'Keine Instanz');
+			}
+			if (r.coverageInfoBtn) {
+				r.coverageInfoBtn.classList.add('hidden');
+			}
+			if (r.coverageNote) {
+				r.coverageNote.classList.add('hidden');
 			}
 			this._renderDecisionLog(true);
 			return;
@@ -3042,7 +3348,7 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 			prefix !== this._lastPrefix ||
 			track3Id !== this._lastTrack3Id ||
 			historySetting !== this._lastHistorySetting ||
-			energySettingsKey !== this._lastEnergySettingsKey
+			metricFetchKey !== this._lastMetricFetchKey
 		) {
 			if (prefix !== this._lastPrefix || historySetting !== this._lastHistorySetting) {
 				this._hasLoadedHistory = false;
@@ -3051,16 +3357,17 @@ class LuxtronikCycleTimeline extends LuxtronikBaseCard {
 				this._loggingCheckKey = '';
 				this._cachedAdapterPrefix = '';
 				this._cachedAdapterCfg = null;
-				this._oidMetaCache.clear();
 				this._tracks = [];
 			}
 			this._lastPrefix = prefix;
 			this._lastTrack3Id = track3Id;
 			this._lastHistorySetting = historySetting;
-			this._lastEnergySettingsKey = energySettingsKey;
+			this._lastMetricFetchKey = metricFetchKey;
 			void this._fetchHistory();
 		} else {
-			this._updateLiveSegment();
+			if (this._isLiveMode()) {
+				this._updateLiveSegment();
+			}
 			this._renderTimeline();
 			this._updateSummaryMetrics();
 		}

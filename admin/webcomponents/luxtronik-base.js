@@ -2,8 +2,9 @@
 /**
  * Gemeinsame Basisklasse & V2-Designsystem für alle Luxtronik `@iobroker/web-components`.
  * Kapselt Socket-Handling, State-Abos mit q/ack/Zeitstempel-Auswertung, rAF-Renderbündelung,
- * 3 Karten-Themes (Hell, Dunkel, Transparent/Host), Farbwelten, Kompaktlayout,
- * Sicherheitsdialoge sowie Edit-/Read-only-Schutz.
+ * 16 Karten-Themes (inkl. Glass, AMOLED, Material 3, Lovelace, Catppuccin & Liquid Glass),
+ * Farbwelten, Kompaktlayout, Info-Icon-Buttons, einheitlichen Datums-/Zeitraum-Popover-Selektor,
+ * automatische Per-OID-History-Erkennung, Sicherheitsdialoge sowie Edit-/Read-only-Schutz.
  */
 
 export const LUX_COLORS = {
@@ -32,7 +33,25 @@ export const LUX_QUALITY_LABELS = {
 	missing: ['Keine Daten', 'muted'],
 };
 
-const VALID_THEMES = new Set(['auto', 'light', 'dark', 'transparent']);
+const VALID_THEMES = new Set([
+	'auto',
+	'light',
+	'dark',
+	'transparent',
+	'lovelace',
+	'amoled',
+	'glass',
+	'material3',
+	'material3-dark',
+	'frosted-glass',
+	'catppuccin-latte',
+	'catppuccin-frappe',
+	'catppuccin-macchiato',
+	'catppuccin-mocha',
+	'liquid-glass',
+	'liquid-glass-dark',
+]);
+
 const VALID_ACCENTS = new Set(['emerald', 'blue', 'amber', 'violet', 'slate']);
 
 const LUX_HTML_ENTITIES = {
@@ -42,6 +61,36 @@ const LUX_HTML_ENTITIES = {
 	'"': 'quot',
 	"'": '#39',
 };
+
+const LUX_MONTH_NAMES_DE = [
+	'Januar',
+	'Februar',
+	'März',
+	'April',
+	'Mai',
+	'Juni',
+	'Juli',
+	'August',
+	'September',
+	'Oktober',
+	'November',
+	'Dezember',
+];
+
+const LUX_WEEKDAYS_DE = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+
+export const LUX_DATE_RANGE_PRESETS = [
+	{ key: 'today', label: 'Heute' },
+	{ key: 'yesterday', label: 'Gestern' },
+	{ key: 'this_week', label: 'Diese Woche' },
+	{ key: 'last_week', label: 'Letzte Woche' },
+	{ key: 'this_month', label: 'Dieser Monat' },
+	{ key: 'last_month', label: 'Letzter Monat' },
+	{ key: 'this_quarter', label: 'Dieses Quartal' },
+	{ key: 'last_quarter', label: 'Letztes Quartal' },
+	{ key: 'this_year', label: 'Dieses Jahr' },
+	{ key: 'last_year', label: 'Letztes Jahr' },
+];
 
 /**
  * Escapet HTML-Sonderzeichen für sichere Textausgabe.
@@ -112,7 +161,7 @@ export function luxBadge(quality = 'missing', customText = '') {
 }
 
 /**
- * Liefert ein klares V2-Linien-SVG-Icon für Karten-Header und Schemata.
+ * Liefert ein klares V2-Linien-SVG-Icon für Karten-Header, Info-Buttons und Schemata.
  *
  * @param {string} [kind] - Icon-Schlüssel.
  * @returns {string} SVG-Markup.
@@ -130,14 +179,627 @@ export function luxIcon(kind = 'heat') {
 			'<path d="M4 5h16M6 5v14m6-14v14m6-14v14M4 19h16"/><circle cx="6" cy="10" r="2"/><circle cx="12" cy="14" r="2"/><circle cx="18" cy="10" r="2"/>',
 		gauge: '<path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-5"/><circle cx="12" cy="17" r="1.5"/>',
 		flow: '<path d="M3 8h11m0 0-3-3m3 3-3 3M21 16H10m0 0 3-3m-3 3 3 3"/>',
+		info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4m0-4h.01"/>',
+		reset: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
 	};
 	return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[kind] || paths.heat}</svg>`;
 }
 
 /**
+ * Formatiert einen Zeitstempel als `YYYY-MM-DD`.
+ *
+ * @param {number} ts - Unix-Zeitstempel in ms.
+ * @returns {string} Lokales ISO-Datum.
+ */
+export function luxFormatDateInput(ts) {
+	const d = new Date(ts);
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Formatiert einen Zeitstempel als `DD.MM.YYYY HH:MM`.
+ *
+ * @param {number} ts - Unix-Zeitstempel in ms.
+ * @returns {string} Deutsches Datum mit Uhrzeit.
+ */
+export function luxFormatDateTimeDe(ts) {
+	if (!Number.isFinite(ts) || ts <= 0) {
+		return '\u2013';
+	}
+	const d = new Date(ts);
+	const pad = n => String(n).padStart(2, '0');
+	return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * Parst eine Eingabe wie `24.12.2026 23:17` oder `24.12.2026` in einen lokalen Zeitstempel (ms).
+ *
+ * @param {string} raw - Benutzereingabe.
+ * @param {boolean} [endOfDayFallback] - Bei fehlender Uhrzeit 23:59:59.999 statt 00:00:00.000 nutzen.
+ * @returns {number | null} Zeitstempel in ms oder null bei ungültigem Format.
+ */
+export function luxParseDateTimeDe(raw, endOfDayFallback = false) {
+	const clean = String(raw || '').trim();
+	const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/.exec(clean);
+	if (!m) {
+		return null;
+	}
+	const day = parseInt(m[1], 10);
+	const month = parseInt(m[2], 10);
+	const year = parseInt(m[3], 10);
+	const hasTime = m[4] !== undefined && m[5] !== undefined;
+	const hour = hasTime ? parseInt(m[4], 10) : endOfDayFallback ? 23 : 0;
+	const minute = hasTime ? parseInt(m[5], 10) : endOfDayFallback ? 59 : 0;
+	const sec = hasTime ? 0 : endOfDayFallback ? 59 : 0;
+	const ms = hasTime ? 0 : endOfDayFallback ? 999 : 0;
+
+	if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) {
+		return null;
+	}
+	const d = new Date(year, month - 1, day, hour, minute, sec, ms);
+	if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+		return null;
+	}
+	return d.getTime();
+}
+
+/**
+ * Rechnet ein gewähltes ISO-Datum (`YYYY-MM-DD`) in das Fensterende um (`null` für heute/Live).
+ *
+ * @param {string} dateStr - Datum im Format `YYYY-MM-DD`.
+ * @returns {number | null} End-Zeitstempel in ms oder null.
+ */
+export function luxDateInputToEndTs(dateStr) {
+	const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+	if (!m) {
+		return null;
+	}
+	const now = Date.now();
+	if (luxFormatDateInput(now) === `${m[1]}-${m[2]}-${m[3]}`) {
+		return null;
+	}
+	const endOfDay = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59, 999).getTime();
+	return endOfDay >= now ? null : endOfDay;
+}
+
+/**
+ * Berechnet Start, Ende und Live-Flag für ein Zeitfenster.
+ *
+ * @param {number} hours - Fensterlänge in Stunden.
+ * @param {number | null} customEndTs - Historischer Endzeitpunkt oder null für Live.
+ * @returns {{ start: number, end: number, isLive: boolean }} Aufgelöstes Zeitfenster.
+ */
+export function luxResolveTimeWindow(hours, customEndTs) {
+	const now = Date.now();
+	const spanMs = Math.max(1, hours) * 3600 * 1000;
+	if (!customEndTs || !Number.isFinite(customEndTs) || customEndTs >= now - 30000) {
+		return { start: now - spanMs, end: now, isLive: true };
+	}
+	const end = Math.min(customEndTs, now);
+	return { start: end - spanMs, end, isLive: false };
+}
+
+/**
+ * Berechnet Start- und Endzeitstempel für eines der vordefinierten Presets (`Heute`, `Gestern`, `Diese Woche`, ...).
+ *
+ * @param {string} presetKey - Schlüssel aus `LUX_DATE_RANGE_PRESETS`.
+ * @param {number} [nowTs] - Bezugszeitpunkt in ms.
+ * @returns {{ start: number, end: number } | null} Zeitbereich in ms oder null.
+ */
+export function luxComputeDatePreset(presetKey, nowTs = Date.now()) {
+	const now = new Date(nowTs);
+	const y = now.getFullYear();
+	const m = now.getMonth();
+	const d = now.getDate();
+	const startOfDay = (yr, mo, dy) => new Date(yr, mo, dy, 0, 0, 0, 0).getTime();
+	const endOfDay = (yr, mo, dy) => new Date(yr, mo, dy, 23, 59, 59, 999).getTime();
+
+	// Montag als Wochenbeginn (0 = Montag .. 6 = Sonntag)
+	const mondayOffset = (now.getDay() + 6) % 7;
+
+	switch (presetKey) {
+		case 'today':
+			return { start: startOfDay(y, m, d), end: nowTs };
+		case 'yesterday':
+			return { start: startOfDay(y, m, d - 1), end: endOfDay(y, m, d - 1) };
+		case 'this_week':
+			return { start: startOfDay(y, m, d - mondayOffset), end: nowTs };
+		case 'last_week':
+			return {
+				start: startOfDay(y, m, d - mondayOffset - 7),
+				end: endOfDay(y, m, d - mondayOffset - 1),
+			};
+		case 'this_month':
+			return { start: startOfDay(y, m, 1), end: nowTs };
+		case 'last_month':
+			return { start: startOfDay(y, m - 1, 1), end: endOfDay(y, m, 0) };
+		case 'this_quarter': {
+			const qStartMonth = Math.floor(m / 3) * 3;
+			return { start: startOfDay(y, qStartMonth, 1), end: nowTs };
+		}
+		case 'last_quarter': {
+			const qStartMonth = Math.floor(m / 3) * 3 - 3;
+			return { start: startOfDay(y, qStartMonth, 1), end: endOfDay(y, qStartMonth + 3, 0) };
+		}
+		case 'this_year':
+			return { start: startOfDay(y, 0, 1), end: nowTs };
+		case 'last_year':
+			return { start: startOfDay(y - 1, 0, 1), end: endOfDay(y - 1, 11, 31) };
+		default:
+			return null;
+	}
+}
+
+/**
+ * Erzeugt das HTML-Markup für den Trigger und das Popover des DTA-Luchs-Stil Zeitraum-Selektors.
+ *
+ * @param {string} [ariaLabel] - Zugängliche Beschriftung.
+ * @returns {string} HTML-Markup.
+ */
+export function luxDateRangePickerHtml(ariaLabel = 'Zeitraum auswählen') {
+	const presetsHtml = LUX_DATE_RANGE_PRESETS.map(
+		p => `<button type="button" class="lux-rp-preset" data-rp-preset="${p.key}">${luxEsc(p.label)}</button>`,
+	).join('');
+	const weekdaysHtml = LUX_WEEKDAYS_DE.map(w => `<span class="lux-rp-wd">${w}</span>`).join('');
+
+	return `<div class="lux-rp-wrap" data-ref="rangePickerWrap">
+		<div class="lux-rp-bar" role="group" aria-label="${luxEsc(ariaLabel)}">
+			<button type="button" class="lux-rp-trigger" data-ref="rangeTrigger" aria-expanded="false" aria-haspopup="dialog" title="Zeitraum &amp; Kalender öffnen">
+				<span class="lux-rp-trigger-text" data-ref="rangeTriggerText">\u2013</span>
+				<span class="lux-rp-trigger-icon">${luxIcon('clock')}</span>
+			</button>
+			<button type="button" class="lux-rp-reset hidden" data-ref="rangeResetBtn" title="Zurück zur Live-Ansicht" aria-label="Zurück zur Live-Ansicht">${luxIcon('reset')}</button>
+		</div>
+		<div class="lux-rp-popover hidden" data-ref="rangePopover" role="dialog" aria-label="${luxEsc(ariaLabel)}">
+			<div class="lux-rp-presets" data-ref="rangePresets">${presetsHtml}</div>
+			<div class="lux-rp-main">
+				<div class="lux-rp-inputs">
+					<label class="lux-rp-field">
+						<span>Von</span>
+						<input type="text" class="lux-rp-input" data-ref="rangeFromInput" placeholder="TT.MM.JJJJ HH:MM" autocomplete="off" />
+					</label>
+					<label class="lux-rp-field">
+						<span>Bis</span>
+						<input type="text" class="lux-rp-input" data-ref="rangeToInput" placeholder="TT.MM.JJJJ HH:MM" autocomplete="off" />
+					</label>
+				</div>
+				<div class="lux-rp-cal-head">
+					<button type="button" class="lux-rp-nav-btn" data-rp-month="-1" aria-label="Vorheriger Monat">\u2039</button>
+					<strong class="lux-rp-month-label" data-ref="rangeMonthLabel"></strong>
+					<button type="button" class="lux-rp-nav-btn" data-rp-month="1" aria-label="Nächster Monat">\u203a</button>
+				</div>
+				<div class="lux-rp-weekdays">${weekdaysHtml}</div>
+				<div class="lux-rp-days" data-ref="rangeDaysGrid"></div>
+				<div class="lux-rp-actions">
+					<button type="button" class="lux-btn" data-rp-action="cancel">Abbrechen</button>
+					<button type="button" class="lux-btn primary" data-rp-action="apply">Anzeigen</button>
+				</div>
+			</div>
+		</div>
+	</div>`;
+}
+
+/**
+ * Legacy-Wrapper für Abwärtskompatibilität mit älteren Aufrufen.
+ *
+ * @param {string} [ariaLabel] - Beschriftung.
+ * @returns {string} HTML-Markup.
+ */
+export function luxDateNavHtml(ariaLabel = 'Datum auswählen') {
+	return luxDateRangePickerHtml(ariaLabel);
+}
+
+/**
+ * Interaktiver Controller für den Zeitraum-Popover-Selektor (Presets, Von/Bis-Felder, Monatskalender mit Bereichswahl).
+ */
+export class LuxDateRangeController {
+	/**
+	 * Erstellt und verdrahtet den Controller mit den DOM-Elementen im Shadow Root.
+	 *
+	 * @param {object} opts - Optionen.
+	 * @param {ShadowRoot} opts.shadowRoot - Shadow Root der Komponente.
+	 * @param {HTMLElement | null} opts.hostEl - Karten-Container für Ausrichtung/Click-Outside.
+	 * @param {() => { start: number, end: number, isLive: boolean }} opts.getCurrentRange - Liefert den aktuellen Bereich.
+	 * @param {(range: { start: number, end: number, presetKey: string | null }) => void} opts.onApply - Callback bei „Anzeigen“.
+	 * @param {() => void} opts.onResetLive - Callback bei Klick auf Reset (`↺`).
+	 */
+	constructor(opts) {
+		this._shadow = opts.shadowRoot;
+		this._hostEl = opts.hostEl;
+		this._getCurrentRange = opts.getCurrentRange;
+		this._onApply = opts.onApply;
+		this._onResetLive = opts.onResetLive;
+
+		this._wrap = this._shadow?.querySelector('[data-ref="rangePickerWrap"]') || null;
+		this._trigger = this._shadow?.querySelector('[data-ref="rangeTrigger"]') || null;
+		this._triggerText = this._shadow?.querySelector('[data-ref="rangeTriggerText"]') || null;
+		this._resetBtn = this._shadow?.querySelector('[data-ref="rangeResetBtn"]') || null;
+		this._popover = this._shadow?.querySelector('[data-ref="rangePopover"]') || null;
+		this._fromInput = this._shadow?.querySelector('[data-ref="rangeFromInput"]') || null;
+		this._toInput = this._shadow?.querySelector('[data-ref="rangeToInput"]') || null;
+		this._monthLabel = this._shadow?.querySelector('[data-ref="rangeMonthLabel"]') || null;
+		this._daysGrid = this._shadow?.querySelector('[data-ref="rangeDaysGrid"]') || null;
+
+		this._open = false;
+		this._draftStart = 0;
+		this._draftEnd = 0;
+		this._draftPreset = null;
+		this._pickingEnd = false;
+		this._viewYear = new Date().getFullYear();
+		this._viewMonth = new Date().getMonth();
+
+		this._onDocPointerDown = ev => {
+			if (!this._open || !this._wrap) {
+				return;
+			}
+			const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+			if (!path.includes(this._wrap)) {
+				this.close();
+			}
+		};
+		this._onDocKeyDown = ev => {
+			if (this._open && ev.key === 'Escape') {
+				ev.stopPropagation();
+				this.close();
+				this._trigger?.focus?.();
+			}
+		};
+
+		this._bindEvents();
+	}
+
+	_bindEvents() {
+		if (!this._wrap) {
+			return;
+		}
+		this._trigger?.addEventListener('click', () => {
+			if (this._open) {
+				this.close();
+			} else {
+				this.open();
+			}
+		});
+
+		this._resetBtn?.addEventListener('click', () => {
+			this.close();
+			this._onResetLive?.();
+		});
+
+		this._popover?.addEventListener('click', ev => {
+			const presetBtn = ev.target?.closest?.('[data-rp-preset]');
+			if (presetBtn) {
+				const key = presetBtn.getAttribute('data-rp-preset');
+				const calc = luxComputeDatePreset(key);
+				if (calc) {
+					this._draftStart = calc.start;
+					this._draftEnd = calc.end;
+					this._draftPreset = key;
+					this._pickingEnd = false;
+					const endDate = new Date(calc.end);
+					this._viewYear = endDate.getFullYear();
+					this._viewMonth = endDate.getMonth();
+					this._renderPopover();
+				}
+				return;
+			}
+
+			const monthBtn = ev.target?.closest?.('[data-rp-month]');
+			if (monthBtn) {
+				const delta = parseInt(monthBtn.getAttribute('data-rp-month'), 10);
+				if (delta === -1 || delta === 1) {
+					const next = new Date(this._viewYear, this._viewMonth + delta, 1);
+					this._viewYear = next.getFullYear();
+					this._viewMonth = next.getMonth();
+					this._renderPopover();
+				}
+				return;
+			}
+
+			const dayBtn = ev.target?.closest?.('[data-rp-day]');
+			if (dayBtn && !dayBtn.disabled) {
+				const ts = parseInt(dayBtn.getAttribute('data-rp-day'), 10);
+				if (Number.isFinite(ts)) {
+					this._handleDayClick(ts);
+				}
+				return;
+			}
+
+			const actBtn = ev.target?.closest?.('[data-rp-action]');
+			if (actBtn) {
+				const action = actBtn.getAttribute('data-rp-action');
+				if (action === 'cancel') {
+					this.close();
+				} else if (action === 'apply') {
+					this._commitApply();
+				}
+			}
+		});
+
+		const syncFromInput = () => {
+			const parsed = luxParseDateTimeDe(this._fromInput?.value, false);
+			if (parsed !== null) {
+				this._draftStart = parsed;
+				if (this._draftEnd < this._draftStart) {
+					this._draftEnd = Math.min(Date.now(), this._draftStart + 3600000);
+				}
+				this._draftPreset = null;
+				const d = new Date(parsed);
+				this._viewYear = d.getFullYear();
+				this._viewMonth = d.getMonth();
+				this._fromInput.classList.remove('invalid');
+				this._renderPopover(true);
+			} else if (this._fromInput) {
+				this._fromInput.classList.add('invalid');
+			}
+		};
+
+		const syncToInput = () => {
+			const parsed = luxParseDateTimeDe(this._toInput?.value, true);
+			if (parsed !== null) {
+				this._draftEnd = Math.min(Date.now(), parsed);
+				if (this._draftEnd < this._draftStart) {
+					this._draftStart = Math.max(0, this._draftEnd - 3600000);
+				}
+				this._draftPreset = null;
+				const d = new Date(this._draftEnd);
+				this._viewYear = d.getFullYear();
+				this._viewMonth = d.getMonth();
+				this._toInput.classList.remove('invalid');
+				this._renderPopover(true);
+			} else if (this._toInput) {
+				this._toInput.classList.add('invalid');
+			}
+		};
+
+		this._fromInput?.addEventListener('change', syncFromInput);
+		this._toInput?.addEventListener('change', syncToInput);
+		this._fromInput?.addEventListener('keydown', ev => {
+			if (ev.key === 'Enter') {
+				syncFromInput();
+				this._commitApply();
+			}
+		});
+		this._toInput?.addEventListener('keydown', ev => {
+			if (ev.key === 'Enter') {
+				syncToInput();
+				this._commitApply();
+			}
+		});
+	}
+
+	_handleDayClick(dayStartTs) {
+		const now = Date.now();
+		const clicked = new Date(dayStartTs);
+		const endOfClicked = Math.min(
+			now,
+			new Date(clicked.getFullYear(), clicked.getMonth(), clicked.getDate(), 23, 59, 59, 999).getTime(),
+		);
+		this._draftPreset = null;
+
+		if (!this._pickingEnd) {
+			this._draftStart = dayStartTs;
+			this._draftEnd = Math.max(dayStartTs, endOfClicked);
+			this._pickingEnd = true;
+		} else {
+			const startDay = new Date(this._draftStart);
+			const startDayFloor = new Date(startDay.getFullYear(), startDay.getMonth(), startDay.getDate()).getTime();
+			if (dayStartTs < startDayFloor) {
+				const prevEnd = Math.min(
+					now,
+					new Date(
+						startDay.getFullYear(),
+						startDay.getMonth(),
+						startDay.getDate(),
+						23,
+						59,
+						59,
+						999,
+					).getTime(),
+				);
+				this._draftStart = dayStartTs;
+				this._draftEnd = Math.max(dayStartTs, prevEnd);
+			} else {
+				this._draftStart = startDayFloor;
+				this._draftEnd = Math.max(startDayFloor, endOfClicked);
+			}
+			this._pickingEnd = false;
+		}
+		this._renderPopover();
+	}
+
+	_commitApply() {
+		const now = Date.now();
+		let start = this._draftStart;
+		let end = Math.min(now, this._draftEnd);
+
+		const pFrom = luxParseDateTimeDe(this._fromInput?.value, false);
+		const pTo = luxParseDateTimeDe(this._toInput?.value, true);
+		if (pFrom !== null) {
+			start = pFrom;
+		}
+		if (pTo !== null) {
+			end = Math.min(now, pTo);
+		}
+		if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+			return;
+		}
+		this.close();
+		this._onApply?.({ start, end, presetKey: this._draftPreset });
+	}
+
+	open() {
+		if (!this._popover) {
+			return;
+		}
+		const cur = this._getCurrentRange?.() || { start: Date.now() - 86400000, end: Date.now(), isLive: true };
+		this._draftStart = cur.start;
+		this._draftEnd = cur.end;
+		this._draftPreset = null;
+		this._pickingEnd = false;
+
+		const refDate = new Date(cur.end || Date.now());
+		this._viewYear = refDate.getFullYear();
+		this._viewMonth = refDate.getMonth();
+
+		this._open = true;
+		this._popover.classList.remove('hidden');
+		this._trigger?.setAttribute('aria-expanded', 'true');
+		this._renderPopover();
+		this._positionPopover();
+
+		document.addEventListener('pointerdown', this._onDocPointerDown, true);
+		document.addEventListener('keydown', this._onDocKeyDown, true);
+	}
+
+	close() {
+		if (!this._open) {
+			return;
+		}
+		this._open = false;
+		this._popover?.classList.add('hidden');
+		this._trigger?.setAttribute('aria-expanded', 'false');
+		document.removeEventListener('pointerdown', this._onDocPointerDown, true);
+		document.removeEventListener('keydown', this._onDocKeyDown, true);
+	}
+
+	destroy() {
+		this.close();
+	}
+
+	/**
+	 * Synchronisiert Sichtbarkeit, Trigger-Beschriftung und Reset-Button mit dem aktiven Zeitfenster.
+	 *
+	 * @param {object} state - Aktueller Zustand.
+	 * @param {boolean} state.visible - Ob der Datums-Selektor angezeigt werden soll.
+	 * @param {number} state.start - Aktiver Start-Zeitstempel in ms.
+	 * @param {number} state.end - Aktiver End-Zeitstempel in ms.
+	 * @param {boolean} state.isLive - True im Live-Modus.
+	 */
+	sync({ visible, start, end, isLive }) {
+		if (!this._wrap) {
+			return;
+		}
+		this._wrap.classList.toggle('hidden', !visible);
+		if (!visible) {
+			this.close();
+			return;
+		}
+		if (this._triggerText) {
+			this._triggerText.textContent =
+				start && end ? `${luxFormatDateTimeDe(start)} \u2013 ${luxFormatDateTimeDe(end)}` : '\u2013';
+		}
+		this._trigger?.classList.toggle('custom-active', !isLive);
+		this._resetBtn?.classList.toggle('hidden', isLive);
+	}
+
+	_positionPopover() {
+		if (!this._popover || !this._wrap) {
+			return;
+		}
+		this._popover.style.left = '';
+		this._popover.style.right = '';
+		const hostRect = (this._hostEl || this._wrap).getBoundingClientRect();
+		const wrapRect = this._wrap.getBoundingClientRect();
+		const popRect = this._popover.getBoundingClientRect();
+
+		const spaceRight = hostRect.right - wrapRect.left;
+		const spaceLeft = wrapRect.right - hostRect.left;
+		if (spaceRight >= popRect.width + 8) {
+			this._popover.style.left = '0';
+			this._popover.style.right = 'auto';
+		} else if (spaceLeft >= popRect.width + 8) {
+			this._popover.style.left = 'auto';
+			this._popover.style.right = '0';
+		} else {
+			const shift = Math.max(
+				hostRect.left + 8 - wrapRect.left,
+				hostRect.right - 8 - popRect.width - wrapRect.left,
+			);
+			this._popover.style.left = `${Math.round(shift)}px`;
+			this._popover.style.right = 'auto';
+		}
+	}
+
+	_renderPopover(skipInputText = false) {
+		if (!this._popover) {
+			return;
+		}
+		if (!skipInputText) {
+			if (this._fromInput) {
+				this._fromInput.value = luxFormatDateTimeDe(this._draftStart);
+				this._fromInput.classList.remove('invalid');
+			}
+			if (this._toInput) {
+				this._toInput.value = luxFormatDateTimeDe(this._draftEnd);
+				this._toInput.classList.remove('invalid');
+			}
+		}
+
+		this._popover.querySelectorAll('[data-rp-preset]').forEach(btn => {
+			btn.classList.toggle('active', btn.getAttribute('data-rp-preset') === this._draftPreset);
+		});
+
+		if (this._monthLabel) {
+			this._monthLabel.textContent = `${LUX_MONTH_NAMES_DE[this._viewMonth]} ${this._viewYear}`;
+		}
+
+		if (!this._daysGrid) {
+			return;
+		}
+
+		const now = new Date();
+		const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+		const sDate = new Date(this._draftStart);
+		const eDate = new Date(this._draftEnd);
+		const selStartDay = new Date(sDate.getFullYear(), sDate.getMonth(), sDate.getDate()).getTime();
+		const selEndDay = new Date(eDate.getFullYear(), eDate.getMonth(), eDate.getDate()).getTime();
+
+		const firstOfMonth = new Date(this._viewYear, this._viewMonth, 1);
+		const leadDays = (firstOfMonth.getDay() + 6) % 7; // Mo = 0 .. So = 6
+		const gridStart = new Date(this._viewYear, this._viewMonth, 1 - leadDays);
+
+		const frag = document.createDocumentFragment();
+		for (let i = 0; i < 42; i++) {
+			const cur = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+			const ts = cur.getTime();
+			const isOtherMonth = cur.getMonth() !== this._viewMonth;
+			const isFuture = ts > todayStart;
+			const isToday = ts === todayStart;
+			const isStart = ts === selStartDay;
+			const isEnd = ts === selEndDay;
+			const isInRange = ts > selStartDay && ts < selEndDay;
+
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'lux-rp-day';
+			btn.textContent = String(cur.getDate());
+			btn.dataset.rpDay = String(ts);
+			if (isOtherMonth) {
+				btn.classList.add('other');
+			}
+			if (isToday) {
+				btn.classList.add('today');
+			}
+			if (isInRange) {
+				btn.classList.add('in-range');
+			}
+			if (isStart) {
+				btn.classList.add('range-start');
+			}
+			if (isEnd) {
+				btn.classList.add('range-end');
+			}
+			if (isFuture) {
+				btn.disabled = true;
+			}
+			frag.appendChild(btn);
+		}
+		this._daysGrid.replaceChildren(frag);
+	}
+}
+
+/**
  * Gemeinsames V2-Stylesheet für alle Luxtronik-Webkomponenten.
- * Unterstützt 3 Design-Varianten (light, dark, transparent), 5 Akzent-Farbwelten
- * sowie automatisches und manuelles Kompaktlayout via CSS Container Queries.
  */
 export const LUX_DESIGN_STYLES = `
 :host {
@@ -148,6 +810,7 @@ export const LUX_DESIGN_STYLES = `
 	--lux-muted: #65758a;
 	--lux-line: #e2e9f2;
 	--lux-shadow: 0 5px 22px rgba(24, 43, 68, 0.06);
+	--lux-blur: none;
 
 	--lux-green: #08785f;
 	--lux-green-soft: #e5f4ed;
@@ -175,6 +838,7 @@ export const LUX_DESIGN_STYLES = `
 	font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
 }
 
+/* ===== DARK ===== */
 :host([data-card-theme="dark"]),
 :host([data-card-theme="auto"][theme="dark"]) {
 	--lux-bg: #0c1523;
@@ -230,8 +894,9 @@ export const LUX_DESIGN_STYLES = `
 	}
 }
 
+/* ===== TRANSPARENT ===== */
 :host([data-card-theme="transparent"]) {
-	--lux-bg: transparent;
+	--lux-bg: #122036;
 	--lux-surface: transparent;
 	--lux-soft: rgba(127, 127, 127, 0.11);
 	--lux-text: inherit;
@@ -252,14 +917,309 @@ export const LUX_DESIGN_STYLES = `
 	--lux-slate: #64748b;
 	--lux-slate-soft: rgba(127, 127, 127, 0.14);
 }
-
+:host([data-card-theme="transparent"][theme="light"]) {
+	--lux-bg: #ffffff;
+}
 :host([data-card-theme="transparent"][theme="dark"]) {
+	--lux-bg: #122036;
 	--lux-green: #4ade80;
 	--lux-amber: #fbbf24;
 	--lux-red: #f87171;
 	--lux-blue: #60a5fa;
 	--lux-violet: #c084fc;
 	--lux-slate: #94a3b8;
+}
+
+/* ===== LOVELACE ===== */
+:host([data-card-theme="lovelace"]) {
+	--lux-bg: #ffffff;
+	--lux-surface: #ffffff;
+	--lux-soft: #edf2f7;
+	--lux-text: #1c2430;
+	--lux-muted: #5d6b7c;
+	--lux-line: #d4dde7;
+	--lux-shadow: 0 3px 14px rgba(15, 23, 42, 0.07);
+
+	--lux-green: #2e9e4f;
+	--lux-green-soft: #e6f6eb;
+	--lux-amber: #d97706;
+	--lux-amber-soft: #fff3df;
+	--lux-red: #d93025;
+	--lux-red-soft: #fdeaea;
+	--lux-blue: #0288d1;
+	--lux-blue-soft: #e1f5fe;
+	--lux-violet: #7e57c2;
+	--lux-violet-soft: #ede7f6;
+	--lux-slate: #607d8b;
+	--lux-slate-soft: #eceff1;
+}
+
+/* ===== AMOLED ===== */
+:host([data-card-theme="amoled"]) {
+	--lux-bg: #080a0e;
+	--lux-surface: #000000;
+	--lux-soft: #0e1116;
+	--lux-text: #f8fafc;
+	--lux-muted: #94a3b8;
+	--lux-line: #1f242d;
+	--lux-shadow: none;
+
+	--lux-green: #00e676;
+	--lux-green-soft: rgba(0, 230, 118, 0.14);
+	--lux-amber: #ffea00;
+	--lux-amber-soft: rgba(255, 234, 0, 0.14);
+	--lux-red: #ff5252;
+	--lux-red-soft: rgba(255, 82, 82, 0.16);
+	--lux-blue: #00e5ff;
+	--lux-blue-soft: rgba(0, 229, 255, 0.14);
+	--lux-violet: #b388ff;
+	--lux-violet-soft: rgba(179, 136, 255, 0.16);
+	--lux-slate: #94a3b8;
+	--lux-slate-soft: rgba(148, 163, 184, 0.14);
+}
+
+/* ===== GLASS ===== */
+:host([data-card-theme="glass"]) {
+	--lux-bg: #111a2e;
+	--lux-surface: rgba(16, 24, 42, 0.72);
+	--lux-soft: rgba(255, 255, 255, 0.06);
+	--lux-text: #edf2ff;
+	--lux-muted: #9fb0cc;
+	--lux-line: rgba(255, 255, 255, 0.14);
+	--lux-shadow: 0 10px 32px rgba(0, 0, 0, 0.34);
+	--lux-blur: blur(16px) saturate(140%);
+
+	--lux-green: #34d399;
+	--lux-green-soft: rgba(52, 211, 153, 0.16);
+	--lux-amber: #fbbf24;
+	--lux-amber-soft: rgba(251, 191, 36, 0.16);
+	--lux-red: #fb7185;
+	--lux-red-soft: rgba(251, 113, 133, 0.16);
+	--lux-blue: #818cf8;
+	--lux-blue-soft: rgba(129, 140, 248, 0.18);
+	--lux-violet: #a78bfa;
+	--lux-violet-soft: rgba(167, 139, 250, 0.18);
+	--lux-slate: #94a3b8;
+	--lux-slate-soft: rgba(148, 163, 184, 0.14);
+}
+
+/* ===== MATERIAL 3 ===== */
+:host([data-card-theme="material3"]) {
+	--lux-bg: #fef7ff;
+	--lux-surface: #fef7ff;
+	--lux-soft: #f3edf7;
+	--lux-text: #1d1b20;
+	--lux-muted: #49454f;
+	--lux-line: #dfd8e6;
+	--lux-shadow: 0 4px 16px rgba(29, 27, 32, 0.06);
+
+	--lux-green: #226c3b;
+	--lux-green-soft: #e2f3e7;
+	--lux-amber: #7d5700;
+	--lux-amber-soft: #ffefcc;
+	--lux-red: #b3261e;
+	--lux-red-soft: #f9dedc;
+	--lux-blue: #3b5ba9;
+	--lux-blue-soft: #e4ecff;
+	--lux-violet: #6750a4;
+	--lux-violet-soft: #eaddff;
+	--lux-slate: #625b71;
+	--lux-slate-soft: #ece6f0;
+}
+
+/* ===== MATERIAL 3 DARK ===== */
+:host([data-card-theme="material3-dark"]) {
+	--lux-bg: #1b1920;
+	--lux-surface: #1b1920;
+	--lux-soft: #25232b;
+	--lux-text: #e6e0e9;
+	--lux-muted: #bfb9c7;
+	--lux-line: #383540;
+	--lux-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+
+	--lux-green: #a6d388;
+	--lux-green-soft: rgba(166, 211, 136, 0.16);
+	--lux-amber: #f2c97d;
+	--lux-amber-soft: rgba(242, 201, 125, 0.16);
+	--lux-red: #f2b8b5;
+	--lux-red-soft: rgba(242, 184, 181, 0.16);
+	--lux-blue: #a8c7fa;
+	--lux-blue-soft: rgba(168, 199, 250, 0.16);
+	--lux-violet: #d0bcff;
+	--lux-violet-soft: rgba(208, 188, 255, 0.18);
+	--lux-slate: #ccc2dc;
+	--lux-slate-soft: rgba(204, 194, 220, 0.14);
+}
+
+/* ===== FROSTED GLASS ===== */
+:host([data-card-theme="frosted-glass"]) {
+	--lux-bg: #12203f;
+	--lux-surface: linear-gradient(145deg, rgba(24, 38, 72, 0.72), rgba(11, 20, 42, 0.84));
+	--lux-soft: rgba(255, 255, 255, 0.08);
+	--lux-text: #eff5ff;
+	--lux-muted: #a6bbd9;
+	--lux-line: rgba(148, 184, 255, 0.22);
+	--lux-shadow: 0 12px 36px rgba(3, 10, 26, 0.42);
+	--lux-blur: blur(20px) saturate(165%);
+
+	--lux-green: #34d399;
+	--lux-green-soft: rgba(52, 211, 153, 0.18);
+	--lux-amber: #fbbf24;
+	--lux-amber-soft: rgba(251, 191, 36, 0.18);
+	--lux-red: #f87171;
+	--lux-red-soft: rgba(248, 113, 113, 0.18);
+	--lux-blue: #7aa2f7;
+	--lux-blue-soft: rgba(122, 162, 247, 0.2);
+	--lux-violet: #a78bfa;
+	--lux-violet-soft: rgba(167, 139, 250, 0.2);
+	--lux-slate: #94a3b8;
+	--lux-slate-soft: rgba(148, 163, 184, 0.16);
+}
+
+/* ===== CATPPUCCIN LATTE ===== */
+:host([data-card-theme="catppuccin-latte"]) {
+	--lux-bg: #eff1f5;
+	--lux-surface: #eff1f5;
+	--lux-soft: #e6e9ef;
+	--lux-text: #4c4f69;
+	--lux-muted: #6c6f85;
+	--lux-line: #ccd0da;
+	--lux-shadow: 0 4px 16px rgba(76, 79, 105, 0.08);
+
+	--lux-green: #40a02b;
+	--lux-green-soft: rgba(64, 160, 43, 0.14);
+	--lux-amber: #df8e1d;
+	--lux-amber-soft: rgba(223, 142, 29, 0.15);
+	--lux-red: #d20f39;
+	--lux-red-soft: rgba(210, 15, 57, 0.13);
+	--lux-blue: #1e66f5;
+	--lux-blue-soft: rgba(30, 102, 245, 0.13);
+	--lux-violet: #8839ef;
+	--lux-violet-soft: rgba(136, 57, 239, 0.13);
+	--lux-slate: #7c7f93;
+	--lux-slate-soft: rgba(124, 127, 147, 0.14);
+}
+
+/* ===== CATPPUCCIN FRAPPÉ ===== */
+:host([data-card-theme="catppuccin-frappe"]) {
+	--lux-bg: #303446;
+	--lux-surface: #303446;
+	--lux-soft: #414559;
+	--lux-text: #c6d0f5;
+	--lux-muted: #a5adce;
+	--lux-line: #51576d;
+	--lux-shadow: 0 6px 24px rgba(0, 0, 0, 0.24);
+
+	--lux-green: #a6d189;
+	--lux-green-soft: rgba(166, 209, 137, 0.16);
+	--lux-amber: #e5c890;
+	--lux-amber-soft: rgba(229, 200, 144, 0.16);
+	--lux-red: #e78284;
+	--lux-red-soft: rgba(231, 130, 132, 0.16);
+	--lux-blue: #8caaee;
+	--lux-blue-soft: rgba(140, 170, 238, 0.16);
+	--lux-violet: #ca9ee6;
+	--lux-violet-soft: rgba(202, 158, 230, 0.18);
+	--lux-slate: #949cbb;
+	--lux-slate-soft: rgba(148, 156, 187, 0.15);
+}
+
+/* ===== CATPPUCCIN MACCHIATO ===== */
+:host([data-card-theme="catppuccin-macchiato"]) {
+	--lux-bg: #24273a;
+	--lux-surface: #24273a;
+	--lux-soft: #363a4f;
+	--lux-text: #cad3f5;
+	--lux-muted: #a5adcb;
+	--lux-line: #494d64;
+	--lux-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+
+	--lux-green: #a6da95;
+	--lux-green-soft: rgba(166, 218, 149, 0.16);
+	--lux-amber: #eed49f;
+	--lux-amber-soft: rgba(238, 212, 159, 0.16);
+	--lux-red: #ed8796;
+	--lux-red-soft: rgba(237, 135, 150, 0.16);
+	--lux-blue: #8aadf4;
+	--lux-blue-soft: rgba(138, 173, 244, 0.16);
+	--lux-violet: #c6a0f6;
+	--lux-violet-soft: rgba(198, 160, 246, 0.18);
+	--lux-slate: #939ab7;
+	--lux-slate-soft: rgba(147, 154, 183, 0.15);
+}
+
+/* ===== CATPPUCCIN MOCHA ===== */
+:host([data-card-theme="catppuccin-mocha"]) {
+	--lux-bg: #1e1e2e;
+	--lux-surface: #1e1e2e;
+	--lux-soft: #313244;
+	--lux-text: #cdd6f4;
+	--lux-muted: #a6adc8;
+	--lux-line: #45475a;
+	--lux-shadow: 0 6px 26px rgba(0, 0, 0, 0.32);
+
+	--lux-green: #a6e3a1;
+	--lux-green-soft: rgba(166, 227, 161, 0.16);
+	--lux-amber: #f9e2af;
+	--lux-amber-soft: rgba(249, 226, 175, 0.16);
+	--lux-red: #f38ba8;
+	--lux-red-soft: rgba(243, 139, 168, 0.16);
+	--lux-blue: #89b4fa;
+	--lux-blue-soft: rgba(137, 180, 250, 0.16);
+	--lux-violet: #cba6f7;
+	--lux-violet-soft: rgba(203, 166, 247, 0.18);
+	--lux-slate: #9399b2;
+	--lux-slate-soft: rgba(147, 153, 178, 0.15);
+}
+
+/* ===== LIQUID GLASS ===== */
+:host([data-card-theme="liquid-glass"]) {
+	--lux-bg: #f3f7fe;
+	--lux-surface: linear-gradient(135deg, rgba(235, 245, 255, 0.8), rgba(248, 236, 252, 0.8));
+	--lux-soft: rgba(255, 255, 255, 0.56);
+	--lux-text: #142238;
+	--lux-muted: #4b5d78;
+	--lux-line: rgba(255, 255, 255, 0.78);
+	--lux-shadow: 0 10px 30px rgba(30, 58, 108, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+	--lux-blur: blur(22px) saturate(180%);
+
+	--lux-green: #1e9e4a;
+	--lux-green-soft: rgba(52, 199, 89, 0.16);
+	--lux-amber: #d97706;
+	--lux-amber-soft: rgba(255, 149, 0, 0.16);
+	--lux-red: #e02d25;
+	--lux-red-soft: rgba(255, 59, 48, 0.15);
+	--lux-blue: #007aff;
+	--lux-blue-soft: rgba(0, 122, 255, 0.14);
+	--lux-violet: #7c3aed;
+	--lux-violet-soft: rgba(124, 58, 237, 0.14);
+	--lux-slate: #5c6e85;
+	--lux-slate-soft: rgba(92, 110, 133, 0.14);
+}
+
+/* ===== LIQUID GLASS DARK ===== */
+:host([data-card-theme="liquid-glass-dark"]) {
+	--lux-bg: #0f192d;
+	--lux-surface: linear-gradient(135deg, rgba(16, 26, 48, 0.76), rgba(9, 15, 29, 0.86));
+	--lux-soft: rgba(255, 255, 255, 0.08);
+	--lux-text: #f1f5f9;
+	--lux-muted: #9eb0c8;
+	--lux-line: rgba(255, 255, 255, 0.18);
+	--lux-shadow: 0 12px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+	--lux-blur: blur(22px) saturate(180%);
+
+	--lux-green: #30d158;
+	--lux-green-soft: rgba(48, 209, 88, 0.18);
+	--lux-amber: #ff9f0a;
+	--lux-amber-soft: rgba(255, 159, 10, 0.18);
+	--lux-red: #ff453a;
+	--lux-red-soft: rgba(255, 69, 58, 0.18);
+	--lux-blue: #0a84ff;
+	--lux-blue-soft: rgba(10, 132, 255, 0.2);
+	--lux-violet: #bf5af2;
+	--lux-violet-soft: rgba(191, 90, 242, 0.2);
+	--lux-slate: #98a8be;
+	--lux-slate-soft: rgba(152, 168, 190, 0.16);
 }
 
 /* Akzent-Farbwelten */
@@ -288,11 +1248,14 @@ export const LUX_DESIGN_STYLES = `
 .hidden, [hidden] { display: none !important; }
 
 .lux-card {
+	position: relative;
 	width: 100%;
 	height: 100%;
 	min-width: 0;
 	padding: 20px;
 	background: var(--lux-surface);
+	backdrop-filter: var(--lux-blur);
+	-webkit-backdrop-filter: var(--lux-blur);
 	border: 1px solid var(--lux-line);
 	border-radius: 20px;
 	box-shadow: var(--lux-shadow);
@@ -373,6 +1336,309 @@ export const LUX_DESIGN_STYLES = `
 	border-radius: 50%;
 	background: currentColor;
 	flex-shrink: 0;
+}
+
+/* Kompakter (i)-Info-Button */
+.lux-info-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border-radius: 50%;
+	border: 1px solid var(--lux-line);
+	background: var(--lux-soft);
+	color: var(--lux-muted);
+	cursor: pointer;
+	flex-shrink: 0;
+	transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+.lux-info-btn svg { width: 13px; height: 13px; }
+.lux-info-btn:hover,
+.lux-info-btn[aria-expanded="true"] {
+	color: var(--lux-accent);
+	border-color: var(--lux-accent);
+	background: var(--lux-accent-soft);
+}
+.lux-info-btn.warn {
+	color: var(--lux-amber);
+	border-color: color-mix(in srgb, var(--lux-amber) 55%, transparent);
+	background: var(--lux-amber-soft);
+}
+.lux-info-btn.bad {
+	color: var(--lux-red);
+	border-color: color-mix(in srgb, var(--lux-red) 55%, transparent);
+	background: var(--lux-red-soft);
+}
+.lux-info-btn:focus-visible {
+	outline: 2px solid var(--lux-blue);
+	outline-offset: 2px;
+}
+
+/* ===== DTA-LUCHS-STIL ZEITRAUM-POPOVER-SELEKTOR ===== */
+.lux-rp-wrap {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+}
+.lux-rp-bar {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	max-width: 100%;
+}
+.lux-rp-trigger {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	height: 28px;
+	padding: 0 10px;
+	border-radius: 9px;
+	border: 1px solid var(--lux-line);
+	background: var(--lux-soft);
+	color: var(--lux-text);
+	font: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	cursor: pointer;
+	white-space: nowrap;
+	max-width: 100%;
+	transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.lux-rp-trigger:hover,
+.lux-rp-trigger[aria-expanded="true"],
+.lux-rp-trigger.custom-active {
+	border-color: var(--lux-accent);
+}
+.lux-rp-trigger.custom-active {
+	background: var(--lux-accent-soft);
+}
+.lux-rp-trigger-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.lux-rp-trigger-icon {
+	display: inline-flex;
+	color: var(--lux-muted);
+	flex-shrink: 0;
+}
+.lux-rp-trigger-icon svg { width: 13px; height: 13px; }
+.lux-rp-reset {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border-radius: 9px;
+	border: 1px solid var(--lux-line);
+	background: var(--lux-soft);
+	color: var(--lux-accent);
+	cursor: pointer;
+	flex-shrink: 0;
+}
+.lux-rp-reset:hover {
+	border-color: var(--lux-accent);
+	background: var(--lux-accent-soft);
+}
+.lux-rp-reset svg { width: 14px; height: 14px; }
+
+.lux-rp-popover {
+	position: absolute;
+	top: calc(100% + 6px);
+	left: 0;
+	z-index: 40;
+	display: grid;
+	grid-template-columns: 146px 264px;
+	width: min(410px, calc(100cqi - 16px));
+	background: var(--lux-bg);
+	color: var(--lux-text);
+	border: 1px solid var(--lux-line);
+	border-radius: 14px;
+	box-shadow: 0 18px 46px rgba(0, 0, 0, 0.38);
+	overflow: hidden;
+}
+.lux-rp-presets {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 10px 8px;
+	border-right: 1px solid var(--lux-line);
+	background: var(--lux-soft);
+	overflow-y: auto;
+}
+.lux-rp-preset {
+	font: inherit;
+	font-size: 11.5px;
+	font-weight: 550;
+	color: var(--lux-text);
+	background: transparent;
+	border: 0;
+	border-radius: 7px;
+	padding: 6px 9px;
+	text-align: left;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.lux-rp-preset:hover {
+	background: color-mix(in srgb, var(--lux-accent) 14%, transparent);
+}
+.lux-rp-preset.active {
+	background: var(--lux-accent);
+	color: #ffffff;
+	font-weight: 650;
+}
+.lux-rp-main {
+	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+.lux-rp-inputs {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+}
+.lux-rp-field {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+.lux-rp-field span {
+	font-size: 10.5px;
+	font-weight: 650;
+	color: var(--lux-muted);
+}
+.lux-rp-input {
+	width: 100%;
+	font: inherit;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	color: var(--lux-text);
+	background: var(--lux-soft);
+	border: 1px solid var(--lux-line);
+	border-radius: 8px;
+	padding: 6px 7px;
+	min-width: 0;
+}
+.lux-rp-input.invalid {
+	border-color: var(--lux-red);
+}
+.lux-rp-cal-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.lux-rp-month-label {
+	font-size: 12.5px;
+	font-weight: 700;
+}
+.lux-rp-nav-btn {
+	width: 26px;
+	height: 26px;
+	border: 1px solid var(--lux-line);
+	border-radius: 7px;
+	background: var(--lux-soft);
+	color: var(--lux-text);
+	font-size: 15px;
+	line-height: 1;
+	cursor: pointer;
+}
+.lux-rp-nav-btn:hover {
+	border-color: var(--lux-accent);
+}
+.lux-rp-weekdays,
+.lux-rp-days {
+	display: grid;
+	grid-template-columns: repeat(7, minmax(0, 1fr));
+	gap: 2px;
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+}
+.lux-rp-wd {
+	font-size: 10px;
+	font-weight: 650;
+	color: var(--lux-muted);
+	padding-bottom: 3px;
+}
+.lux-rp-day {
+	font: inherit;
+	font-size: 11.5px;
+	font-weight: 550;
+	height: 28px;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--lux-text);
+	cursor: pointer;
+	padding: 0;
+}
+.lux-rp-day:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--lux-accent) 22%, transparent);
+}
+.lux-rp-day.other {
+	color: var(--lux-muted);
+	opacity: 0.55;
+}
+.lux-rp-day.today {
+	outline: 1px solid var(--lux-accent);
+	outline-offset: -1px;
+}
+.lux-rp-day.in-range {
+	background: var(--lux-accent-soft);
+	color: var(--lux-text);
+	border-radius: 4px;
+}
+.lux-rp-day.range-start,
+.lux-rp-day.range-end {
+	background: var(--lux-accent);
+	color: #ffffff;
+	font-weight: 700;
+}
+.lux-rp-day:disabled {
+	opacity: 0.28;
+	cursor: default;
+}
+.lux-rp-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 7px;
+	margin-top: 2px;
+}
+.lux-rp-actions .lux-btn {
+	padding: 6px 12px;
+	font-size: 11.5px;
+}
+
+@container (max-width: 480px) {
+	.lux-rp-popover {
+		grid-template-columns: 1fr;
+		width: min(320px, calc(100cqi - 16px));
+	}
+	.lux-rp-presets {
+		flex-direction: row;
+		overflow-x: auto;
+		scrollbar-width: none;
+		border-right: 0;
+		border-bottom: 1px solid var(--lux-line);
+		padding: 7px;
+		gap: 4px;
+	}
+	.lux-rp-presets::-webkit-scrollbar {
+		display: none;
+	}
+	.lux-rp-preset {
+		flex-shrink: 0;
+		padding: 4px 8px;
+		font-size: 11px;
+		border: 1px solid var(--lux-line);
+	}
 }
 
 .lux-muted { color: var(--lux-muted); }
@@ -639,11 +1905,10 @@ details.lux-details summary {
 	color: var(--lux-text);
 }
 
-/* Bestätigungsdialog im Shadow DOM */
 dialog.lux-dialog {
 	width: min(440px, calc(100vw - 28px));
 	border: 1px solid var(--lux-line);
-	background: var(--lux-surface);
+	background: var(--lux-bg);
 	color: var(--lux-text);
 	border-radius: 18px;
 	padding: 22px;
@@ -678,7 +1943,7 @@ dialog.lux-dialog p {
 	flex-wrap: wrap;
 }
 
-/* Expliziter Kompaktmodus (Setting compact=true) */
+/* Expliziter Kompaktmodus */
 :host([data-compact="true"]) .lux-card { padding: 14px; border-radius: 16px; }
 :host([data-compact="true"]) .lux-header { gap: 9px; margin-bottom: 12px; }
 :host([data-compact="true"]) .lux-symbol { width: 34px; height: 34px; border-radius: 10px; }
@@ -695,7 +1960,6 @@ dialog.lux-dialog p {
 :host([data-compact="true"]) .lux-note { padding: 9px 11px; font-size: 11.5px; margin-top: 10px; }
 :host([data-compact="true"]) .lux-btn { padding: 7px 10px; font-size: 11.5px; }
 
-/* Automatisches Kompaktlayout via Container Queries */
 @container (max-width: 420px) {
 	.lux-card { padding: 15px; border-radius: 16px; }
 	.lux-header { gap: 9px; margin-bottom: 13px; }
@@ -727,47 +1991,22 @@ dialog.lux-dialog p {
 `;
 
 export class LuxtronikBaseCard extends HTMLElement {
-	/**
-	 * Mapping logischer Schlüssel auf relative Adapter-State-Pfade.
-	 *
-	 * @returns {Record<string, string>} State-Mapping.
-	 */
 	static get stateMap() {
 		return {};
 	}
 
-	/**
-	 * Mapping logischer Aktions-Schlüssel auf relative Action-State-Pfade.
-	 *
-	 * @returns {Record<string, string>} Action-Mapping.
-	 */
 	static get actionMap() {
 		return {};
 	}
 
-	/**
-	 * Standard-Akzentfarbe der Komponente (`emerald`, `blue`, `amber`, `violet`, `slate`).
-	 *
-	 * @returns {string} Standard-Akzent.
-	 */
 	static get defaultAccent() {
 		return 'emerald';
 	}
 
-	/**
-	 * Standard-Frischegrenze in Sekunden für Messwerte (0 = deaktiviert).
-	 *
-	 * @returns {number} Maximales Alter in Sekunden.
-	 */
 	static get defaultStaleAfterSec() {
 		return 300;
 	}
 
-	/**
-	 * Gemeinsames V2-Basis-CSS.
-	 *
-	 * @returns {string} CSS-Text.
-	 */
 	static get sharedStyles() {
 		return LUX_DESIGN_STYLES;
 	}
@@ -792,38 +2031,25 @@ export class LuxtronikBaseCard extends HTMLElement {
 		this._writeFeedback = null;
 		this._writeFeedbackTimer = null;
 		this._confirmDialogEl = null;
+		this._baseOidHistMetaCache = new Map();
 	}
 
-	/**
-	 * Setzt den ioBroker-Socket und abonniert bei Bedarf neu.
-	 *
-	 * @param {Record<string, unknown> | null} value - Socket-Instanz.
-	 */
 	set socket(value) {
 		if (this._socket === value) {
 			return;
 		}
 		this._unsubscribeAll();
+		this._baseOidHistMetaCache.clear();
 		this._socket = value;
 		if (this._connected) {
 			this._resubscribe();
 		}
 	}
 
-	/**
-	 * Gibt den aktiven Socket zurück.
-	 *
-	 * @returns {Record<string, unknown> | null} Socket-Instanz.
-	 */
 	get socket() {
 		return this._socket;
 	}
 
-	/**
-	 * Setzt die Widget-Einstellungen und aktualisiert Design-Attribute sowie Abos.
-	 *
-	 * @param {Record<string, unknown>} value - Widget-Settings.
-	 */
 	set settings(value) {
 		const prevInstance = this._getInstancePrefix();
 		this._settings = value && typeof value === 'object' ? value : {};
@@ -839,20 +2065,10 @@ export class LuxtronikBaseCard extends HTMLElement {
 		}
 	}
 
-	/**
-	 * Gibt die aktuellen Widget-Einstellungen zurück.
-	 *
-	 * @returns {Record<string, unknown>} Widget-Settings.
-	 */
 	get settings() {
 		return this._settings;
 	}
 
-	/**
-	 * Setzt das vom Dashboard vorgegebene Theme (`light`, `dark` oder leer).
-	 *
-	 * @param {string} value - Theme-Name.
-	 */
 	set theme(value) {
 		this._theme = value || '';
 		if (this._theme === 'light' || this._theme === 'dark') {
@@ -866,20 +2082,10 @@ export class LuxtronikBaseCard extends HTMLElement {
 		}
 	}
 
-	/**
-	 * Gibt das gesetzte Host-Theme zurück.
-	 *
-	 * @returns {string} Theme-Name.
-	 */
 	get theme() {
 		return this._theme;
 	}
 
-	/**
-	 * Setzt den Dashboard-Edit-Modus (sperrt Schreibaktionen).
-	 *
-	 * @param {boolean} value - Edit-Mode aktiv.
-	 */
 	set editMode(value) {
 		const next = Boolean(value);
 		if (this._editMode === next) {
@@ -892,18 +2098,10 @@ export class LuxtronikBaseCard extends HTMLElement {
 		}
 	}
 
-	/**
-	 * Gibt zurück, ob der Edit-Modus aktiv ist.
-	 *
-	 * @returns {boolean} Edit-Mode-Flag.
-	 */
 	get editMode() {
 		return this._editMode;
 	}
 
-	/**
-	 * Lifecycle-Hook beim Einhängen ins DOM.
-	 */
 	connectedCallback() {
 		this._connected = true;
 		this._applyBaseVisualAttrs();
@@ -916,9 +2114,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		this._scheduleUpdate();
 	}
 
-	/**
-	 * Lifecycle-Hook beim Entfernen aus dem DOM.
-	 */
 	disconnectedCallback() {
 		this._connected = false;
 		if (this._updateFrame !== null && typeof cancelAnimationFrame === 'function') {
@@ -933,8 +2128,88 @@ export class LuxtronikBaseCard extends HTMLElement {
 	}
 
 	/**
-	 * Wendet Theme-, Akzent- und Kompakt-Attribute konsistent auf dem Host-Element an.
+	 * Liest Einheit und aktivierte History-Instanzen (`common.custom`) für eine beliebige OID (gecacht).
+	 *
+	 * @param {string} oid - Vollständige Datenpunkt-ID.
+	 * @param {Record<string, unknown>} [activeSocket] - Aktiver Socket.
+	 * @returns {Promise<{ unit: string, historyInstances: string[] }>} Objekt-Metadaten.
 	 */
+	async _getOidHistoryMeta(oid, activeSocket = this._socket) {
+		if (!oid) {
+			return { unit: '', historyInstances: [] };
+		}
+		if (this._baseOidHistMetaCache.has(oid)) {
+			return this._baseOidHistMetaCache.get(oid);
+		}
+		let meta = { unit: '', historyInstances: [] };
+		if (typeof activeSocket?.getObject === 'function') {
+			try {
+				const obj = await activeSocket.getObject(oid);
+				if (this._socket === activeSocket && obj) {
+					const custom = obj.common?.custom;
+					const instances = [];
+					if (custom && typeof custom === 'object') {
+						for (const [inst, entry] of Object.entries(custom)) {
+							if (
+								entry &&
+								typeof entry === 'object' &&
+								entry.enabled === true &&
+								/^(influxdb|sql|history)\.\d+$/i.test(inst)
+							) {
+								instances.push(inst);
+							}
+						}
+					}
+					meta = {
+						unit: typeof obj.common?.unit === 'string' ? obj.common.unit.trim() : '',
+						historyInstances: instances,
+					};
+				}
+			} catch {
+				/* ignore */
+			}
+		}
+		this._baseOidHistMetaCache.set(oid, meta);
+		return meta;
+	}
+
+	/**
+	 * Ermittelt die priorisierte Liste der abzufragenden History-Instanzen für eine OID
+	 * (explizite Widget-Vorgabe -> auf der OID aktive Instanzen -> Adapter-Default -> System-Default).
+	 *
+	 * @param {string} oid - Vollständige Datenpunkt-ID.
+	 * @param {string} explicitWidgetInst - Im Widget eingetragene History-Instanz (optional).
+	 * @param {string} adapterDefaultInst - Im Adapter hinterlegte Standard-History-Instanz (optional).
+	 * @param {Record<string, unknown>} [activeSocket] - Aktiver Socket.
+	 * @returns {Promise<string[]>} Priorisierte Instanzliste (`''` steht für System-Default).
+	 */
+	async _resolveOidHistoryCandidates(
+		oid,
+		explicitWidgetInst = '',
+		adapterDefaultInst = '',
+		activeSocket = this._socket,
+	) {
+		const meta = await this._getOidHistoryMeta(oid, activeSocket);
+		const list = [];
+		const add = inst => {
+			const clean = String(inst || '').trim();
+			if (!list.includes(clean)) {
+				list.push(clean);
+			}
+		};
+		if (explicitWidgetInst) {
+			add(explicitWidgetInst);
+		}
+		for (const inst of meta.historyInstances) {
+			add(inst);
+		}
+		if (adapterDefaultInst) {
+			add(adapterDefaultInst);
+		}
+		add('');
+		return list;
+	}
+
 	_applyBaseVisualAttrs() {
 		const cfg = this._settings || {};
 		const rawTheme = String(cfg.cardTheme || 'auto')
@@ -956,9 +2231,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		}
 	}
 
-	/**
-	 * Plant genau ein `_updateView()` für den nächsten Animationsframe (Burst-Bündelung).
-	 */
 	_scheduleUpdate() {
 		if (!this._connected || !this._rendered) {
 			return;
@@ -981,9 +2253,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		});
 	}
 
-	/**
-	 * Sammelt `[data-ref]`-Elemente und verdrahtet `[data-action]`-Buttons.
-	 */
 	_collectRefs() {
 		this._refs = {};
 		if (!this.shadowRoot) {
@@ -997,11 +2266,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		});
 	}
 
-	/**
-	 * Gibt das normalisierte Instanz-Präfix zurück (z. B. `luxtronik2-controller.0`).
-	 *
-	 * @returns {string} Instanz-Präfix oder leerer String.
-	 */
 	_getInstancePrefix() {
 		const raw = this._settings?.instance;
 		if (!raw || typeof raw !== 'string') {
@@ -1010,9 +2274,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		return raw.trim().replace(/^system\.adapter\./, '');
 	}
 
-	/**
-	 * Meldet alle aktiven State-Abos sauber ab und erhöht die Abo-Generation.
-	 */
 	_unsubscribeAll() {
 		this._subSeq++;
 		if (this._socket && typeof this._socket.unsubscribeState === 'function') {
@@ -1027,14 +2288,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		this._subscriptions = [];
 	}
 
-	/**
-	 * Klassifiziert die Datenqualität eines ioBroker-State-Objekts nach `q`, `ack` und Alter.
-	 *
-	 * @param {{ val?: unknown, ack?: boolean, q?: number, ts?: number, lc?: number, from?: string } | null} state - ioBroker-State oder null.
-	 * @param {number} [now] - Aktueller Zeitstempel in ms.
-	 * @param {number} [staleAfterSec] - Frischegrenze in Sekunden (0 = aus).
-	 * @returns {'confirmed'|'estimated'|'pending'|'stale'|'error'|'missing'} Qualitätsstufe.
-	 */
 	_classifyStateQuality(state, now = Date.now(), staleAfterSec = this.constructor.defaultStaleAfterSec) {
 		if (!state || state.val === null || state.val === undefined) {
 			return 'missing';
@@ -1060,13 +2313,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		return 'confirmed';
 	}
 
-	/**
-	 * Übernimmt ein eingehendes State-Update inkl. `q`, `ack`, `ts`, `lc` und getrenntem confirmed/requested-Wert.
-	 *
-	 * @param {string} key - Schlüssel aus `stateMap`.
-	 * @param {{ val?: unknown, ack?: boolean, q?: number, ts?: number, lc?: number, from?: string } | null} state - ioBroker-State oder null.
-	 * @param {boolean} isInitial - True bei initialem `getState`-Ergebnis.
-	 */
 	_applyIncomingState(key, state, isInitial) {
 		if (!state) {
 			this._states[key] = {
@@ -1126,9 +2372,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		this._values[key] = state.val;
 	}
 
-	/**
-	 * Abonniert alle States aus `stateMap` für die aktive Instanz neu (inkl. Race-Condition-Schutz).
-	 */
 	_resubscribe() {
 		this._unsubscribeAll();
 		this._values = {};
@@ -1182,29 +2425,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		}
 	}
 
-	/**
-	 * Liefert vollständige Metadaten inkl. aktueller Qualitäts- und Altersbewertung für einen abonnierten State.
-	 *
-	 * @param {string} key - Schlüssel aus `stateMap`.
-	 * @param {{ staleAfterSec?: number, now?: number }} [options] - Optionale Prüfparameter.
-	 * @returns {{
-	 *   exists: boolean,
-	 *   val: unknown,
-	 *   confirmedVal: unknown,
-	 *   requestedVal: unknown,
-	 *   ack: boolean | null,
-	 *   q: number | null,
-	 *   ts: number,
-	 *   lc: number,
-	 *   ageSec: number | null,
-	 *   quality: 'confirmed'|'estimated'|'pending'|'stale'|'error'|'missing',
-	 *   isConfirmed: boolean,
-	 *   isPending: boolean,
-	 *   isStale: boolean,
-	 *   isError: boolean,
-	 *   isMissing: boolean
-	 * }} State-Metadaten.
-	 */
 	_getStateMeta(key, options = {}) {
 		const entry = this._states[key];
 		const now = typeof options.now === 'number' ? options.now : Date.now();
@@ -1253,13 +2473,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		};
 	}
 
-	/**
-	 * Liest einen bestätigten numerischen Wert; fehlerhafte oder fehlende Werte liefern `null`.
-	 *
-	 * @param {string} key - Schlüssel aus `stateMap`.
-	 * @param {{ staleAfterSec?: number, allowStale?: boolean, allowEstimated?: boolean }} [options] - Optionen.
-	 * @returns {number | null} Zahl oder null.
-	 */
 	_getConfirmedNum(key, options = {}) {
 		const meta = this._getStateMeta(key, options);
 		if (meta.isMissing || meta.isError) {
@@ -1274,13 +2487,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		return this._toNum(meta.confirmedVal);
 	}
 
-	/**
-	 * Liest einen dreiwertigen Boolean (`true`, `false`, `null`), damit fehlende Daten nicht zu „Aus“ werden.
-	 *
-	 * @param {string} key - Schlüssel aus `stateMap`.
-	 * @param {{ staleAfterSec?: number, allowStale?: boolean }} [options] - Optionen.
-	 * @returns {boolean | null} True, false oder null (unbekannt).
-	 */
 	_getBoolTriState(key, options = {}) {
 		const meta = this._getStateMeta(key, options);
 		if (meta.isMissing || meta.isError) {
@@ -1292,13 +2498,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		return this._toTriBool(meta.confirmedVal);
 	}
 
-	/**
-	 * Ermittelt die kombinierte Qualität und das höchste Messwertalter über mehrere Schlüssel.
-	 *
-	 * @param {string[]} keys - Liste der zu prüfenden State-Schlüssel.
-	 * @param {{ staleAfterSec?: number }} [options] - Optionen.
-	 * @returns {{ quality: string, maxAgeSec: number | null, latestTs: number }} Aggregierte Qualität.
-	 */
 	_getOverallQuality(keys, options = {}) {
 		const rank = { error: 5, missing: 4, stale: 3, pending: 2, estimated: 1, confirmed: 0 };
 		let worst = 'confirmed';
@@ -1329,12 +2528,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		};
 	}
 
-	/**
-	 * Prüft, ob Schreibaktionen aktuell zulässig sind (verbunden, Instanz gesetzt, kein Edit-Mode).
-	 *
-	 * @param {boolean} [requireConnectionState] - Optional: Prüft zusätzlich `this._states.connected` sofern abonniert.
-	 * @returns {boolean} True wenn Aktionen erlaubt sind.
-	 */
 	_canAct(requireConnectionState = true) {
 		if (this._editMode || !this._connected || !this._socket || !this._getInstancePrefix()) {
 			return false;
@@ -1348,13 +2541,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		return true;
 	}
 
-	/**
-	 * Setzt ein kurzes sichtbares Schreib-Feedback (Pending / OK / Fehler) und plant ein Update.
-	 *
-	 * @param {'pending'|'ok'|'error'} status - Statusklasse.
-	 * @param {string} message - Hinweistext.
-	 * @param {number} [clearAfterMs] - Automatisches Ausblenden in ms (0 = bleibt stehen).
-	 */
 	_setWriteFeedback(status, message, clearAfterMs = 5500) {
 		if (this._writeFeedbackTimer) {
 			globalThis.clearTimeout(this._writeFeedbackTimer);
@@ -1374,14 +2560,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		}
 	}
 
-	/**
-	 * Schreibt einen relativen Adapter-State mit sichtbarer Rückmeldung und Fehlerbehandlung.
-	 *
-	 * @param {string} relPath - Relativer State-Pfad.
-	 * @param {unknown} val - Zu schreibender Wert.
-	 * @param {{ pendingText?: string, successText?: string, silent?: boolean }} [options] - Feedback-Optionen.
-	 * @returns {Promise<{ ok: boolean, error?: string }>} Schreibresultat.
-	 */
 	async _writeState(relPath, val, options = {}) {
 		if (this._editMode) {
 			if (!options.silent) {
@@ -1419,12 +2597,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		}
 	}
 
-	/**
-	 * Öffnet einen barrierefreien Sicherheitsdialog im Shadow DOM vor kritischen Aktionen.
-	 *
-	 * @param {{ title: string, description: string, note?: string, confirmLabel?: string, danger?: boolean }} opts - Dialog-Texte.
-	 * @returns {Promise<boolean>} True bei Bestätigung, sonst false.
-	 */
 	_confirmAction(opts) {
 		if (!this.shadowRoot || typeof document === 'undefined') {
 			return Promise.resolve(true);
@@ -1488,12 +2660,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		});
 	}
 
-	/**
-	 * Löst eine über `actionMap` definierte Standardaktion aus.
-	 *
-	 * @param {string} actionKey - Schlüssel aus `actionMap`.
-	 * @returns {Promise<{ ok: boolean, error?: string }>} Schreibresultat.
-	 */
 	_triggerAction(actionKey) {
 		const map = this.constructor.actionMap || {};
 		if (map[actionKey]) {
@@ -1502,12 +2668,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		return Promise.resolve({ ok: false, error: 'unknown-action' });
 	}
 
-	/**
-	 * Parst eine Zahl streng (inkl. Komma-Dezimaltrenner); ungültige Werte liefern `null`.
-	 *
-	 * @param {unknown} val - Rohwert.
-	 * @returns {number | null} Endliche Zahl oder null.
-	 */
 	_toNum(val) {
 		if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
 			return null;
@@ -1523,12 +2683,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		return Number.isFinite(n) ? n : null;
 	}
 
-	/**
-	 * Parst einen dreiwertigen Boolean (`true`, `false` oder `null` bei unbekanntem/leerem Wert).
-	 *
-	 * @param {unknown} val - Rohwert.
-	 * @returns {boolean | null} Boolean oder null.
-	 */
 	_toTriBool(val) {
 		if (val === null || val === undefined || val === '') {
 			return null;
@@ -1555,23 +2709,10 @@ export class LuxtronikBaseCard extends HTMLElement {
 		return null;
 	}
 
-	/**
-	 * Legacy-Boolean-Helfer für noch nicht migrierte Komponenten.
-	 *
-	 * @param {unknown} val - Rohwert.
-	 * @returns {boolean} True bei aktivem Wert, sonst false.
-	 */
 	_toBool(val) {
 		return this._toTriBool(val) === true;
 	}
 
-	/**
-	 * Parst JSON defensiv und gibt bei Fehlern den Fallback zurück.
-	 *
-	 * @param {unknown} raw - JSON-String oder bereits geparstes Objekt.
-	 * @param {unknown} [fallback] - Rückgabewert bei Fehler.
-	 * @returns {unknown} Geparstes Objekt oder Fallback.
-	 */
 	_parseJson(raw, fallback = null) {
 		if (raw === null || raw === undefined) {
 			return fallback;
@@ -1589,37 +2730,16 @@ export class LuxtronikBaseCard extends HTMLElement {
 		}
 	}
 
-	/**
-	 * Formatiert eine Temperatur in °C im deutschen Zahlenformat.
-	 *
-	 * @param {unknown} val - Temperaturwert.
-	 * @param {number} [digits] - Nachkommastellen.
-	 * @returns {string} Formatierte Temperatur oder Gedankenstrich.
-	 */
 	_fmtTemp(val, digits = 1) {
 		const n = this._toNum(val);
 		return n === null ? '\u2013' : luxFmt(n, digits, '°C');
 	}
 
-	/**
-	 * Formatiert eine Zahl mit optionaler Einheit im deutschen Zahlenformat.
-	 *
-	 * @param {unknown} val - Numerischer Wert.
-	 * @param {string} [unit] - Einheit.
-	 * @param {number} [digits] - Nachkommastellen.
-	 * @returns {string} Formatierter Wert oder Gedankenstrich.
-	 */
 	_fmtNum(val, unit = '', digits = 1) {
 		const n = this._toNum(val);
 		return n === null ? '\u2013' : luxFmt(n, digits, unit);
 	}
 
-	/**
-	 * Formatiert Sekunden als `m:ss`.
-	 *
-	 * @param {unknown} sec - Dauer in Sekunden.
-	 * @returns {string} Formatierte Zeitspanne.
-	 */
 	_fmtSec(sec) {
 		const n = this._toNum(sec);
 		if (n === null || n <= 0) {
@@ -1631,15 +2751,6 @@ export class LuxtronikBaseCard extends HTMLElement {
 		return `${m}:${String(s).padStart(2, '0')}`;
 	}
 
-	/**
-	 * Erzeugt das V2-Standard-Kartenheader-Markup.
-	 *
-	 * @param {string} defaultTitle - Standardtitel.
-	 * @param {string} subtitle - Untertitel.
-	 * @param {string} [iconKind] - Icon-Typ aus `luxIcon`.
-	 * @param {string} [rightHtml] - Optionales HTML für rechte Badges/Buttons.
-	 * @returns {string} Header-HTML.
-	 */
 	_renderHeaderHtml(defaultTitle, subtitle, iconKind = 'heat', rightHtml = '') {
 		const title = this._settings?.title || defaultTitle;
 		return `<header class="lux-header">
@@ -1652,16 +2763,10 @@ export class LuxtronikBaseCard extends HTMLElement {
 		</header>`;
 	}
 
-	/**
-	 * Rendert das Basis-DOM im Shadow Root (wird in Unterklassen überschrieben).
-	 */
 	_renderBase() {
 		// In Unterklassen überschreiben
 	}
 
-	/**
-	 * Aktualisiert die Ansicht anhand der aktuellen State-Metadaten (wird in Unterklassen überschrieben).
-	 */
 	_updateView() {
 		// In Unterklassen überschreiben
 	}

@@ -2,14 +2,18 @@
 /**
  * <luxtronik-pv-cockpit>
  * V2-Transparenz-Cockpit für PV-Überschusssteuerung auf Basis von `pv_status_json`
- * plus historischer PV-Gewinn- & Anteilsanalyse (SVG-Donut + Wärme/Strom/Ersparnis/Boosts
- * über 24 h / 7 T / 30 T) sowie responsivem Desktop-, Tablet- und Handy-Layout.
+ * plus historischer PV-Gewinn- & Anteilsanalyse (SVG-Donut, DTA-Luchs-Stil Zeitraum-Popover,
+ * automatische Per-OID-History-Erkennung, Tageslicht-/Autarkie-Balken, COP-Vergleich PV vs. Netz,
+ * CO₂-Ersparnis & 4 Gewinn-Kacheln), ein-/ausblendbaren `(i)`-Hinweisen sowie responsivem
+ * Desktop-, Tablet- und Handy-Layout für `@iobroker/web-components`.
  */
 import {
 	LUX_DESIGN_STYLES,
+	LuxDateRangeController,
 	LuxtronikBaseCard,
 	luxAgeText,
 	luxBadge,
+	luxDateRangePickerHtml,
 	luxFmt,
 	luxIcon,
 	luxPower,
@@ -19,13 +23,15 @@ const HISTORY_LIMIT = 2000;
 const GAIN_REFRESH_MS = 300000;
 const DONUT_RADIUS = 44;
 const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS;
+const MIN_ENERGY_FOR_COP_KWH = 0.05;
+const CO2_KG_PER_KWH = 0.38;
 const DEFAULT_THERMAL_RELATIVE = 'Information.09_ThermalEnergy.thermalenergy_total';
 const DEFAULT_ENERGY_RELATIVE = 'Information.10_Energy.energy_total';
 
 const GAIN_PERIODS = [
-	{ hours: 24, label: '24 h', aggCount: 180 },
-	{ hours: 168, label: '7 T', aggCount: 240 },
-	{ hours: 720, label: '30 T', aggCount: 300 },
+	{ hours: 24, label: '24 h' },
+	{ hours: 168, label: '7 T' },
+	{ hours: 720, label: '30 T' },
 ];
 
 const GAIN_COLORS = {
@@ -106,25 +112,6 @@ function isInvertedGridSign(val) {
 	return s === '-1' || s.includes('neg') || s.includes('invert');
 }
 
-function extractEnabledHistoryInstances(obj) {
-	const custom = obj?.common?.custom;
-	if (!custom || typeof custom !== 'object') {
-		return [];
-	}
-	const found = [];
-	for (const [inst, entry] of Object.entries(custom)) {
-		if (
-			entry &&
-			typeof entry === 'object' &&
-			entry.enabled === true &&
-			/^(influxdb|sql|history)\.\d+$/i.test(inst)
-		) {
-			found.push(inst);
-		}
-	}
-	return found;
-}
-
 function normalizeTariffToCt(rawVal) {
 	if (rawVal === null || rawVal === undefined || rawVal === '' || typeof rawVal === 'boolean') {
 		return null;
@@ -133,8 +120,29 @@ function normalizeTariffToCt(rawVal) {
 	if (!Number.isFinite(n) || n <= 0) {
 		return null;
 	}
-	// Werte <= 2,5 sind typischerweise €/kWh (z. B. 0,32 €/kWh -> 32 ct/kWh)
 	return n <= 2.5 ? n * 100 : n;
+}
+
+function calcSafeCop(thermalKwh, elecKwh) {
+	if (thermalKwh === null || elecKwh === null || elecKwh < MIN_ENERGY_FOR_COP_KWH) {
+		return null;
+	}
+	const ratio = thermalKwh / elecKwh;
+	return Number.isFinite(ratio) && ratio > 0 && ratio <= 15 ? ratio : null;
+}
+
+function getGainSpanParams(spanMs) {
+	const hours = Math.max(1, spanMs / 3600000);
+	if (hours <= 48) {
+		return { aggCount: 180, maxGapMs: 90 * 60000 };
+	}
+	if (hours <= 240) {
+		return { aggCount: 240, maxGapMs: 3 * 3600000 };
+	}
+	if (hours <= 900) {
+		return { aggCount: 300, maxGapMs: 6 * 3600000 };
+	}
+	return { aggCount: 360, maxGapMs: 24 * 3600000 };
 }
 
 class LuxtronikPvCockpit extends LuxtronikBaseCard {
@@ -167,8 +175,15 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		this._effectiveLayout = 'desktop';
 		this._isNarrowMobile = false;
 
+		this._whyInfoOpen = false;
+		this._gainInfoOpen = false;
+
 		this._gainHours = 24;
 		this._gainHoursInitialized = false;
+		this._customRange = null; // null = Live-Modus
+		this._rangePicker = null;
+		this._gainStart = 0;
+		this._gainEnd = 0;
 		this._gainFetchSeq = 0;
 		this._gainLoading = false;
 		this._gainData = null;
@@ -177,7 +192,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		this._lastGainHistSetting = '';
 		this._cachedAdapterPrefix = '';
 		this._cachedAdapterCfg = null;
-		this._oidMetaCache = new Map();
 	}
 
 	set socket(value) {
@@ -185,7 +199,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			this._gainFetchSeq++;
 			this._cachedAdapterPrefix = '';
 			this._cachedAdapterCfg = null;
-			this._oidMetaCache.clear();
 			this._gainData = null;
 		}
 		super.socket = value;
@@ -222,7 +235,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			globalThis.clearInterval(this._gainRefreshTimer);
 		}
 		this._gainRefreshTimer = globalThis.setInterval(() => {
-			if (this._connected && this._settings?.showGainAnalytics !== false) {
+			if (this._connected && this._isGainLiveMode() && this._settings?.showGainAnalytics !== false) {
 				void this._fetchGainAnalytics();
 			}
 		}, GAIN_REFRESH_MS);
@@ -257,7 +270,42 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			this._resizeObserver.disconnect();
 			this._resizeObserver = null;
 		}
+		this._rangePicker?.destroy();
 		super.disconnectedCallback();
+	}
+
+	_isGainLiveMode() {
+		return this._customRange === null;
+	}
+
+	_getGainWindow() {
+		if (this._customRange) {
+			return { start: this._customRange.start, end: this._customRange.end, isLive: false };
+		}
+		const end = Date.now();
+		return { start: end - this._gainHours * 3600000, end, isLive: true };
+	}
+
+	_formatGainSpanText(spanMs) {
+		const hours = Math.max(1, spanMs / 3600000);
+		if (hours >= 48) {
+			return `${Math.round(hours / 24)}-Tage`;
+		}
+		return `${Math.round(hours)}-h`;
+	}
+
+	_syncGainRangePicker() {
+		const showPicker = this._settings?.showDateSelector !== false && this._settings?.showGainAnalytics !== false;
+		const win =
+			this._gainStart > 0 && this._gainEnd > this._gainStart
+				? { start: this._gainStart, end: this._gainEnd, isLive: this._isGainLiveMode() }
+				: this._getGainWindow();
+		this._rangePicker?.sync({
+			visible: showPicker,
+			start: win.start,
+			end: win.end,
+			isLive: win.isLive,
+		});
 	}
 
 	_resolveLayoutMode() {
@@ -297,11 +345,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		return changed;
 	}
 
-	/**
-	 * Parst den `pv_status_json`-Snapshot gecacht und validiert seine Grundstruktur.
-	 *
-	 * @returns {Record<string, unknown> | null} Geparster Snapshot oder null.
-	 */
 	_parseSnapshot() {
 		const meta = this._getStateMeta('statusJson', { staleAfterSec: 0 });
 		if (meta.isMissing || meta.isError) {
@@ -514,17 +557,28 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 				cfg.gridFeedInOid = String(n.pv_feed_in_dp || '').trim();
 				cfg.gridFeedInUnit = String(n.pv_feed_in_unit || 'W').trim() || 'W';
-				cfg.gridInverted = isInvertedGridSign(n.pv_feed_in_sign);
-				cfg.gridSeparateImport = Boolean(n.pv_grid_separate_import && String(n.pv_grid_import_dp || '').trim());
+				cfg.gridInverted = n.pv_feed_in_inverted === true || isInvertedGridSign(n.pv_feed_in_sign);
+				cfg.gridSeparateImport = Boolean(
+					(n.pv_grid_import_separate || n.pv_grid_separate_import) &&
+					String(n.pv_grid_import_dp || '').trim(),
+				);
 
 				cfg.pvProdOid = String(n.pv_production_dp || '').trim();
 				cfg.pvProdUnit = String(n.pv_production_unit || 'W').trim() || 'W';
 
 				cfg.adapterGridPriceCt = normalizeTariffToCt(
-					n.cost_fixed_price ?? n.cost_electricity_price ?? n.electricity_price ?? n.cost_grid_price,
+					n.cop_price_fixed_eur ??
+						n.cost_fixed_price ??
+						n.cost_electricity_price ??
+						n.electricity_price ??
+						n.cost_grid_price,
 				);
 				cfg.adapterFeedInCt = normalizeTariffToCt(
-					n.cost_feed_in_tariff ?? n.cost_pv_feed_in_tariff ?? n.feed_in_tariff ?? n.pv_feed_in_tariff,
+					n.cop_pv_feed_in_tariff_eur ??
+						n.cost_feed_in_tariff ??
+						n.cost_pv_feed_in_tariff ??
+						n.feed_in_tariff ??
+						n.pv_feed_in_tariff,
 				);
 			} catch {
 				/* Fallback */
@@ -535,32 +589,11 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		return cfg;
 	}
 
-	async _getOidMeta(oid, activeSocket) {
-		if (!oid) {
-			return { unit: '', historyInstances: [] };
+	_buildHistoryCandidatesFromMeta(explicitWidgetInst, oidMeta, adapterHistoryInst, requireExplicitLogging = false) {
+		const enabledOnOid = oidMeta?.historyInstances || [];
+		if (requireExplicitLogging && enabledOnOid.length === 0) {
+			return [];
 		}
-		if (this._oidMetaCache.has(oid)) {
-			return this._oidMetaCache.get(oid);
-		}
-		let meta = { unit: '', historyInstances: [] };
-		if (typeof activeSocket?.getObject === 'function') {
-			try {
-				const obj = await activeSocket.getObject(oid);
-				if (this._socket === activeSocket && obj) {
-					meta = {
-						unit: typeof obj.common?.unit === 'string' ? obj.common.unit.trim() : '',
-						historyInstances: extractEnabledHistoryInstances(obj),
-					};
-				}
-			} catch {
-				/* ignore */
-			}
-		}
-		this._oidMetaCache.set(oid, meta);
-		return meta;
-	}
-
-	_buildHistoryCandidates(explicitWidgetInst, oidMeta, adapterHistoryInst, requireExplicitLogging = false) {
 		const list = [];
 		const add = inst => {
 			const clean = String(inst || '').trim();
@@ -568,10 +601,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				list.push(clean);
 			}
 		};
-		const enabledOnOid = oidMeta?.historyInstances || [];
-		if (requireExplicitLogging && enabledOnOid.length === 0) {
-			return [];
-		}
 		if (explicitWidgetInst) {
 			add(explicitWidgetInst);
 		}
@@ -938,12 +967,10 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		const prodW = prodPts && prodPts.length > 0 ? this._sampleSeriesAt(prodPts, midTs, maxGapMs) : null;
 		const sunLikely = prodW !== null ? prodW >= 60 : this._isDaytimeTs(midTs);
 
-		// Bei getrennter Import-Konfiguration zeigt gridPts nur Einspeisung (>= 0)
 		if (gridSeparateImport) {
 			return gridW >= 30 && sunLikely ? 1 : 0;
 		}
 
-		// Zweirichtungszähler: gridW >= 0 = Einspeisung, gridW < 0 = Netzbezug
 		if (gridW >= -30 && sunLikely) {
 			return 1;
 		}
@@ -970,11 +997,11 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		prodPts,
 		gridSeparateImport,
 		isElectrical,
+		maxGapMs,
 	) {
 		if (!counterPts || counterPts.length < 2) {
 			return null;
 		}
-		const maxGapMs = this._gainHours >= 720 ? 6 * 3600000 : this._gainHours >= 168 ? 3 * 3600000 : 90 * 60000;
 		let total = 0;
 		let pvBoost = 0;
 		let pvDirect = 0;
@@ -1002,7 +1029,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			}
 			total += deltaKwh;
 
-			// Falls VD1-Historie vorhanden ist, Energie auf aktive Verdichter-Zeiten im Intervall verteilen
 			let activeSlices = [{ start: tA, end: tB }];
 			if (vd1Intervals && vd1Intervals.length > 0) {
 				const vdSlices = [];
@@ -1064,11 +1090,10 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		return { total, pvBoost, pvDirect, nonPv };
 	}
 
-	_splitRuntime(vd1Intervals, boostIntervals, gridPts, prodPts, gridSeparateImport) {
+	_splitRuntime(vd1Intervals, boostIntervals, gridPts, prodPts, gridSeparateImport, maxGapMs) {
 		if (!vd1Intervals || vd1Intervals.length === 0) {
 			return { totalMs: 0, pvBoostMs: 0, pvDirectMs: 0, nonPvMs: 0 };
 		}
-		const maxGapMs = this._gainHours >= 720 ? 6 * 3600000 : this._gainHours >= 168 ? 3 * 3600000 : 90 * 60000;
 		let totalMs = 0;
 		let pvBoostMs = 0;
 		let pvDirectMs = 0;
@@ -1110,11 +1135,15 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		}
 
 		const seq = ++this._gainFetchSeq;
-		const end = Date.now();
-		const start = end - this._gainHours * 3600 * 1000;
-		const periodMeta = GAIN_PERIODS.find(p => p.hours === this._gainHours) || GAIN_PERIODS[0];
+		const win = this._getGainWindow();
+		const { start, end, isLive } = win;
+		const spanMs = Math.max(60000, end - start);
+		const { aggCount, maxGapMs } = getGainSpanParams(spanMs);
 
+		this._gainStart = start;
+		this._gainEnd = end;
 		this._gainLoading = true;
+		this._syncGainRangePicker();
 		this._renderGainSection();
 
 		const adapterCfg = await this._loadAdapterConfig(prefix, activeSocket);
@@ -1131,15 +1160,15 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		const fallbackEnergyOid = adapterCfg.extPowerOid ? `${prefix}.${DEFAULT_ENERGY_RELATIVE}` : '';
 
 		const [boostMeta, vd1Meta, thermalMeta, energyMeta, gridMeta, prodMeta] = await Promise.all([
-			this._getOidMeta(boostOid, activeSocket),
-			this._getOidMeta(vd1Oid, activeSocket),
-			this._getOidMeta(thermalOid, activeSocket),
-			this._getOidMeta(energyOid, activeSocket),
+			this._getOidHistoryMeta(boostOid, activeSocket),
+			this._getOidHistoryMeta(vd1Oid, activeSocket),
+			this._getOidHistoryMeta(thermalOid, activeSocket),
+			this._getOidHistoryMeta(energyOid, activeSocket),
 			adapterCfg.gridFeedInOid
-				? this._getOidMeta(adapterCfg.gridFeedInOid, activeSocket)
+				? this._getOidHistoryMeta(adapterCfg.gridFeedInOid, activeSocket)
 				: Promise.resolve({ unit: '', historyInstances: [] }),
 			adapterCfg.pvProdOid
-				? this._getOidMeta(adapterCfg.pvProdOid, activeSocket)
+				? this._getOidHistoryMeta(adapterCfg.pvProdOid, activeSocket)
 				: Promise.resolve({ unit: '', historyInstances: [] }),
 		]);
 
@@ -1148,25 +1177,49 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		}
 
 		const connState = this._getBoolTriState('connected', { staleAfterSec: 0 });
-		const isOffline = connState === false;
-		const liveBoost = isOffline ? null : this._getBoolTriState('boostActive', { staleAfterSec: 0 });
+		const allowLive = isLive && connState !== false;
+		const liveBoost = allowLive ? this._getBoolTriState('boostActive', { staleAfterSec: 0 }) : null;
 
 		const [liveThermalRaw, liveEnergyRaw] = await Promise.all([
-			isOffline ? Promise.resolve(null) : this._readLiveNumericVal(thermalOid, 'thermalTotal', activeSocket),
-			isOffline ? Promise.resolve(null) : this._readLiveNumericVal(energyOid, 'energyTotal', activeSocket),
+			allowLive ? this._readLiveNumericVal(thermalOid, 'thermalTotal', activeSocket) : Promise.resolve(null),
+			allowLive ? this._readLiveNumericVal(energyOid, 'energyTotal', activeSocket) : Promise.resolve(null),
 		]);
 
 		if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
 			return;
 		}
 
-		const boostCands = this._buildHistoryCandidates(explicitHist, boostMeta, adapterCfg.historyInstance, false);
-		const vd1Cands = this._buildHistoryCandidates(explicitHist, vd1Meta, adapterCfg.historyInstance, false);
-		const thermalCands = this._buildHistoryCandidates(explicitHist, thermalMeta, adapterCfg.historyInstance, false);
-		const energyCands = this._buildHistoryCandidates(explicitHist, energyMeta, adapterCfg.historyInstance, false);
-		// Für optionale Fremd-Sensoren nur abfragen, wenn History explizit aktiviert ist (kein No-Data-Logspam)
-		const gridCands = this._buildHistoryCandidates(explicitHist, gridMeta, adapterCfg.historyInstance, true);
-		const prodCands = this._buildHistoryCandidates(explicitHist, prodMeta, adapterCfg.historyInstance, true);
+		const boostCands = this._buildHistoryCandidatesFromMeta(
+			explicitHist,
+			boostMeta,
+			adapterCfg.historyInstance,
+			false,
+		);
+		const vd1Cands = this._buildHistoryCandidatesFromMeta(explicitHist, vd1Meta, adapterCfg.historyInstance, false);
+		const thermalCands = this._buildHistoryCandidatesFromMeta(
+			explicitHist,
+			thermalMeta,
+			adapterCfg.historyInstance,
+			false,
+		);
+		const energyCands = this._buildHistoryCandidatesFromMeta(
+			explicitHist,
+			energyMeta,
+			adapterCfg.historyInstance,
+			false,
+		);
+		const gridCands = this._buildHistoryCandidatesFromMeta(
+			explicitHist,
+			gridMeta,
+			adapterCfg.historyInstance,
+			true,
+		);
+		const prodCands = this._buildHistoryCandidatesFromMeta(
+			explicitHist,
+			prodMeta,
+			adapterCfg.historyInstance,
+			true,
+		);
 
 		const gridFactor =
 			unitToWattsFactor(gridMeta.unit, adapterCfg.gridFeedInUnit) * (adapterCfg.gridInverted ? -1 : 1);
@@ -1182,7 +1235,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				thermalCands,
 				activeSocket,
 				unitToKwhFactor(thermalMeta.unit),
-				periodMeta.aggCount,
+				aggCount,
 				liveThermalRaw,
 			),
 			this._queryNumericSeries(
@@ -1192,7 +1245,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				energyCands,
 				activeSocket,
 				unitToKwhFactor(energyMeta.unit),
-				periodMeta.aggCount,
+				aggCount,
 				liveEnergyRaw,
 			),
 			gridCands.length > 0
@@ -1203,7 +1256,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 						gridCands,
 						activeSocket,
 						gridFactor,
-						periodMeta.aggCount,
+						aggCount,
 						null,
 					)
 				: Promise.resolve([]),
@@ -1215,7 +1268,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 						prodCands,
 						activeSocket,
 						prodFactor,
-						periodMeta.aggCount,
+						aggCount,
 						null,
 					)
 				: Promise.resolve([]),
@@ -1225,12 +1278,16 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			return;
 		}
 
-		// Fallback auf interne Zähler, falls konfigurierter externer Zähler keine History hat
 		let thermalPts = thermalPtsPrimary;
 		if (thermalPts.length < 2 && fallbackThermalOid) {
-			const fbMeta = await this._getOidMeta(fallbackThermalOid, activeSocket);
-			const fbCands = this._buildHistoryCandidates(explicitHist, fbMeta, adapterCfg.historyInstance, false);
-			const fbLive = isOffline ? null : this._getConfirmedNum('thermalTotal', { staleAfterSec: 0 });
+			const fbMeta = await this._getOidHistoryMeta(fallbackThermalOid, activeSocket);
+			const fbCands = this._buildHistoryCandidatesFromMeta(
+				explicitHist,
+				fbMeta,
+				adapterCfg.historyInstance,
+				false,
+			);
+			const fbLive = allowLive ? this._getConfirmedNum('thermalTotal', { staleAfterSec: 0 }) : null;
 			thermalPts = await this._queryNumericSeries(
 				fallbackThermalOid,
 				start,
@@ -1238,16 +1295,21 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				fbCands,
 				activeSocket,
 				unitToKwhFactor(fbMeta.unit),
-				periodMeta.aggCount,
+				aggCount,
 				fbLive,
 			);
 		}
 
 		let energyPts = energyPtsPrimary;
 		if (energyPts.length < 2 && fallbackEnergyOid) {
-			const fbMeta = await this._getOidMeta(fallbackEnergyOid, activeSocket);
-			const fbCands = this._buildHistoryCandidates(explicitHist, fbMeta, adapterCfg.historyInstance, false);
-			const fbLive = isOffline ? null : this._getConfirmedNum('energyTotal', { staleAfterSec: 0 });
+			const fbMeta = await this._getOidHistoryMeta(fallbackEnergyOid, activeSocket);
+			const fbCands = this._buildHistoryCandidatesFromMeta(
+				explicitHist,
+				fbMeta,
+				adapterCfg.historyInstance,
+				false,
+			);
+			const fbLive = allowLive ? this._getConfirmedNum('energyTotal', { staleAfterSec: 0 }) : null;
 			energyPts = await this._queryNumericSeries(
 				fallbackEnergyOid,
 				start,
@@ -1255,7 +1317,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				fbCands,
 				activeSocket,
 				unitToKwhFactor(fbMeta.unit),
-				periodMeta.aggCount,
+				aggCount,
 				fbLive,
 			);
 		}
@@ -1274,6 +1336,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			prodPts,
 			adapterCfg.gridSeparateImport,
 			false,
+			maxGapMs,
 		);
 		const energySplit = this._splitCounterEnergy(
 			energyPts,
@@ -1285,6 +1348,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			prodPts,
 			adapterCfg.gridSeparateImport,
 			true,
+			maxGapMs,
 		);
 		const runtimeSplit = this._splitRuntime(
 			vd1Res.intervals,
@@ -1292,10 +1356,11 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			gridPts,
 			prodPts,
 			adapterCfg.gridSeparateImport,
+			maxGapMs,
 		);
 
 		this._gainData = {
-			hours: this._gainHours,
+			spanMs,
 			thermalSplit,
 			energySplit,
 			runtimeSplit,
@@ -1308,6 +1373,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			adapterFeedInCt: adapterCfg.adapterFeedInCt,
 		};
 		this._gainLoading = false;
+		this._syncGainRangePicker();
 		this._renderGainSection();
 	}
 
@@ -1331,11 +1397,56 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 	}
 
 	_syncGainPeriodButtons() {
+		const isLive = this._isGainLiveMode();
 		const buttons = this.shadowRoot?.querySelectorAll('.gain-tf-btn') || [];
 		for (const btn of buttons) {
-			const active = parseInt(btn.dataset.hours, 10) === this._gainHours;
+			const active = isLive && parseInt(btn.dataset.hours, 10) === this._gainHours;
 			btn.setAttribute('aria-pressed', String(active));
 			btn.classList.toggle('active', active);
+		}
+	}
+
+	_renderDaylightBar(autarkyPct) {
+		const r = this._refs;
+		if (!r?.daylightWrap || !r.daylightFill || !r.daylightText || !r.daylightAutarky) {
+			return;
+		}
+		const showBar = this._settings?.showDaylightBar !== false;
+		r.daylightWrap.classList.toggle('hidden', !showBar);
+		if (!showBar) {
+			return;
+		}
+
+		const sun = this._lastSnapshot?.sun && typeof this._lastSnapshot.sun === 'object' ? this._lastSnapshot.sun : {};
+		const sr = this._toNum(sun.sunriseTs);
+		const ss = this._toNum(sun.sunsetTs);
+
+		r.daylightAutarky.textContent = autarkyPct !== null ? `Autarkie ${autarkyPct} %` : 'Autarkie \u2013';
+
+		if (sr && ss && ss > sr) {
+			const now = Date.now();
+			const totalMs = ss - sr;
+			const srTxt = this._fmtClock(sr);
+			const ssTxt = this._fmtClock(ss);
+
+			if (now < sr) {
+				r.daylightFill.style.width = '0%';
+				r.daylightFill.className = 'pv-daylight-fill night';
+				r.daylightText.textContent = `PV-Fenster ${srTxt}\u2013${ssTxt} · Start in ${this._fmtDurationShort(sr - now)}`;
+			} else if (now <= ss) {
+				const pct = Math.max(0, Math.min(100, ((now - sr) / totalMs) * 100));
+				r.daylightFill.style.width = `${pct.toFixed(1)}%`;
+				r.daylightFill.className = `pv-daylight-fill ${sun.status === 'cutoff' ? 'warn' : 'day'}`;
+				r.daylightText.textContent = `PV-Fenster ${srTxt}\u2013${ssTxt} · noch ${this._fmtDurationShort(ss - now)}`;
+			} else {
+				r.daylightFill.style.width = '100%';
+				r.daylightFill.className = 'pv-daylight-fill night';
+				r.daylightText.textContent = `PV-Fenster ${srTxt}\u2013${ssTxt} · beendet`;
+			}
+		} else {
+			r.daylightFill.style.width = autarkyPct !== null ? `${Math.max(0, Math.min(100, autarkyPct))}%` : '0%';
+			r.daylightFill.className = 'pv-daylight-fill day';
+			r.daylightText.textContent = 'PV-Anteil im Zeitraum';
 		}
 	}
 
@@ -1344,16 +1455,26 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		if (!r?.gainWrap) {
 			return;
 		}
-		const showGain = this._settings?.showGainAnalytics !== false;
+		const cfg = this._settings || {};
+		const showGain = cfg.showGainAnalytics !== false;
 		r.gainWrap.classList.toggle('hidden', !showGain);
 		if (!showGain) {
 			return;
 		}
 
 		this._syncGainPeriodButtons();
+		this._syncGainRangePicker();
+
+		if (r.gainExtras) {
+			r.gainExtras.classList.toggle('hidden', cfg.showCopCo2Extras === false);
+		}
+		if (r.gainInfoBtn) {
+			r.gainInfoBtn.setAttribute('aria-expanded', String(this._gainInfoOpen));
+		}
 
 		const d = this._gainData;
 		if (this._gainLoading && !d) {
+			this._renderDaylightBar(null);
 			if (r.donutPct) {
 				r.donutPct.textContent = '\u2026';
 			}
@@ -1362,6 +1483,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			}
 			if (r.gainSourceNote) {
 				r.gainSourceNote.textContent = 'Lade PV-Auswertung aus History …';
+				r.gainSourceNote.classList.toggle('hidden', !this._gainInfoOpen);
 			}
 			return;
 		}
@@ -1373,6 +1495,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 		if (!hasAnyData) {
 			this._setDonutSegments([]);
+			this._renderDaylightBar(null);
 			if (r.donutPct) {
 				r.donutPct.textContent = '\u2013';
 			}
@@ -1381,6 +1504,12 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			}
 			if (r.gainLegend) {
 				r.gainLegend.replaceChildren();
+			}
+			if (r.gainCopCompare) {
+				r.gainCopCompare.textContent = 'PV \u2013 · Netz \u2013';
+			}
+			if (r.gainCo2Val) {
+				r.gainCo2Val.textContent = '\u2013';
 			}
 			if (r.gainHeatVal) {
 				r.gainHeatVal.textContent = '\u2013';
@@ -1411,12 +1540,12 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			}
 			if (r.gainSourceNote) {
 				r.gainSourceNote.textContent =
-					'Für den PV-Anteil bitte History-Logging für PV-Boost und Energie-/Wärmezähler aktivieren.';
+					'Für den PV-Anteil bitte History-Logging in den Adapter-Einstellungen („History- & Bucket-Zuweisung“) aktivieren.';
+				r.gainSourceNote.classList.toggle('hidden', !this._gainInfoOpen);
 			}
 			return;
 		}
 
-		// Primäre Donut-Basis wählen: Strom (kWh) > Wärme (kWh) > Verdichter-Laufzeit
 		let basisType = 'runtime';
 		let totalVal = d.runtimeSplit.totalMs / 3600000;
 		let boostVal = d.runtimeSplit.pvBoostMs / 3600000;
@@ -1442,6 +1571,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 		const pvTotalVal = boostVal + directVal;
 		const pvSharePct = totalVal > 0 ? Math.round((pvTotalVal / totalVal) * 100) : 0;
+		this._renderDaylightBar(totalVal > 0 ? pvSharePct : null);
 
 		const segments = [];
 		if (totalVal > 0) {
@@ -1457,7 +1587,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			if (directVal > 0.0005) {
 				segments.push({
 					key: 'pvDirect',
-					label: 'PV-Mitnahme',
+					label: 'Direkt-PV',
 					color: GAIN_COLORS.pvDirect,
 					val: directVal,
 					frac: directVal / totalVal,
@@ -1466,7 +1596,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			if (nonPvVal > 0.0005 || segments.length === 0) {
 				segments.push({
 					key: 'nonPv',
-					label: d.hasDirectSolarDetection ? 'Ohne PV' : 'Normalbetrieb',
+					label: d.hasDirectSolarDetection ? 'Ohne PV' : 'Ohne Boost',
 					color: GAIN_COLORS.nonPv,
 					val: nonPvVal,
 					frac: Math.max(0, nonPvVal / totalVal),
@@ -1476,7 +1606,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 		this._setDonutSegments(segments);
 
-		// Center-Anzeige (Standard: Gesamt-PV-Anteil %, bei Hover/Klick: ausgewähltes Segment)
 		const activeSeg = this._selectedSegment ? segments.find(s => s.key === this._selectedSegment) : null;
 		if (r.donutPct && r.donutLbl) {
 			if (totalVal <= 0) {
@@ -1494,7 +1623,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			}
 		}
 
-		// Kompakte interaktive Legende unter dem Donut
 		if (r.gainLegend) {
 			const legItems = [
 				{
@@ -1503,15 +1631,17 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					color: GAIN_COLORS.pvBoost,
 					pct: totalVal > 0 ? Math.round((boostVal / totalVal) * 100) : 0,
 					val: boostVal,
+					desc: 'Aktiv durch PV-Boost angesteuert',
 				},
 				...(d.hasDirectSolarDetection || directVal > 0.0005
 					? [
 							{
 								key: 'pvDirect',
-								label: 'PV-Mitnahme',
+								label: 'Direkt-PV',
 								color: GAIN_COLORS.pvDirect,
 								pct: totalVal > 0 ? Math.round((directVal / totalVal) * 100) : 0,
 								val: directVal,
+								desc: 'Normaler Takt mit direkt genutztem Solarstrom',
 							},
 						]
 					: []),
@@ -1521,6 +1651,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					color: GAIN_COLORS.nonPv,
 					pct: totalVal > 0 ? Math.round((nonPvVal / totalVal) * 100) : 0,
 					val: nonPvVal,
+					desc: 'Betrieb ohne PV-Anteil',
 				},
 			];
 
@@ -1534,23 +1665,56 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					basisType === 'runtime'
 						? this._fmtDurationShort(item.val * 3600000)
 						: `${luxFmt(item.val, item.val < 10 ? 2 : 1)} ${unitLabel}`;
-				btn.title = `${item.label}: ${valStr} (${item.pct} %)`;
+				btn.title = `${item.label}: ${valStr} (${item.pct} %) · ${item.desc}`;
 
+				const left = document.createElement('span');
+				left.className = 'pv-leg-left';
 				const dot = document.createElement('span');
 				dot.className = 'pv-leg-dot';
 				dot.style.backgroundColor = item.color;
-				const txt = document.createElement('span');
-				txt.textContent = `${item.label} ${item.pct} %`;
-				btn.appendChild(dot);
-				btn.appendChild(txt);
+				const lbl = document.createElement('span');
+				lbl.textContent = item.label;
+				left.appendChild(dot);
+				left.appendChild(lbl);
+
+				const pctEl = document.createElement('span');
+				pctEl.className = 'pv-leg-pct';
+				pctEl.textContent = `${item.pct} %`;
+
+				btn.appendChild(left);
+				btn.appendChild(pctEl);
 				frag.appendChild(btn);
 			}
 			r.gainLegend.replaceChildren(frag);
 		}
 
-		// 4 Gewinn-Kacheln
 		const heatPv = d.thermalSplit ? d.thermalSplit.pvBoost + d.thermalSplit.pvDirect : null;
+		const heatNonPv = d.thermalSplit ? d.thermalSplit.nonPv : null;
 		const heatTotal = d.thermalSplit ? d.thermalSplit.total : null;
+
+		const elecPv = d.energySplit ? d.energySplit.pvBoost + d.energySplit.pvDirect : null;
+		const elecNonPv = d.energySplit ? d.energySplit.nonPv : null;
+		const elecTotal = d.energySplit ? d.energySplit.total : null;
+
+		const copPv = calcSafeCop(heatPv, elecPv);
+		const copNonPv = calcSafeCop(heatNonPv, elecNonPv);
+
+		if (r.gainCopCompare) {
+			const pvStr = copPv !== null ? luxFmt(copPv, 2) : '\u2013';
+			const netStr = copNonPv !== null ? luxFmt(copNonPv, 2) : '\u2013';
+			r.gainCopCompare.innerHTML = `<span class="pv-cop-pv${copPv !== null ? ' active' : ''}">PV ${pvStr}</span> <span class="lux-muted">·</span> <span>Netz ${netStr}</span>`;
+		}
+		if (r.gainCo2Val) {
+			if (elecPv !== null) {
+				const co2Kg = elecPv * CO2_KG_PER_KWH;
+				r.gainCo2Val.textContent = luxFmt(co2Kg, co2Kg < 10 ? 2 : 1, 'kg');
+				r.gainCo2Val.classList.toggle('pos', co2Kg >= 0.05);
+			} else {
+				r.gainCo2Val.textContent = '\u2013';
+				r.gainCo2Val.classList.remove('pos');
+			}
+		}
+
 		if (r.gainHeatVal && r.gainHeatSub) {
 			r.gainHeatVal.textContent = this._fmtKwh(heatPv);
 			r.gainHeatVal.classList.toggle('pos', heatPv !== null && heatPv > 0.05);
@@ -1558,8 +1722,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				heatTotal !== null ? `von ${this._fmtKwh(heatTotal)} gesamt` : 'keine WMZ-Historie';
 		}
 
-		const elecPv = d.energySplit ? d.energySplit.pvBoost + d.energySplit.pvDirect : null;
-		const elecTotal = d.energySplit ? d.energySplit.total : null;
 		if (r.gainElecVal && r.gainElecSub) {
 			r.gainElecVal.textContent = this._fmtKwh(elecPv);
 			r.gainElecVal.classList.toggle('pos', elecPv !== null && elecPv > 0.02);
@@ -1590,7 +1752,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				r.gainBoostVal.textContent = `${d.boostActivations}× · ${this._fmtDurationShort(d.boostActiveMs)}`;
 				r.gainBoostVal.classList.toggle('pos', d.boostActivations > 0);
 				if (d.boostActivations > 0) {
-					r.gainBoostSub.textContent = `aktiv im ${d.hours >= 168 ? `${Math.round(d.hours / 24)}-Tage` : `${d.hours}-h`}-Fenster`;
+					r.gainBoostSub.textContent = `aktiv im ${this._formatGainSpanText(d.spanMs)}-Fenster`;
 				} else {
 					const lastStr = this._fmtShortLastBoost(
 						this._getStateMeta('boostLast', { staleAfterSec: 0 }).confirmedVal,
@@ -1615,7 +1777,8 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 						? 'Wärmezähler'
 						: 'Verdichter-Laufzeit';
 			const solarSource = d.hasDirectSolarDetection ? 'PV-Boost + Netzbilanz' : 'PV-Boost-Status';
-			r.gainSourceNote.textContent = `Donut-Basis: ${basisText} (${solarSource}) · Schätzung, kein geeichter Herkunftsnachweis.`;
+			r.gainSourceNote.textContent = `Donut-Basis: ${basisText} (${solarSource}) · Direkt-PV = normaler Betrieb mit gleichzeitigem Solarstrom · CO₂-Schätzung mit ${luxFmt(CO2_KG_PER_KWH, 2)} kg/kWh (kein geeichter Herkunftsnachweis).`;
+			r.gainSourceNote.classList.toggle('hidden', !this._gainInfoOpen);
 		}
 	}
 
@@ -1655,6 +1818,8 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		const r = this._refs;
 		if (r.prodMeta) {
 			r.prodMeta.textContent = 'PV \u2013';
+			r.prodMeta.classList.remove('active', 'warn');
+			r.prodMeta.title = '';
 		}
 		if (r.flowGridVal) {
 			r.flowGridVal.textContent = '\u2013';
@@ -1743,7 +1908,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					min-width: 0;
 				}
 
-				/* Header einzeilig mit Status-Badge & PV-Erzeugung */
+				/* Header exakt einzeilig ausgerichtet */
 				.pv-header {
 					margin-bottom: 0;
 					align-items: center;
@@ -1769,10 +1934,24 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					margin-left: auto;
 					flex-shrink: 0;
 				}
+				.pv-badge-wrap {
+					display: inline-flex;
+					align-items: center;
+					flex-shrink: 0;
+				}
+				.pv-badge-wrap:empty {
+					display: none;
+				}
 				.pv-head-right .lux-badge {
+					display: inline-flex;
+					align-items: center;
 					white-space: nowrap;
 					height: 24px;
 					padding: 0 9px;
+					font-size: 11px;
+					font-weight: 650;
+					line-height: 1;
+					border: 1px solid transparent;
 					box-sizing: border-box;
 				}
 				.pv-prod-pill {
@@ -1783,7 +1962,8 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					padding: 0 9px;
 					border-radius: 999px;
 					font-size: 11px;
-					font-weight: 700;
+					font-weight: 650;
+					line-height: 1;
 					background: var(--lux-soft);
 					border: 1px solid var(--lux-line);
 					color: var(--lux-muted);
@@ -1795,6 +1975,17 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					color: var(--lux-amber);
 					background: var(--lux-amber-soft);
 					border-color: color-mix(in srgb, var(--lux-amber) 45%, transparent);
+				}
+				.pv-prod-pill.warn {
+					color: var(--lux-amber);
+					border-color: color-mix(in srgb, var(--lux-amber) 45%, transparent);
+				}
+
+				.pv-label-row {
+					display: inline-flex;
+					align-items: center;
+					gap: 6px;
+					min-width: 0;
 				}
 
 				.pv-flow-items {
@@ -1886,7 +2077,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					font-variant-numeric: tabular-nums;
 				}
 
-				/* ===== PV-GEWINN & ANTEIL (DONUT + 4 KPIs) ===== */
+				/* ===== PV-GEWINN & ANTEIL (DONUT + OPTION A + OPTION B + 4 KPIs) ===== */
 				.pv-gain-wrap {
 					margin-top: 8px;
 					padding-top: 14px;
@@ -1900,26 +2091,38 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					display: flex;
 					align-items: center;
 					justify-content: space-between;
-					gap: 8px;
+					gap: 6px 8px;
 					flex-wrap: wrap;
+				}
+				.pv-gain-controls {
+					display: flex;
+					align-items: center;
+					flex-wrap: wrap;
+					gap: 6px;
+					margin-left: auto;
+					min-width: 0;
 				}
 				.pv-gain-title {
 					font-size: 13px;
 					font-weight: 700;
 					letter-spacing: -0.15px;
 				}
+
+				/* Beide Spalten gleich hoch gestreckt -> Unterkante "Ohne PV" = Unterkante "Ersparnis (ca.)" */
 				.pv-gain-body {
 					display: grid;
-					grid-template-columns: 152px minmax(0, 1fr);
+					grid-template-columns: 148px minmax(0, 1fr);
 					gap: 14px;
-					align-items: center;
+					align-items: stretch;
 					min-width: 0;
 				}
 				.pv-donut-col {
 					display: flex;
 					flex-direction: column;
 					align-items: center;
-					gap: 8px;
+					justify-content: space-between;
+					gap: 10px;
+					min-width: 0;
 				}
 				.pv-donut-box {
 					position: relative;
@@ -1967,31 +2170,43 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					white-space: nowrap;
 				}
 
+				/* Legenden-Chips: linksbündig & exakt gleich breit */
 				.pv-gain-legend {
 					display: flex;
-					flex-wrap: wrap;
-					justify-content: center;
-					gap: 4px;
+					flex-direction: column;
+					align-items: stretch;
+					width: 100%;
+					gap: 5px;
 				}
 				.pv-leg-chip {
-					display: inline-flex;
+					width: 100%;
+					display: flex;
 					align-items: center;
-					gap: 4px;
-					padding: 2px 6px;
-					border-radius: 6px;
+					justify-content: space-between;
+					gap: 6px;
+					padding: 4px 8px;
+					border-radius: 7px;
 					border: 1px solid var(--lux-line);
 					background: var(--lux-soft);
 					color: var(--lux-muted);
 					font: inherit;
-					font-size: 10px;
+					font-size: 10.5px;
 					font-weight: 650;
+					text-align: left;
 					cursor: pointer;
 					white-space: nowrap;
 					font-variant-numeric: tabular-nums;
+					box-sizing: border-box;
 				}
 				.pv-leg-chip.active {
 					color: var(--lux-text);
 					border-color: var(--lux-accent);
+				}
+				.pv-leg-left {
+					display: inline-flex;
+					align-items: center;
+					gap: 6px;
+					min-width: 0;
 				}
 				.pv-leg-dot {
 					width: 7px;
@@ -1999,11 +2214,111 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					border-radius: 50%;
 					flex-shrink: 0;
 				}
+				.pv-leg-pct {
+					font-weight: 720;
+					color: var(--lux-text);
+					flex-shrink: 0;
+				}
+
+				/* Rechte Spalte: Option B + Option A oben, 4 Kacheln bündig unten */
+				.pv-gain-right {
+					display: flex;
+					flex-direction: column;
+					gap: 8px;
+					min-width: 0;
+				}
+
+				.pv-daylight-box {
+					border: 1px solid var(--lux-line);
+					background: var(--lux-soft);
+					border-radius: 10px;
+					padding: 7px 10px;
+					display: flex;
+					flex-direction: column;
+					gap: 5px;
+				}
+				.pv-daylight-meta {
+					display: flex;
+					align-items: center;
+					justify-content: space-between;
+					gap: 8px;
+					font-size: 10.5px;
+					font-variant-numeric: tabular-nums;
+				}
+				.pv-daylight-text {
+					color: var(--lux-muted);
+					white-space: nowrap;
+					overflow: hidden;
+					text-overflow: ellipsis;
+				}
+				.pv-daylight-autarky {
+					font-weight: 700;
+					color: var(--lux-accent);
+					white-space: nowrap;
+					flex-shrink: 0;
+				}
+				.pv-daylight-track {
+					height: 5px;
+					border-radius: 999px;
+					background: color-mix(in srgb, var(--lux-line) 85%, transparent);
+					overflow: hidden;
+				}
+				.pv-daylight-fill {
+					height: 100%;
+					width: 0%;
+					border-radius: 999px;
+					transition: width 0.3s ease;
+				}
+				.pv-daylight-fill.day {
+					background: linear-gradient(90deg, var(--lux-amber), var(--lux-green));
+				}
+				.pv-daylight-fill.warn {
+					background: var(--lux-amber);
+				}
+				.pv-daylight-fill.night {
+					background: var(--lux-slate);
+					opacity: 0.55;
+				}
+
+				.pv-gain-extras {
+					display: grid;
+					grid-template-columns: repeat(2, minmax(0, 1fr));
+					gap: 8px;
+				}
+				.pv-extra-pill {
+					border: 1px solid var(--lux-line);
+					background: var(--lux-soft);
+					border-radius: 10px;
+					padding: 6px 10px;
+					display: flex;
+					align-items: center;
+					justify-content: space-between;
+					gap: 6px;
+					font-size: 11px;
+					font-variant-numeric: tabular-nums;
+					min-width: 0;
+				}
+				.pv-extra-lbl {
+					font-size: 10px;
+					color: var(--lux-muted);
+					white-space: nowrap;
+				}
+				.pv-extra-val {
+					font-weight: 720;
+					white-space: nowrap;
+					overflow: hidden;
+					text-overflow: ellipsis;
+				}
+				.pv-extra-val.pos,
+				.pv-cop-pv.active {
+					color: var(--lux-green);
+				}
 
 				.pv-gain-kpis {
 					display: grid;
 					grid-template-columns: repeat(2, minmax(0, 1fr));
 					gap: 8px;
+					margin-top: auto;
 					min-width: 0;
 				}
 				.pv-gain-kpi {
@@ -2044,9 +2359,12 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 				.pv-source-note {
 					margin: 0;
+					padding: 8px 10px;
+					border-radius: 10px;
+					background: var(--lux-soft);
 					font-size: 10.5px;
 					color: var(--lux-muted);
-					line-height: 1.35;
+					line-height: 1.4;
 				}
 
 				/* Kompaktmodus */
@@ -2055,7 +2373,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				:host([data-compact="true"]) .pv-flow-val { font-size: 16px; }
 				:host([data-compact="true"]) .pv-decision-num { font-size: 25px; }
 				:host([data-compact="true"]) .pv-gain-wrap { margin-top: 4px; padding-top: 10px; gap: 8px; }
-				:host([data-compact="true"]) .pv-donut-box { width: 106px; height: 106px; }
+				:host([data-compact="true"]) .pv-donut-box { width: 108px; height: 108px; }
 				:host([data-compact="true"]) .pv-gain-kpi { padding: 7px 9px; }
 				:host([data-compact="true"]) .pv-gain-kpi-val { font-size: 15px; }
 
@@ -2073,6 +2391,11 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				.pv-card[data-layout="tablet"] .pv-donut-box {
 					width: 108px;
 					height: 108px;
+				}
+				.pv-card[data-layout="tablet"] .pv-extra-pill {
+					flex-direction: column;
+					align-items: flex-start;
+					gap: 2px;
 				}
 
 				/* ===== HANDY-MODUS (<= 460 px oder explizit gewählt) ===== */
@@ -2094,7 +2417,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				.pv-card[data-layout="mobile"] .lux-sub { font-size: 10.5px; margin-top: 2px; }
 				.pv-card[data-layout="mobile"] .pv-head-right .lux-badge,
 				.pv-card[data-layout="mobile"] .pv-prod-pill {
-					height: 21px;
+					height: 22px;
 					padding: 0 7px;
 					font-size: 10px;
 				}
@@ -2129,6 +2452,12 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					align-items: stretch;
 					gap: 6px;
 				}
+				.pv-card[data-layout="mobile"] .pv-gain-controls {
+					margin-left: 0;
+					flex-direction: column;
+					align-items: stretch;
+					width: 100%;
+				}
 				.pv-card[data-layout="mobile"] .pv-gain-head .lux-segments {
 					display: flex;
 					width: 100%;
@@ -2138,6 +2467,14 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					text-align: center;
 					min-height: 28px;
 				}
+				.pv-card[data-layout="mobile"] .lux-rp-wrap,
+				.pv-card[data-layout="mobile"] .lux-rp-bar {
+					width: 100%;
+				}
+				.pv-card[data-layout="mobile"] .lux-rp-trigger {
+					flex: 1 1 auto;
+					justify-content: space-between;
+				}
 				.pv-card[data-layout="mobile"] .pv-gain-body {
 					grid-template-columns: 1fr;
 					gap: 10px;
@@ -2145,6 +2482,18 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				.pv-card[data-layout="mobile"] .pv-donut-box {
 					width: 112px;
 					height: 112px;
+				}
+				.pv-card[data-layout="mobile"] .pv-gain-legend {
+					max-width: 220px;
+				}
+				.pv-card[data-layout="mobile"] .pv-gain-extras {
+					gap: 6px;
+				}
+				.pv-card[data-layout="mobile"] .pv-extra-pill {
+					flex-direction: column;
+					align-items: flex-start;
+					gap: 2px;
+					padding: 6px 8px;
 				}
 				.pv-card[data-layout="mobile"] .pv-gain-kpis {
 					gap: 6px;
@@ -2174,8 +2523,8 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					</div>
 					<div class="lux-head-right pv-head-right">
 						<span class="pv-prod-pill" data-ref="prodMeta">PV \u2013</span>
-						<div data-ref="phaseBadgeWrap">${luxBadge('missing', 'Warte auf Daten')}</div>
-						<div data-ref="headerBadges"></div>
+						<div class="pv-badge-wrap" data-ref="phaseBadgeWrap">${luxBadge('missing', 'Warte auf Daten')}</div>
+						<div class="pv-badge-wrap" data-ref="headerBadges"></div>
 					</div>
 				</header>
 
@@ -2199,7 +2548,10 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 				<div class="lux-hero pv-decision-hero" data-ref="decisionHero">
 					<div>
-						<span class="lux-small lux-muted">Für die Regelentscheidung</span>
+						<div class="pv-label-row">
+							<span class="lux-small lux-muted">Für die Regelentscheidung</span>
+							<button type="button" class="lux-info-btn" data-ref="whyInfoBtn" aria-expanded="false" aria-label="Erklärung zur Regelentscheidung einblenden" title="Warum? Erklärung ein-/ausblenden">${luxIcon('info')}</button>
+						</div>
 						<div class="pv-decision-num" data-ref="decisionVal">\u2013</div>
 					</div>
 					<div class="lux-hero-side">
@@ -2218,7 +2570,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					</div>
 				</div>
 
-				<div class="lux-note pv-why" data-ref="whyBox">
+				<div class="lux-note pv-why hidden" data-ref="whyBox">
 					<strong>Warum?</strong> <span data-ref="whyText">Warte auf PV-Statusdaten …</span>
 				</div>
 
@@ -2244,8 +2596,14 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 				<section class="pv-gain-wrap" data-ref="gainWrap" aria-label="PV-Gewinn und Anteil">
 					<div class="pv-gain-head">
-						<span class="pv-gain-title">PV-Gewinn & Anteil</span>
-						<div class="lux-segments" role="group" aria-label="Auswertungszeitraum" data-ref="gainPeriodGroup">${periodBtns}</div>
+						<div class="pv-label-row">
+							<span class="pv-gain-title">PV-Gewinn & Anteil</span>
+							<button type="button" class="lux-info-btn" data-ref="gainInfoBtn" aria-expanded="false" aria-label="Berechnungsgrundlage einblenden" title="Berechnungsgrundlage ein-/ausblenden">${luxIcon('info')}</button>
+						</div>
+						<div class="pv-gain-controls">
+							<div class="lux-segments" role="group" aria-label="Auswertungszeitraum" data-ref="gainPeriodGroup">${periodBtns}</div>
+							${luxDateRangePickerHtml('Zeitraum für PV-Gewinn wählen')}
+						</div>
 					</div>
 
 					<div class="pv-gain-body">
@@ -2263,31 +2621,54 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 							<div class="pv-gain-legend" data-ref="gainLegend"></div>
 						</div>
 
-						<div class="pv-gain-kpis">
-							<div class="pv-gain-kpi">
-								<span class="pv-gain-kpi-lbl">Wärme mit PV</span>
-								<strong class="pv-gain-kpi-val" data-ref="gainHeatVal">\u2013</strong>
-								<span class="pv-gain-kpi-sub" data-ref="gainHeatSub">\u2013</span>
+						<div class="pv-gain-right">
+							<div class="pv-daylight-box" data-ref="daylightWrap">
+								<div class="pv-daylight-meta">
+									<span class="pv-daylight-text" data-ref="daylightText">PV-Fenster \u2013</span>
+									<span class="pv-daylight-autarky" data-ref="daylightAutarky">Autarkie \u2013</span>
+								</div>
+								<div class="pv-daylight-track" aria-hidden="true">
+									<div class="pv-daylight-fill day" data-ref="daylightFill"></div>
+								</div>
 							</div>
-							<div class="pv-gain-kpi">
-								<span class="pv-gain-kpi-lbl">Strom mit PV</span>
-								<strong class="pv-gain-kpi-val" data-ref="gainElecVal">\u2013</strong>
-								<span class="pv-gain-kpi-sub" data-ref="gainElecSub">\u2013</span>
+
+							<div class="pv-gain-extras" data-ref="gainExtras">
+								<div class="pv-extra-pill" title="Durchschnittlicher COP im PV-Betrieb vs. Netzbetrieb">
+									<span class="pv-extra-lbl">Ø COP</span>
+									<span class="pv-extra-val" data-ref="gainCopCompare">PV \u2013 · Netz \u2013</span>
+								</div>
+								<div class="pv-extra-pill" title="Geschätzte CO₂-Einsparung (ca. 0,38 kg/kWh Strommix)">
+									<span class="pv-extra-lbl">CO₂ gespart</span>
+									<span class="pv-extra-val" data-ref="gainCo2Val">\u2013</span>
+								</div>
 							</div>
-							<div class="pv-gain-kpi">
-								<span class="pv-gain-kpi-lbl">Ersparnis (ca.)</span>
-								<strong class="pv-gain-kpi-val" data-ref="gainSaveVal">\u2013</strong>
-								<span class="pv-gain-kpi-sub" data-ref="gainSaveSub">\u2013</span>
-							</div>
-							<div class="pv-gain-kpi">
-								<span class="pv-gain-kpi-lbl">PV-Boosts</span>
-								<strong class="pv-gain-kpi-val" data-ref="gainBoostVal">\u2013</strong>
-								<span class="pv-gain-kpi-sub" data-ref="gainBoostSub">\u2013</span>
+
+							<div class="pv-gain-kpis">
+								<div class="pv-gain-kpi">
+									<span class="pv-gain-kpi-lbl">Wärme mit PV</span>
+									<strong class="pv-gain-kpi-val" data-ref="gainHeatVal">\u2013</strong>
+									<span class="pv-gain-kpi-sub" data-ref="gainHeatSub">\u2013</span>
+								</div>
+								<div class="pv-gain-kpi">
+									<span class="pv-gain-kpi-lbl">Strom mit PV</span>
+									<strong class="pv-gain-kpi-val" data-ref="gainElecVal">\u2013</strong>
+									<span class="pv-gain-kpi-sub" data-ref="gainElecSub">\u2013</span>
+								</div>
+								<div class="pv-gain-kpi">
+									<span class="pv-gain-kpi-lbl">Ersparnis (ca.)</span>
+									<strong class="pv-gain-kpi-val" data-ref="gainSaveVal">\u2013</strong>
+									<span class="pv-gain-kpi-sub" data-ref="gainSaveSub">\u2013</span>
+								</div>
+								<div class="pv-gain-kpi">
+									<span class="pv-gain-kpi-lbl">PV-Boosts</span>
+									<strong class="pv-gain-kpi-val" data-ref="gainBoostVal">\u2013</strong>
+									<span class="pv-gain-kpi-sub" data-ref="gainBoostSub">\u2013</span>
+								</div>
 							</div>
 						</div>
 					</div>
 
-					<p class="pv-source-note" data-ref="gainSourceNote">
+					<p class="pv-source-note hidden" data-ref="gainSourceNote">
 						Regelbilanz ≠ PV-Erzeugung. Schätzung auf Basis der Zähler- & PV-Historie.
 					</p>
 				</section>
@@ -2305,6 +2686,49 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		super._collectRefs();
 		const r = this._refs;
 
+		this._rangePicker = new LuxDateRangeController({
+			shadowRoot: this.shadowRoot,
+			hostEl: r.card,
+			getCurrentRange: () =>
+				this._gainStart > 0 && this._gainEnd > this._gainStart
+					? { start: this._gainStart, end: this._gainEnd, isLive: this._isGainLiveMode() }
+					: this._getGainWindow(),
+			onApply: range => {
+				this._customRange = range;
+				this._selectedSegment = null;
+				this._syncGainPeriodButtons();
+				this._syncGainRangePicker();
+				void this._fetchGainAnalytics();
+			},
+			onResetLive: () => {
+				this._customRange = null;
+				this._selectedSegment = null;
+				this._syncGainPeriodButtons();
+				this._syncGainRangePicker();
+				void this._fetchGainAnalytics();
+			},
+		});
+
+		if (r.whyInfoBtn) {
+			r.whyInfoBtn.addEventListener('click', () => {
+				this._whyInfoOpen = !this._whyInfoOpen;
+				r.whyInfoBtn.setAttribute('aria-expanded', String(this._whyInfoOpen));
+				if (r.whyBox) {
+					r.whyBox.classList.toggle('hidden', !this._whyInfoOpen || this._settings?.showExplain === false);
+				}
+			});
+		}
+
+		if (r.gainInfoBtn) {
+			r.gainInfoBtn.addEventListener('click', () => {
+				this._gainInfoOpen = !this._gainInfoOpen;
+				r.gainInfoBtn.setAttribute('aria-expanded', String(this._gainInfoOpen));
+				if (r.gainSourceNote) {
+					r.gainSourceNote.classList.toggle('hidden', !this._gainInfoOpen);
+				}
+			});
+		}
+
 		if (r.gainPeriodGroup) {
 			r.gainPeriodGroup.addEventListener('click', ev => {
 				const btn = ev.target?.closest?.('.gain-tf-btn');
@@ -2312,10 +2736,12 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					return;
 				}
 				const h = parseInt(btn.dataset.hours, 10);
-				if (Number.isFinite(h) && h > 0 && h !== this._gainHours) {
+				if (Number.isFinite(h) && h > 0 && (h !== this._gainHours || !this._isGainLiveMode())) {
 					this._gainHours = h;
+					this._customRange = null;
 					this._selectedSegment = null;
 					this._syncGainPeriodButtons();
+					this._syncGainRangePicker();
 					void this._fetchGainAnalytics();
 				}
 			});
@@ -2394,7 +2820,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			r.headerBadges.innerHTML = this._editMode ? luxBadge('info', 'Bearbeitung') : '';
 		}
 
-		// PV-Gewinn-Auswertung bei Instanz-/History-Wechsel anstoßen
 		const histSetting = String(cfg.historyInstance || '').trim();
 		if (prefix && this._socket && cfg.showGainAnalytics !== false) {
 			if (prefix !== this._lastGainPrefix || histSetting !== this._lastGainHistSetting) {
@@ -2402,7 +2827,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				this._lastGainHistSetting = histSetting;
 				this._cachedAdapterPrefix = '';
 				this._cachedAdapterCfg = null;
-				this._oidMetaCache.clear();
 				this._gainData = null;
 				void this._fetchGainAnalytics();
 			} else {
@@ -2411,6 +2835,8 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		} else {
 			this._renderGainSection();
 		}
+
+		const explainAllowed = cfg.showExplain !== false;
 
 		if (isOffline || !data) {
 			if (r.subtitle) {
@@ -2428,8 +2854,14 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 					connState === false ? 'Keine Verbindung' : statusMeta.isError ? 'Statusfehler' : 'Keine PV-Daten',
 				);
 			}
+			if (r.whyInfoBtn) {
+				r.whyInfoBtn.classList.toggle('hidden', !explainAllowed);
+				r.whyInfoBtn.classList.add('warn');
+				r.whyInfoBtn.setAttribute('aria-expanded', String(this._whyInfoOpen));
+			}
 			if (r.whyBox && r.whyText) {
 				r.whyBox.className = 'lux-note pv-why warn';
+				r.whyBox.classList.toggle('hidden', !explainAllowed || !this._whyInfoOpen);
 				r.whyText.textContent =
 					connState === false
 						? 'Keine Live-Verbindung. Alte PV-Bilanzen werden nicht als aktueller Zustand dargestellt.'
@@ -2478,13 +2910,26 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		if (r.prodMeta) {
 			r.prodMeta.classList.toggle('hidden', !showProd);
 			if (showProd) {
+				const isNightNow =
+					phase === 'blocked_night' || sun.status === 'night' || !this._isDaytimeTs(Date.now());
 				const prodFresh = !snapshotStale && sens.productionFresh !== false && prodW !== null;
-				r.prodMeta.classList.toggle('active', prodFresh && prodW >= 50);
-				r.prodMeta.textContent = prodFresh
-					? `PV ${luxPower(prodW)}`
-					: sens.productionFresh === false
-						? 'PV \u2013 (veraltet)'
-						: 'PV \u2013';
+				r.prodMeta.classList.remove('active', 'warn');
+
+				if (prodFresh && prodW >= 5) {
+					r.prodMeta.classList.toggle('active', prodW >= 50);
+					r.prodMeta.textContent = `PV ${luxPower(prodW)}`;
+					r.prodMeta.title = `Aktuelle PV-Erzeugung: ${luxPower(prodW)}`;
+				} else if (isNightNow || (prodW !== null && prodW < 5)) {
+					r.prodMeta.textContent = 'PV inaktiv';
+					r.prodMeta.title = 'Keine PV-Produktion (Nacht / Wechselrichter im Standby)';
+				} else if (sens.productionFresh === false) {
+					r.prodMeta.classList.add('warn');
+					r.prodMeta.textContent = 'PV (veraltet)';
+					r.prodMeta.title = 'PV-Erzeugungssensor liefert tagsüber keine aktuellen Werte';
+				} else {
+					r.prodMeta.textContent = 'PV \u2013';
+					r.prodMeta.title = 'Kein Messwert für PV-Erzeugung';
+				}
 			}
 		}
 
@@ -2575,9 +3020,14 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			}
 		}
 
-		// 3. „Warum?“-Erklärung
+		// 3. „Warum?“-Erklärung (erst nach Klick auf das (i)-Symbol sichtbar)
+		const whyIsWarn = snapshotStale || gridInvalid;
+		if (r.whyInfoBtn) {
+			r.whyInfoBtn.classList.toggle('hidden', !explainAllowed);
+			r.whyInfoBtn.classList.toggle('warn', whyIsWarn);
+			r.whyInfoBtn.setAttribute('aria-expanded', String(this._whyInfoOpen));
+		}
 		if (r.whyBox && r.whyText) {
-			r.whyBox.classList.toggle('hidden', cfg.showExplain === false);
 			const backendReason = String(data.explanation || '').trim();
 			if (snapshotStale) {
 				r.whyBox.className = 'lux-note pv-why warn';
@@ -2597,6 +3047,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				r.whyBox.className = `lux-note pv-why ${baseMeta.noteCls}`.trim();
 				r.whyText.textContent = 'PV-Regelstatus aktiv ausgewertet.';
 			}
+			r.whyBox.classList.toggle('hidden', !explainAllowed || !this._whyInfoOpen);
 		}
 
 		// 4. Zielwerte (WW & Heizung)

@@ -70,6 +70,11 @@ import {
 	updateTimerTables,
 } from './virtualStates';
 import {
+	configureWidgetHistory,
+	listHistoryInstancesWithBuckets,
+	type ConfigureWidgetHistoryPayload,
+} from './widgetHistoryManager';
+import {
 	checkAndHandleMotionSensor,
 	disableHardwareZipTimer,
 	handleActivateZip,
@@ -511,6 +516,41 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			} catch (err: unknown) {
 				const msg = formatErrorMessage(err);
 				this.log.error(`Error executing manual DTA backup: ${msg}`);
+				if (obj.callback) {
+					this.sendTo(obj.from, obj.command, { error: msg }, obj.callback);
+				}
+			}
+		} else if (obj.command === 'getHistoryInstancesWithBuckets') {
+			try {
+				const list = await listHistoryInstancesWithBuckets(this);
+				if (obj.callback) {
+					this.sendTo(obj.from, obj.command, list, obj.callback);
+				}
+			} catch (err: unknown) {
+				const msg = formatErrorMessage(err);
+				this.log.error(`Error listing history instances: ${msg}`);
+				if (obj.callback) {
+					this.sendTo(obj.from, obj.command, [], obj.callback);
+				}
+			}
+		} else if (obj.command === 'configureWidgetHistory') {
+			try {
+				const payload =
+					obj.message && typeof obj.message === 'object'
+						? (obj.message as ConfigureWidgetHistoryPayload)
+						: {};
+				const res = await configureWidgetHistory(this, payload);
+				if (obj.callback) {
+					this.sendTo(
+						obj.from,
+						obj.command,
+						res.ok ? { result: res.message, details: res } : { error: res.message, details: res },
+						obj.callback,
+					);
+				}
+			} catch (err: unknown) {
+				const msg = formatErrorMessage(err);
+				this.log.error(`Error configuring widget history: ${msg}`);
 				if (obj.callback) {
 					this.sendTo(obj.from, obj.command, { error: msg }, obj.callback);
 				}
