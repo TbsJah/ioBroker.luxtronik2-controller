@@ -134,13 +134,13 @@ function calcSafeCop(thermalKwh, elecKwh) {
 function getGainSpanParams(spanMs) {
 	const hours = Math.max(1, spanMs / 3600000);
 	if (hours <= 48) {
-		return { aggCount: 180, maxGapMs: 90 * 60000 };
+		return { aggCount: 220, maxGapMs: 3 * 3600000 };
 	}
 	if (hours <= 240) {
-		return { aggCount: 240, maxGapMs: 3 * 3600000 };
+		return { aggCount: 260, maxGapMs: 6 * 3600000 };
 	}
 	if (hours <= 900) {
-		return { aggCount: 300, maxGapMs: 6 * 3600000 };
+		return { aggCount: 300, maxGapMs: 12 * 3600000 };
 	}
 	return { aggCount: 360, maxGapMs: 24 * 3600000 };
 }
@@ -524,6 +524,8 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			extPowerOid: '',
 			gridFeedInOid: '',
 			gridFeedInUnit: 'W',
+			gridImportOid: '',
+			gridImportUnit: 'W',
 			gridInverted: false,
 			gridSeparateImport: false,
 			pvProdOid: '',
@@ -557,10 +559,15 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 
 				cfg.gridFeedInOid = String(n.pv_feed_in_dp || '').trim();
 				cfg.gridFeedInUnit = String(n.pv_feed_in_unit || 'W').trim() || 'W';
-				cfg.gridInverted = n.pv_feed_in_inverted === true || isInvertedGridSign(n.pv_feed_in_sign);
+				cfg.gridImportOid = String(n.pv_grid_import_dp || '').trim();
+				cfg.gridImportUnit = String(n.pv_grid_import_unit || cfg.gridFeedInUnit || 'W').trim() || 'W';
+				cfg.gridInverted =
+					n.pv_feed_in_inverted === true ||
+					n.pv_invert_feed_in === true ||
+					n.pv_grid_inverted === true ||
+					isInvertedGridSign(n.pv_feed_in_sign ?? n.pv_grid_sign);
 				cfg.gridSeparateImport = Boolean(
-					(n.pv_grid_import_separate || n.pv_grid_separate_import) &&
-					String(n.pv_grid_import_dp || '').trim(),
+					(n.pv_grid_import_separate || n.pv_grid_separate_import) && cfg.gridImportOid,
 				);
 
 				cfg.pvProdOid = String(n.pv_production_dp || '').trim();
@@ -955,36 +962,81 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		return minOfDay >= 360 && minOfDay <= 1260;
 	}
 
-	_estimateDirectSolarFraction(startTs, endTs, avgWpW, gridPts, prodPts, gridSeparateImport, maxGapMs) {
-		if (!gridPts || gridPts.length === 0) {
+	_estimateDirectSolarFraction(
+		startTs,
+		endTs,
+		avgWpW,
+		gridPts,
+		gridImportPts,
+		prodPts,
+		gridSeparateImport,
+		maxGapMs,
+	) {
+		const hasGrid = Array.isArray(gridPts) && gridPts.length > 0;
+		const hasImp = Array.isArray(gridImportPts) && gridImportPts.length > 0;
+		const hasProd = Array.isArray(prodPts) && prodPts.length > 0;
+		if (!hasGrid && !hasProd) {
 			return 0;
 		}
-		const midTs = (startTs + endTs) / 2;
-		const gridW = this._sampleSeriesAt(gridPts, midTs, maxGapMs);
-		if (gridW === null) {
-			return 0;
-		}
-		const prodW = prodPts && prodPts.length > 0 ? this._sampleSeriesAt(prodPts, midTs, maxGapMs) : null;
-		const sunLikely = prodW !== null ? prodW >= 60 : this._isDaytimeTs(midTs);
 
-		if (gridSeparateImport) {
-			return gridW >= 30 && sunLikely ? 1 : 0;
-		}
+		const spanMs = Math.max(1, endTs - startTs);
+		const stepMs = spanMs > 6 * 3600000 ? 15 * 60000 : 5 * 60000;
+		const sampleCount = Math.max(1, Math.min(24, Math.ceil(spanMs / stepMs)));
+		let sumFrac = 0;
+		let validSamples = 0;
 
-		if (gridW >= -30 && sunLikely) {
-			return 1;
-		}
-		if (gridW < -30 && prodW !== null && prodW >= 60) {
-			const importW = Math.abs(gridW);
-			return Math.max(0, Math.min(1, prodW / (prodW + importW)));
-		}
-		if (gridW < -30 && sunLikely && avgWpW !== null && avgWpW > 200) {
-			const importW = Math.abs(gridW);
-			if (importW < avgWpW) {
-				return Math.max(0, Math.min(1, (avgWpW - importW) / avgWpW));
+		for (let k = 0; k < sampleCount; k++) {
+			const ts = startTs + ((k + 0.5) / sampleCount) * spanMs;
+			const gridW = hasGrid ? this._sampleSeriesAt(gridPts, ts, maxGapMs) : null;
+			const impW = hasImp ? this._sampleSeriesAt(gridImportPts, ts, maxGapMs) : null;
+			const prodW = hasProd ? this._sampleSeriesAt(prodPts, ts, maxGapMs) : null;
+
+			if (gridW === null && impW === null && prodW === null) {
+				continue;
 			}
+			validSamples++;
+
+			let frac = 0;
+			if (prodW !== null) {
+				if (prodW < 30) {
+					frac = 0;
+				} else if (gridSeparateImport) {
+					if (impW !== null) {
+						const absImp = Math.max(0, impW);
+						frac = absImp <= 30 ? 1 : Math.max(0, Math.min(1, prodW / (prodW + absImp)));
+					} else if (gridW !== null && gridW >= 30) {
+						frac = 1;
+					} else {
+						const refW = avgWpW !== null && avgWpW > 100 ? avgWpW : 1800;
+						frac = Math.max(0, Math.min(1, prodW / refW));
+					}
+				} else if (gridW !== null) {
+					if (gridW >= -30) {
+						frac = 1;
+					} else {
+						const importW = Math.abs(gridW);
+						frac = Math.max(0, Math.min(1, prodW / (prodW + importW)));
+					}
+				} else {
+					const refW = avgWpW !== null && avgWpW > 100 ? avgWpW : 1800;
+					frac = Math.max(0, Math.min(1, prodW / refW));
+				}
+			} else if (gridW !== null && this._isDaytimeTs(ts)) {
+				if (gridSeparateImport) {
+					frac = gridW >= 30 ? 1 : 0;
+				} else if (gridW >= -30) {
+					frac = 1;
+				} else if (avgWpW !== null && avgWpW > 200) {
+					const importW = Math.abs(gridW);
+					if (importW < avgWpW) {
+						frac = Math.max(0, Math.min(1, (avgWpW - importW) / avgWpW));
+					}
+				}
+			}
+			sumFrac += frac;
 		}
-		return 0;
+
+		return validSamples > 0 ? sumFrac / validSamples : 0;
 	}
 
 	_splitCounterEnergy(
@@ -994,10 +1046,12 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		boostIntervals,
 		vd1Intervals,
 		gridPts,
+		gridImportPts,
 		prodPts,
 		gridSeparateImport,
 		isElectrical,
 		maxGapMs,
+		fallbackWpW = null,
 	) {
 		if (!counterPts || counterPts.length < 2) {
 			return null;
@@ -1056,7 +1110,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				continue;
 			}
 
-			const avgWpW = isElectrical ? (deltaKwh * 3600000 * 1000) / activeMs : null;
+			const avgWpW = isElectrical ? (deltaKwh * 3600000 * 1000) / activeMs : fallbackWpW;
 
 			for (const sl of activeSlices) {
 				const slKwh = deltaKwh * ((sl.end - sl.start) / activeMs);
@@ -1076,6 +1130,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 							piece.end,
 							avgWpW,
 							gridPts,
+							gridImportPts,
 							prodPts,
 							gridSeparateImport,
 							maxGapMs,
@@ -1090,7 +1145,16 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		return { total, pvBoost, pvDirect, nonPv };
 	}
 
-	_splitRuntime(vd1Intervals, boostIntervals, gridPts, prodPts, gridSeparateImport, maxGapMs) {
+	_splitRuntime(
+		vd1Intervals,
+		boostIntervals,
+		gridPts,
+		gridImportPts,
+		prodPts,
+		gridSeparateImport,
+		maxGapMs,
+		fallbackWpW = null,
+	) {
 		if (!vd1Intervals || vd1Intervals.length === 0) {
 			return { totalMs: 0, pvBoostMs: 0, pvDirectMs: 0, nonPvMs: 0 };
 		}
@@ -1114,8 +1178,9 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				const dFrac = this._estimateDirectSolarFraction(
 					p.start,
 					p.end,
-					null,
+					fallbackWpW,
 					gridPts,
+					gridImportPts,
 					prodPts,
 					gridSeparateImport,
 					maxGapMs,
@@ -1159,13 +1224,16 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		const fallbackThermalOid = adapterCfg.extThermalOid ? `${prefix}.${DEFAULT_THERMAL_RELATIVE}` : '';
 		const fallbackEnergyOid = adapterCfg.extPowerOid ? `${prefix}.${DEFAULT_ENERGY_RELATIVE}` : '';
 
-		const [boostMeta, vd1Meta, thermalMeta, energyMeta, gridMeta, prodMeta] = await Promise.all([
+		const [boostMeta, vd1Meta, thermalMeta, energyMeta, gridMeta, gridImpMeta, prodMeta] = await Promise.all([
 			this._getOidHistoryMeta(boostOid, activeSocket),
 			this._getOidHistoryMeta(vd1Oid, activeSocket),
 			this._getOidHistoryMeta(thermalOid, activeSocket),
 			this._getOidHistoryMeta(energyOid, activeSocket),
 			adapterCfg.gridFeedInOid
 				? this._getOidHistoryMeta(adapterCfg.gridFeedInOid, activeSocket)
+				: Promise.resolve({ unit: '', historyInstances: [] }),
+			adapterCfg.gridSeparateImport && adapterCfg.gridImportOid
+				? this._getOidHistoryMeta(adapterCfg.gridImportOid, activeSocket)
 				: Promise.resolve({ unit: '', historyInstances: [] }),
 			adapterCfg.pvProdOid
 				? this._getOidHistoryMeta(adapterCfg.pvProdOid, activeSocket)
@@ -1180,13 +1248,30 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 		const allowLive = isLive && connState !== false;
 		const liveBoost = allowLive ? this._getBoolTriState('boostActive', { staleAfterSec: 0 }) : null;
 
-		const [liveThermalRaw, liveEnergyRaw] = await Promise.all([
+		const [liveThermalRaw, liveEnergyRaw, liveGridRaw] = await Promise.all([
 			allowLive ? this._readLiveNumericVal(thermalOid, 'thermalTotal', activeSocket) : Promise.resolve(null),
 			allowLive ? this._readLiveNumericVal(energyOid, 'energyTotal', activeSocket) : Promise.resolve(null),
+			adapterCfg.gridFeedInOid && !adapterCfg.gridSeparateImport
+				? this._readLiveNumericVal(adapterCfg.gridFeedInOid, null, activeSocket)
+				: Promise.resolve(null),
 		]);
 
 		if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
 			return;
+		}
+
+		// Automatisches Vorzeichen-Matching gegen pv_status_json.surplus.netGridW
+		const rawGridUnitFactor = unitToWattsFactor(gridMeta.unit, adapterCfg.gridFeedInUnit);
+		let effectiveInverted = adapterCfg.gridInverted;
+		const snapNetGridW = this._toNum(this._lastSnapshot?.surplus?.netGridW);
+		if (
+			!adapterCfg.gridSeparateImport &&
+			liveGridRaw !== null &&
+			snapNetGridW !== null &&
+			Math.abs(liveGridRaw * rawGridUnitFactor) >= 30 &&
+			Math.abs(snapNetGridW) >= 30
+		) {
+			effectiveInverted = liveGridRaw * rawGridUnitFactor * snapNetGridW < 0;
 		}
 
 		const boostCands = this._buildHistoryCandidatesFromMeta(
@@ -1214,6 +1299,12 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			adapterCfg.historyInstance,
 			true,
 		);
+		const gridImpCands = this._buildHistoryCandidatesFromMeta(
+			explicitHist,
+			gridImpMeta,
+			adapterCfg.historyInstance,
+			true,
+		);
 		const prodCands = this._buildHistoryCandidatesFromMeta(
 			explicitHist,
 			prodMeta,
@@ -1221,58 +1312,71 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			true,
 		);
 
-		const gridFactor =
-			unitToWattsFactor(gridMeta.unit, adapterCfg.gridFeedInUnit) * (adapterCfg.gridInverted ? -1 : 1);
+		const gridFactor = rawGridUnitFactor * (effectiveInverted ? -1 : 1);
+		const gridImpFactor = unitToWattsFactor(gridImpMeta.unit, adapterCfg.gridImportUnit);
 		const prodFactor = unitToWattsFactor(prodMeta.unit, adapterCfg.pvProdUnit);
 
-		const [boostRes, vd1Res, thermalPtsPrimary, energyPtsPrimary, gridPts, prodPts] = await Promise.all([
-			this._queryBoolIntervals(boostOid, start, end, boostCands, activeSocket, liveBoost),
-			this._queryBoolIntervals(vd1Oid, start, end, vd1Cands, activeSocket, null),
-			this._queryNumericSeries(
-				thermalOid,
-				start,
-				end,
-				thermalCands,
-				activeSocket,
-				unitToKwhFactor(thermalMeta.unit),
-				aggCount,
-				liveThermalRaw,
-			),
-			this._queryNumericSeries(
-				energyOid,
-				start,
-				end,
-				energyCands,
-				activeSocket,
-				unitToKwhFactor(energyMeta.unit),
-				aggCount,
-				liveEnergyRaw,
-			),
-			gridCands.length > 0
-				? this._queryNumericSeries(
-						adapterCfg.gridFeedInOid,
-						start,
-						end,
-						gridCands,
-						activeSocket,
-						gridFactor,
-						aggCount,
-						null,
-					)
-				: Promise.resolve([]),
-			prodCands.length > 0
-				? this._queryNumericSeries(
-						adapterCfg.pvProdOid,
-						start,
-						end,
-						prodCands,
-						activeSocket,
-						prodFactor,
-						aggCount,
-						null,
-					)
-				: Promise.resolve([]),
-		]);
+		const [boostRes, vd1Res, thermalPtsPrimary, energyPtsPrimary, gridPts, gridImportPts, prodPts] =
+			await Promise.all([
+				this._queryBoolIntervals(boostOid, start, end, boostCands, activeSocket, liveBoost),
+				this._queryBoolIntervals(vd1Oid, start, end, vd1Cands, activeSocket, null),
+				this._queryNumericSeries(
+					thermalOid,
+					start,
+					end,
+					thermalCands,
+					activeSocket,
+					unitToKwhFactor(thermalMeta.unit),
+					aggCount,
+					liveThermalRaw,
+				),
+				this._queryNumericSeries(
+					energyOid,
+					start,
+					end,
+					energyCands,
+					activeSocket,
+					unitToKwhFactor(energyMeta.unit),
+					aggCount,
+					liveEnergyRaw,
+				),
+				gridCands.length > 0
+					? this._queryNumericSeries(
+							adapterCfg.gridFeedInOid,
+							start,
+							end,
+							gridCands,
+							activeSocket,
+							gridFactor,
+							aggCount,
+							null,
+						)
+					: Promise.resolve([]),
+				gridImpCands.length > 0
+					? this._queryNumericSeries(
+							adapterCfg.gridImportOid,
+							start,
+							end,
+							gridImpCands,
+							activeSocket,
+							gridImpFactor,
+							aggCount,
+							null,
+						)
+					: Promise.resolve([]),
+				prodCands.length > 0
+					? this._queryNumericSeries(
+							adapterCfg.pvProdOid,
+							start,
+							end,
+							prodCands,
+							activeSocket,
+							prodFactor,
+							aggCount,
+							null,
+						)
+					: Promise.resolve([]),
+			]);
 
 		if (!this._connected || seq !== this._gainFetchSeq || this._socket !== activeSocket) {
 			return;
@@ -1326,18 +1430,6 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			return;
 		}
 
-		const thermalSplit = this._splitCounterEnergy(
-			thermalPts,
-			start,
-			end,
-			boostRes.intervals,
-			vd1Res.intervals,
-			gridPts,
-			prodPts,
-			adapterCfg.gridSeparateImport,
-			false,
-			maxGapMs,
-		);
 		const energySplit = this._splitCounterEnergy(
 			energyPts,
 			start,
@@ -1345,18 +1437,39 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			boostRes.intervals,
 			vd1Res.intervals,
 			gridPts,
+			gridImportPts,
 			prodPts,
 			adapterCfg.gridSeparateImport,
 			true,
 			maxGapMs,
 		);
+		const fallbackWpW =
+			energySplit && energySplit.total > 0 && vd1Res.activeMs > 0
+				? (energySplit.total * 3600000 * 1000) / vd1Res.activeMs
+				: null;
+		const thermalSplit = this._splitCounterEnergy(
+			thermalPts,
+			start,
+			end,
+			boostRes.intervals,
+			vd1Res.intervals,
+			gridPts,
+			gridImportPts,
+			prodPts,
+			adapterCfg.gridSeparateImport,
+			false,
+			maxGapMs,
+			fallbackWpW,
+		);
 		const runtimeSplit = this._splitRuntime(
 			vd1Res.intervals,
 			boostRes.intervals,
 			gridPts,
+			gridImportPts,
 			prodPts,
 			adapterCfg.gridSeparateImport,
 			maxGapMs,
+			fallbackWpW,
 		);
 
 		this._gainData = {
@@ -1368,7 +1481,10 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			boostActiveMs: boostRes.activeMs,
 			hasBoostHistory: boostRes.hasHistory,
 			hasVd1History: vd1Res.hasHistory,
-			hasDirectSolarDetection: gridPts.length >= 2,
+			hasDirectSolarDetection: gridPts.length >= 2 || prodPts.length >= 2,
+			gridPtsCount: gridPts.length,
+			prodPtsCount: prodPts.length,
+			gridSignInverted: effectiveInverted,
 			adapterGridPriceCt: adapterCfg.adapterGridPriceCt,
 			adapterFeedInCt: adapterCfg.adapterFeedInCt,
 		};
@@ -1482,7 +1598,14 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 				r.donutLbl.textContent = 'lade';
 			}
 			if (r.gainSourceNote) {
-				r.gainSourceNote.textContent = 'Lade PV-Auswertung aus History …';
+				const basisText =
+					basisType === 'energy'
+						? 'Stromzähler'
+						: basisType === 'thermal'
+							? 'Wärmezähler'
+							: 'Verdichter-Laufzeit';
+				const signText = d.gridSignInverted ? 'invertiert' : 'normal';
+				r.gainSourceNote.textContent = `Donut-Basis: ${basisText} · Direkt-PV-Daten: Netz ${d.gridPtsCount || 0} Pkt. (${signText}), PV-Erzeugung ${d.prodPtsCount || 0} Pkt. · CO₂-Schätzung mit ${luxFmt(CO2_KG_PER_KWH, 2)} kg/kWh.`;
 				r.gainSourceNote.classList.toggle('hidden', !this._gainInfoOpen);
 			}
 			return;
