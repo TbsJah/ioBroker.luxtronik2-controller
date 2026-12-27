@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.10.3 (2026-12-27)
 
 - Improved `<luxtronik-pv-cockpit>` (`admin/webcomponents/luxtronik-pv-cockpit.js`):
     - Split **PV-Boosts** duration into **Aktiv** (actual compressor runtime during boost) and **Passiv** (boost active while compressor is idle/saturated) with a detailed hover breakdown
@@ -182,10 +181,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Added window-based **Thermal Energy**, **Electrical Energy**, and calculated **COP** KPI tiles alongside Starts, Median Cycle Length, and Defrosts (supporting automatic external meter detection from adapter settings, manual `thermalEnergyOid`/`electricalEnergyOid` overrides, and automatic Wh/kWh/MWh conversion)
     - Expanded the decision log list to display 3 full entries without clipping by default (configurable via `decisionVisibleCount`, `2–10`), added responsive Desktop/Tablet/Mobile layouts (`layoutMode`) with touch tooltip, and fixed subtitle updates on timeframe changes
 * Fixed ZIP shutoff timer race condition in `src/zipManager.ts`: removed premature `clearZipTimer()` outside the serialized operation queue in `startZipTimerAndCountdown()` so stale timer callbacks no longer trigger duplicate switch-on commands when a ZIP extension is queued, and completed JSDoc annotations
-
-### 2.9.4 (2026-12-20)
-
-- Fixed false stale-telemetry rejections on unchanged adapter-owned states (`src/actionHandlers.ts`, `src/hupManager.ts`, `src/virtualStates.ts`): evaluate live telemetry freshness against `info.lastUpdate` instead of individual `state.ts` timestamps written via `setStateChangedAsync()`, preventing skipped HUP optimization during steady temperature spreads, `null` spread resets on constant sensor readings, and aborted forced heating/DHW actions after extended idle periods while still blocking genuinely stale polls and bad-quality/unconfirmed states
 
 ## 🙌 Acknowledgements & History
 
