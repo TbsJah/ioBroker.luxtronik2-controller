@@ -109,6 +109,11 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- update workflow
+
 ### 2.10.1 (2026-12-27)
 
 - Added widget-specific History / InfluxDB Bucket configurator (`src/widgetHistoryManager.ts`, `src/main.ts`, `admin/jsonConfig.json`):
