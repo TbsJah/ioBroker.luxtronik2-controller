@@ -109,6 +109,14 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- **[Schreiben/Regelung geändert: Ja · Modbus V3.9x SHI & ZIP]**
+- Exposed direct volatile V3.9x Smart Home Interface (SHI) RAM registers under `Modbus_SHI.*` (`10000` heating mode, `10005` DHW mode, `10007` DHW offset, `10040`/`10041` power limit for dynamic control / § 14a EnWG, `10050`–`10053` & `10065` blocks, `10070` ZIP request, `10071` extra DHW) with 1:1 pass-through writes (including `UINT16` and boolean holding support) and removed the implicit `10065 = 0` reset from heating setpoint transactions so external locks remain untouched
+- Separated physical `Information.03_Outputs.ZIPout` (`C0046`) strictly from V3.9x SHI ZIP request register `10070` and added a ~5 s Modbus read-back check in `src/zipManager.ts` comparing `10070`/`Coil 7` against `ZIPout` so requests reset by the controller (e.g. during active ZIP pause times) cleanly reset timers and `Virtual_ZIP_Status` (`modbusFeedback: "rejected"` in `zip_status_json`)
+- Added `modbus_poll_enabled` option and empty-poll TCP skip in `src/modbusManager.ts` plus prominent SHI 10-minute watchdog documentation in Admin UI and `documentation/readme_de.md` for safe parallel operation alongside external EMS (`evcc`, § 14a EnWG, custom scripts)
+
 ### 2.10.4 (2026-12-28)
 
 **WEBCOMPONENTS**

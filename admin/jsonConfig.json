@@ -256,12 +256,35 @@
 						"modbusInfo": {
 							"type": "staticText",
 							"text": {
-								"en": "<b>Hybrid Mode: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Use Modbus TCP to write volatile setpoints directly into RAM without wearing EEPROM flash memory. Sensor data continues to be read via native port 8889. <b>Safety:</b> Modbus-only actions (e.g. <code>error_reset</code> Coil 0) never fall back to native TCP; multi-register SHI writes roll back automatically on partial errors and report recovery status in <code>Information.12_SystemInfo.modbus_status_json</code>.",
-								"de": "<b>Hybrid-Modus: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Nutze Modbus TCP, um flüchtige Sollwerte direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher zu belasten. Sensordaten werden weiterhin über den nativen Port 8889 gelesen. <b>Sicherheit:</b> Reine Modbus-Aktionen (z. B. <code>error_reset</code> Coil 0) fallen niemals auf natives TCP zurück; mehrstufige SHI-Writes führen bei Teilfehlern automatisch ein Rollback aus und melden den Recovery-Status in <code>Information.12_SystemInfo.modbus_status_json</code>."
+								"en": "<b>Hybrid Mode: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Use Modbus TCP to write volatile setpoints directly into RAM without wearing EEPROM flash memory. Sensor data continues to be read via native port 8889. Direct V3.9x SHI registers (<code>Modbus_SHI.*</code>) are passed through 1:1 without hidden side writes, and physical output <code>ZIPout</code> stays strictly separate from SHI ZIP request <code>10070</code>. <b>Safety:</b> Modbus-only actions (e.g. <code>error_reset</code> Coil 0) never fall back to native TCP; multi-register SHI writes roll back automatically on partial errors and report recovery status in <code>Information.12_SystemInfo.modbus_status_json</code>.",
+								"de": "<b>Hybrid-Modus: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Nutze Modbus TCP, um flüchtige Sollwerte direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher zu belasten. Sensordaten werden weiterhin über den nativen Port 8889 gelesen. Direkte V3.9x-SHI-Register (<code>Modbus_SHI.*</code>) werden 1:1 ohne versteckte Zusatz-Schreibvorgänge durchgereicht, und der echte Ausgang <code>ZIPout</code> bleibt strikt von der SHI-ZIP-Anforderung <code>10070</code> getrennt. <b>Sicherheit:</b> Reine Modbus-Aktionen (z. B. <code>error_reset</code> Coil 0) fallen niemals auf natives TCP zurück; mehrstufige SHI-Writes führen bei Teilfehlern automatisch ein Rollback aus und melden den Recovery-Status in <code>Information.12_SystemInfo.modbus_status_json</code>."
 							},
 							"style": {
-								"marginBottom": "20px",
+								"marginBottom": "14px",
 								"fontSize": "14px"
+							},
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"modbusWatchdogWarning": {
+							"type": "staticText",
+							"text": {
+								"en": "⚠️ <b>Important for V3.9x SHI & external EMS (e.g. evcc, § 14a EnWG, custom scripts):</b> On Luxtronik V3.9x SHI, <b>any</b> Modbus read or write (even cyclic polling of unrelated registers) resets the heat pump’s internal 10-minute SHI watchdog timeout. If another system writes SHI setpoints/limits and hangs, periodic Modbus polling by this adapter will keep those stale values alive and prevent the heat pump’s fallback safety! When running an external Modbus controller in parallel, disable cyclic Modbus polling below or keep Modbus disabled here (read-only via native port 8889).",
+								"de": "⚠️ <b>Wichtig für V3.9x SHI & externe Steuerungen (z. B. evcc, § 14a EnWG, eigene Skripte):</b> Bei Luxtronik V3.9x SHI setzt <b>jeder</b> Modbus-Zugriff (auch reines zyklisches Lesen anderer Register!) den internen 10-Minuten-Timeout der Wärmepumpe zurück. Schreibt ein zweites System SHI-Vorgaben und hängt sich auf, hält ein zyklisch lesender Adapter diese Vorgaben am Leben und verhindert die Rückfallsicherung der Wärmepumpe! Deaktiviere im Parallelbetrieb mit einer externen Modbus-Steuerung daher unten das zyklische Modbus-Lesen oder schalte Modbus in diesem Adapter komplett ab (reines Lesen über Port 8889)."
+							},
+							"hidden": "!data.modbus_active",
+							"style": {
+								"marginTop": "0px",
+								"marginBottom": "16px",
+								"fontSize": "13px",
+								"backgroundColor": "#fff3e0",
+								"color": "#e65100",
+								"padding": "12px",
+								"borderRadius": "5px",
+								"borderLeft": "5px solid #ff9800"
 							},
 							"xs": 12,
 							"sm": 12,
@@ -282,11 +305,30 @@
 							"lg": 4,
 							"xl": 4
 						},
+						"modbus_poll_enabled": {
+							"type": "checkbox",
+							"label": {
+								"en": "Enable cyclic Modbus polling (uncheck when using an external Modbus EMS)",
+								"de": "Zyklisches Modbus-Lesen aktivieren (bei externer Modbus-Steuerung deaktivieren)"
+							},
+							"help": {
+								"en": "When unchecked, no periodic Modbus read requests are sent (protects the 10-minute SHI watchdog of external controllers like evcc), while explicit Modbus writes remain possible.",
+								"de": "Ist diese Option deaktiviert, sendet der Adapter keine zyklischen Modbus-Leseanfragen (schützt den 10-Minuten-SHI-Watchdog externer Steuerungen wie evcc); explizite Schreibbefehle bleiben weiterhin möglich."
+							},
+							"default": true,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.modbus_active",
+							"xs": 12,
+							"sm": 6,
+							"md": 8,
+							"lg": 8,
+							"xl": 8
+						},
 						"modbusExpertHint": {
 							"type": "staticText",
 							"text": {
-								"en": "Enable Expert Mode above to customize Modbus port and individual Holding/Coil registers.",
-								"de": "Aktiviere oben den Expertenmodus, um den Modbus-Port sowie einzelne Holding- und Coil-Register anzupassen."
+								"en": "Enable Expert Mode above to customize Modbus port and individual Holding, V3.9x SHI, and Coil registers.",
+								"de": "Aktiviere oben den Expertenmodus, um den Modbus-Port sowie einzelne Holding-, V3.9x-SHI- und Coil-Register anzupassen."
 							},
 							"hidden": "!data.modbus_active || data.expert_mode",
 							"xs": 12,
@@ -475,6 +517,214 @@
 							"lg": 3,
 							"xl": 3
 						},
+						"divider_modbus_shi": {
+							"type": "divider",
+							"color": "primary",
+							"hidden": "!data.expert_mode",
+							"style": {
+								"marginBottom": "15px",
+								"marginTop": "15px"
+							},
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"headerModbusShi": {
+							"type": "header",
+							"text": {
+								"en": "V3.9x Smart Home Interface (SHI) – Direct RAM Registers (10000+, 1:1 Pass-Through)",
+								"de": "V3.9x Smart Home Interface (SHI) – Direkte RAM-Register (10000+, 1:1 Durchreichen)"
+							},
+							"size": 4,
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"sync_modbus_shi_10000": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Heating mode (10000) · RAM",
+								"de": "SHI Heizungs-Modus (10000) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10005": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI DHW mode (10005) · RAM",
+								"de": "SHI Warmwasser-Modus (10005) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10007": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI DHW offset (10007) · RAM",
+								"de": "SHI Warmwasser-Offset (10007) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10040": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Power limit mode (10040) · RAM",
+								"de": "SHI Leistungsbegrenzung Modus (10040) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10041": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Power limit value (10041) · RAM",
+								"de": "SHI Leistungsbegrenzung Wert (10041) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10050": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Block heating (10050) · RAM",
+								"de": "SHI Sperre Heizen (10050) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10051": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Block hot water (10051) · RAM",
+								"de": "SHI Sperre Warmwasser (10051) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10052": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Block cooling (10052) · RAM",
+								"de": "SHI Sperre Kühlen (10052) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10053": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Block swimming pool (10053) · RAM",
+								"de": "SHI Sperre Schwimmbad (10053) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10065": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Heating block / lock (10065) · RAM",
+								"de": "SHI Heizungssperre (10065) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10070": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI ZIP request (10070) · RAM",
+								"de": "SHI Zirkulationspumpe Anforderung (10070) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10071": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Extra hot water (10071) · RAM",
+								"de": "SHI Extra-Warmwasser (10071) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
 						"divider_modbus_coils": {
 							"type": "divider",
 							"color": "primary",
@@ -551,8 +801,8 @@
 						"sync_modbus_coil_7": {
 							"type": "checkbox",
 							"label": {
-								"en": "Circulation pump ZIP (Coil 7 · SHI 10070)",
-								"de": "Circulation pump ZIP (Coil 7 · SHI 10070)"
+								"en": "Circulation pump ZIP (Coil 7 · Legacy)",
+								"de": "Circulation pump ZIP (Coil 7 · Legacy)"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -1242,7 +1492,10 @@
 						},
 						"infoModbus": {
 							"type": "staticText",
-							"text": "ℹ️ <b>Hybrid:</b> The pump is controlled via Modbus Coil 7 without flash wear. Requires active Modbus setting.",
+							"text": {
+								"en": "ℹ️ <b>Hybrid:</b> The pump is controlled wear-free via Modbus (Legacy Coil 7 / V3.9x SHI Holding <code>10070</code>). Physical output <code>ZIPout</code> stays separate from the request register; after ~5 s the adapter reads back <code>10070</code> and compares it against <code>ZIPout</code> so requests rejected by the controller (e.g. during an active ZIP pause time) are detected cleanly.",
+								"de": "ℹ️ <b>Hybrid:</b> Die Pumpe wird verschleißfrei über Modbus gesteuert (Legacy Coil 7 / V3.9x SHI Holding <code>10070</code>). Der echte Ausgang <code>ZIPout</code> bleibt strikt vom Anforderungsregister getrennt; nach ca. 5 s liest der Adapter <code>10070</code> zurück und vergleicht mit <code>ZIPout</code>, sodass von der Wärmepumpe abgewiesene Anforderungen (z. B. während einer aktiven ZIP-Pausenzeit) sauber erkannt werden."
+							},
 							"hidden": "data.zip_control_mode !== 'modbus'",
 							"style": {
 								"color": "#1976d2",
@@ -8459,6 +8712,215 @@
 									},
 									"default": true,
 									"disabled": "!data.sync_category_settings_12_cooling",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								}
+							}
+						},
+						"panel_modbus_shi": {
+							"type": "panel",
+							"label": {
+								"en": "Modbus SHI",
+								"de": "Modbus SHI"
+							},
+							"collapsable": true,
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12,
+							"items": {
+								"sync_category_modbus_shi": {
+									"type": "checkbox",
+									"label": {
+										"en": "🌟 Enable entire category: Modbus SHI",
+										"de": "🌟 Komplette Kategorie aktivieren: Modbus SHI"
+									},
+									"default": true,
+									"xs": 12,
+									"sm": 12,
+									"md": 12,
+									"lg": 12,
+									"xl": 12
+								},
+								"divider_modbus_shi": {
+									"type": "divider",
+									"color": "primary",
+									"style": {
+										"marginBottom": "15px",
+										"marginTop": "5px"
+									},
+									"xs": 12,
+									"sm": 12,
+									"md": 12,
+									"lg": 12,
+									"xl": 12
+								},
+								"sync_shi_heating_mode": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Heating mode (10000)",
+										"de": "SHI Heizungs-Modus (10000)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_dhw_mode": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI DHW mode (10005)",
+										"de": "SHI Warmwasser-Modus (10005)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_dhw_offset": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI DHW offset (10007)",
+										"de": "SHI Warmwasser-Offset (10007)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_power_limit_mode": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Power limit mode (10040)",
+										"de": "SHI Leistungsbegrenzung Modus (10040)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_power_limit_value": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Power limit value (10041)",
+										"de": "SHI Leistungsbegrenzung Wert (10041)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_block_heating": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Block heating (10050)",
+										"de": "SHI Sperre Heizen (10050)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_block_dhw": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Block hot water (10051)",
+										"de": "SHI Sperre Warmwasser (10051)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_block_cooling": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Block cooling (10052)",
+										"de": "SHI Sperre Kühlen (10052)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_block_pool": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Block swimming pool (10053)",
+										"de": "SHI Sperre Schwimmbad (10053)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_heating_block": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Heating block / lock (10065)",
+										"de": "SHI Heizungssperre (10065)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_zip_request": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI ZIP request (10070)",
+										"de": "SHI Zirkulationspumpe Anforderung (10070)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_extra_dhw": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Extra hot water (10071)",
+										"de": "SHI Extra-Warmwasser (10071)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
 									"xs": 12,
 									"sm": 6,
 									"md": 3,

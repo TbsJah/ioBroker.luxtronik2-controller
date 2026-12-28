@@ -17,6 +17,7 @@ const CONSTANTS = {
 	END_OF_DAY: 86340,
 	WRITE_DELAY: 100,
 	COUNTDOWN_TICK_MS: 5000, // Update-Intervall für Restlaufzeit (5s schont DB)
+	MODBUS_VERIFY_DELAY_MS: 5000, // Rückleseprüfung nach ~5s (WP setzt 10070 bei Pausenzeit nach ~3s zurück)
 	PERSISTED_CONFIG_ID: 'hidden.zip_original_config',
 	MAX_STOP_RETRIES: 3,
 	STOP_RETRY_BASE_DELAY_MS: 5000, // 5s, 10s, 15s Backoff für unbestätigte Stopps / Rollbacks
@@ -85,6 +86,9 @@ export type ZipConfig = Partial<Record<keyof typeof STATE_MAPPING, ioBroker.Stat
 /** Laufzeitzustand der ZIP je Adapter-Instanz (trennt bestätigten Betrieb, unbestätigten Stopp und Recovery-Fehler). */
 export type ZipRuntimeState = 'idle' | 'running' | 'unconfirmed_stop' | 'recovery_error';
 
+/** Ergebnis der nachgelagerten Modbus-Rückleseprüfung (Holding `10070` / Coil `7` + echter Ausgang `ZIPout`). */
+export type ZipModbusFeedbackState = 'pending' | 'confirmed' | 'rejected' | 'unavailable' | null;
+
 /** Ergebnis einer vollständigen Validierung der gesicherten ZIP-Originalkonfiguration. */
 export interface ZipBackupValidationResult {
 	/** Gibt an, ob alle Pflichtparameter gültig und wiederherstellbar sind. */
@@ -109,6 +113,8 @@ export interface ZipStatusSnapshot {
 	recoveryRequired: boolean;
 	/** Konfigurierter ZIP-Steuerungsmodus (`controller`, `actor`, `modbus`). */
 	mode: string;
+	/** Status der Modbus-Read-Back-Prüfung (`pending`, `confirmed`, `rejected`, `unavailable` oder `null`). */
+	modbusFeedback: ZipModbusFeedbackState;
 	/** Aktuelle monotone Laufgeneration. */
 	generation: number;
 	/** Betroffene Hardware-Parameter oder Aktoren des aktuellen bzw. letzten Eingriffs. */
@@ -165,6 +171,8 @@ interface RestoreZipConfigOutcome {
 const zipOperationQueues = new WeakMap<LuxtronikAdapter, Promise<void>>();
 /** Begrenzter Wiederholungs-Timer bei fehlgeschlagenem Stopp oder Rollback. */
 const zipStopRetryTimers = new WeakMap<LuxtronikAdapter, ioBroker.Timeout>();
+/** Nachgelagerter Read-Back-Verifikationstimer für Modbus-ZIP-Aktivierungen (~5 s). */
+const zipVerifyTimers = new WeakMap<LuxtronikAdapter, ioBroker.Timeout>();
 /** Bestätigter Laufzeitzustand je Adapter-Instanz. */
 const zipRuntimeStates = new WeakMap<LuxtronikAdapter, ZipRuntimeState>();
 /** Zuletzt publizierter detaillierter Laufzeit- & Recovery-Snapshot je Adapter-Instanz. */
@@ -195,6 +203,43 @@ function getZipControlMode(adapter: LuxtronikAdapter): string {
  */
 function isGermanLanguage(adapter: LuxtronikAdapter): boolean {
 	return (adapter.config as unknown as Record<string, unknown>).language === 'de';
+}
+
+/**
+ * Liefert eine optionale Read-Back-Funktion des `ModbusManager`, falls vorhanden (kompatibel mit schmalen Mocks).
+ *
+ * @param modbusManager - Referenz auf `adapter.modbusManager`.
+ * @returns Aufrufbare Read-Back-Funktion oder `null`.
+ */
+function getZipFeedbackReader(modbusManager: unknown): (() => Promise<boolean | null>) | null {
+	if (
+		modbusManager &&
+		typeof modbusManager === 'object' &&
+		'readZipRequestFeedback' in modbusManager &&
+		typeof (modbusManager as { readZipRequestFeedback?: unknown }).readZipRequestFeedback === 'function'
+	) {
+		return () =>
+			(modbusManager as { readZipRequestFeedback: () => Promise<boolean | null> }).readZipRequestFeedback();
+	}
+	return null;
+}
+
+/**
+ * Liefert das lesbare Modbus-Ziel-Label passend zur aktiven Protokollgeneration (`Holding 10070` vs. `Coil 7`).
+ *
+ * @param modbusManager - Referenz auf `adapter.modbusManager`.
+ * @returns Lesbare Zielbeschreibung für Status und Logs.
+ */
+function getModbusZipTargetLabel(modbusManager: unknown): string {
+	if (
+		modbusManager &&
+		typeof modbusManager === 'object' &&
+		'protocolVersion' in modbusManager &&
+		(modbusManager as { protocolVersion?: unknown }).protocolVersion === 'shi'
+	) {
+		return 'Holding 10070 (SHI ZIP)';
+	}
+	return `Coil ${CONSTANTS.MODBUS_COIL_ZIP}`;
 }
 
 /**
@@ -285,13 +330,27 @@ function clearZipStopRetryTimer(adapter: LuxtronikAdapter): void {
 }
 
 /**
- * Sperrt neue ZIP-Aktivierungen und Wiederholungs-Timer während der Shutdown-Phase des Adapters.
+ * Löscht einen eventuell anstehenden Modbus-Read-Back-Verifikationstimer.
+ *
+ * @param adapter - Die aktuelle Adapter-Instanz.
+ */
+function clearZipVerifyTimer(adapter: LuxtronikAdapter): void {
+	const existing = zipVerifyTimers.get(adapter);
+	if (existing) {
+		adapter.clearTimeout(existing);
+		zipVerifyTimers.delete(adapter);
+	}
+}
+
+/**
+ * Sperrt neue ZIP-Aktivierungen und Wiederholungs-/Verifikations-Timer während der Shutdown-Phase des Adapters.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  */
 export function prepareZipShutdown(adapter: LuxtronikAdapter): void {
 	shuttingDownAdapters.add(adapter);
 	clearZipStopRetryTimer(adapter);
+	clearZipVerifyTimer(adapter);
 }
 
 /**
@@ -305,6 +364,7 @@ export function resetZipShutdownState(adapter: LuxtronikAdapter): void {
 	zipStatusSnapshots.delete(adapter);
 	zipRunGenerations.delete(adapter);
 	clearZipStopRetryTimer(adapter);
+	clearZipVerifyTimer(adapter);
 }
 
 /**
@@ -600,6 +660,7 @@ async function safeUpdateDisplayState(
  * @param adapter - Die aktuelle Adapter-Instanz.
  * @param update - Aktualisierte Statusfelder.
  * @param update.state - Neuer Laufzeitzustand.
+ * @param update.modbusFeedback - Optionaler Status der Modbus-Read-Back-Prüfung.
  * @param update.affectedParameters - Betroffene Parameter oder Aktoren.
  * @param update.invalidBackupKeys - Ungültige/fehlende Pflichtschlüssel bei Recovery-Fehler.
  * @param update.failedTargets - Fehlgeschlagene Ziele beim Stopp/Rollback.
@@ -612,6 +673,7 @@ async function publishZipStatus(
 	adapter: LuxtronikAdapter,
 	update: {
 		state: ZipRuntimeState;
+		modbusFeedback?: ZipModbusFeedbackState;
 		affectedParameters?: string[];
 		invalidBackupKeys?: string[];
 		failedTargets?: string[];
@@ -629,6 +691,7 @@ async function publishZipStatus(
 		unconfirmedStop: update.state === 'unconfirmed_stop',
 		recoveryRequired: update.state === 'unconfirmed_stop' || update.state === 'recovery_error',
 		mode: getZipControlMode(adapter),
+		modbusFeedback: update.modbusFeedback !== undefined ? update.modbusFeedback : (prev?.modbusFeedback ?? null),
 		generation: getZipRunGeneration(adapter),
 		affectedParameters: update.affectedParameters ?? prev?.affectedParameters ?? [],
 		invalidBackupKeys: update.invalidBackupKeys ?? [],
@@ -979,7 +1042,7 @@ async function safeRawWrite(
 }
 
 /**
- * Stoppt sowohl den Haupt-Timeout als auch das Countdown-Intervall der ZIP.
+ * Stoppt Haupt-Timeout, Countdown-Intervall und einen eventuell laufenden Modbus-Verifikationstimer der ZIP.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  */
@@ -993,6 +1056,7 @@ function clearZipTimer(adapter: LuxtronikAdapter): void {
 		adapter.zipCountdownInterval = undefined;
 	}
 	adapter.zipEndTime = undefined;
+	clearZipVerifyTimer(adapter);
 }
 
 /**
@@ -1084,6 +1148,158 @@ async function startZipTimerAndCountdown(
 	// 5. Anzeige der Restlaufzeit best-effort (mit Timeout) aktualisieren — darf den Abschalttimer niemals gefährden
 	await safeUpdateDisplayState(adapter, remainingDp, clampedSeconds, true);
 	return true;
+}
+
+/**
+ * Verifiziert ~5 Sekunden nach einem Modbus-ZIP-Start, ob die Wärmepumpe die Anforderung (`Holding 10070` / `Coil 7`)
+ * beibehalten bzw. den echten Ausgang `ZIPout` eingeschaltet hat.
+ * Hat die Wärmepumpe `10070` (z. B. wegen aktiver ZIP-Pausenzeit) selbst auf `0` zurückgesetzt und ist `ZIPout` aus,
+ * werden Timer und `Virtual_ZIP_Status` sauber zurückgesetzt.
+ *
+ * @param adapter - Die aktuelle Adapter-Instanz.
+ * @param expectedGeneration - Die Laufgeneration der zu prüfenden Aktivierung.
+ * @param localId - Relative ID des auslösenden Steuer-Datenpunkts (`Actions.Activate_Zip`).
+ */
+async function verifyModbusZipActivationInternal(
+	adapter: LuxtronikAdapter,
+	expectedGeneration: number,
+	localId: string,
+): Promise<void> {
+	if (
+		shuttingDownAdapters.has(adapter) ||
+		getZipRunGeneration(adapter) !== expectedGeneration ||
+		zipRuntimeStates.get(adapter) !== 'running'
+	) {
+		return;
+	}
+
+	const feedbackReader = getZipFeedbackReader(adapter.modbusManager);
+	if (!feedbackReader) {
+		return;
+	}
+
+	const targetLabel = getModbusZipTargetLabel(adapter.modbusManager);
+	let modbusReqActive: boolean | null = null;
+	try {
+		modbusReqActive = await withTimeout(
+			feedbackReader(),
+			CONSTANTS.IO_OP_TIMEOUT_MS,
+			`ZIP Modbus read-back (${targetLabel})`,
+		);
+	} catch (err: unknown) {
+		if (adapter.isDebugLogActive) {
+			const msg = err instanceof Error ? err.message : String(err);
+			writeLog(`[ZIP] Modbus read-back timed out/failed (${targetLabel}): ${msg}`, 'debug', adapter);
+		}
+		return;
+	}
+
+	// Nach dem Await erneut prüfen, ob diese Generation noch aktuell ist
+	if (
+		shuttingDownAdapters.has(adapter) ||
+		getZipRunGeneration(adapter) !== expectedGeneration ||
+		zipRuntimeStates.get(adapter) !== 'running'
+	) {
+		return;
+	}
+
+	const zipOutState = await adapter.getStateAsync(getDpPath('ZIPout'));
+	const physicalOutputOn =
+		isConfirmedStateValue(zipOutState) &&
+		(zipOutState.val === 1 || zipOutState.val === true || String(zipOutState.val) === '1');
+
+	if (modbusReqActive === false && !physicalOutputOn) {
+		const isDe = isGermanLanguage(adapter);
+		const reasonMsg = isDe
+			? `ZIP-Anforderung (${targetLabel}) wurde von der Wärmepumpe zurückgesetzt (z. B. aktive ZIP-Pausenzeit) und echter Ausgang ZIPout ist AUS.`
+			: `ZIP request (${targetLabel}) was reset by the heat pump (e.g. active pause time) and physical output ZIPout is OFF.`;
+
+		clearZipTimer(adapter);
+		await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Remaining_Time'), 0, true);
+		await safeUpdateDisplayState(adapter, getDpPath('Virtual_ZIP_Status'), false, true);
+		await safeUpdateDisplayState(adapter, localId, false, false);
+		await safeUpdateDisplayState(adapter, getDpPath('Activate_Zip'), false, true);
+
+		await publishZipStatus(adapter, {
+			state: 'idle',
+			modbusFeedback: 'rejected',
+			affectedParameters: [targetLabel],
+			invalidBackupKeys: [],
+			failedTargets: [],
+			retryAttempt: 0,
+			nextRetryAt: null,
+			confirmedNow: false,
+			lastError: reasonMsg,
+		});
+
+		writeLog(`[ZIP] ${reasonMsg}`, 'warn', adapter);
+		void recordDecision(adapter, {
+			rule: 'ZIP',
+			outcome: 'blocked',
+			channel: 'modbus',
+			target: targetLabel,
+			requestedValue: true,
+			confirmedValue: false,
+			summary: reasonMsg,
+		});
+		return;
+	}
+
+	if (modbusReqActive === true || physicalOutputOn) {
+		await publishZipStatus(adapter, {
+			state: 'running',
+			modbusFeedback: 'confirmed',
+			affectedParameters: [targetLabel],
+			invalidBackupKeys: [],
+			failedTargets: [],
+			retryAttempt: 0,
+			nextRetryAt: null,
+			confirmedNow: true,
+			lastError: null,
+		});
+		if (adapter.isDebugLogActive) {
+			writeLog(
+				`[ZIP] Modbus read-back confirmed (${targetLabel}=${String(modbusReqActive)}, ZIPout=${physicalOutputOn ? 1 : 0}).`,
+				'debug',
+				adapter,
+			);
+		}
+		return;
+	}
+
+	await publishZipStatus(adapter, {
+		state: 'running',
+		modbusFeedback: 'unavailable',
+		affectedParameters: [targetLabel],
+	});
+}
+
+/**
+ * Plant die nachgelagerte Read-Back-Prüfung (~5 s) für eine Modbus-ZIP-Aktivierung ein.
+ *
+ * @param adapter - Die aktuelle Adapter-Instanz.
+ * @param expectedGeneration - Laufgeneration des gestarteten Zyklus.
+ * @param localId - Relative State-ID des Auslösers.
+ */
+function scheduleModbusZipVerification(adapter: LuxtronikAdapter, expectedGeneration: number, localId: string): void {
+	clearZipVerifyTimer(adapter);
+	if (shuttingDownAdapters.has(adapter)) {
+		return;
+	}
+	const handle = adapter.setTimeout(() => {
+		zipVerifyTimers.delete(adapter);
+		if (!shuttingDownAdapters.has(adapter)) {
+			void enqueueZipOp(adapter, () =>
+				verifyModbusZipActivationInternal(adapter, expectedGeneration, localId),
+			).catch((err: unknown) => {
+				const msg = err instanceof Error ? err.message : String(err);
+				writeLog(`[ZIP] Error during Modbus read-back verification: ${msg}`, 'debug', adapter);
+			});
+		}
+	}, CONSTANTS.MODBUS_VERIFY_DELAY_MS);
+	if (handle) {
+		zipVerifyTimers.set(adapter, handle);
+	}
 }
 
 /**
@@ -1425,27 +1641,28 @@ async function stopZipAndDeaerationInternal(
 		}
 	}
 
-	// 2. Modbus Coil 7 zeitlich begrenzt abschalten (falls Modus = 'modbus')
+	// 2. Modbus Coil 7 / SHI Holding 10070 zeitlich begrenzt abschalten (falls Modus = 'modbus')
 	if (mode === 'modbus') {
-		affectedParameters.push(`Coil ${CONSTANTS.MODBUS_COIL_ZIP}`);
+		const targetLabel = getModbusZipTargetLabel(adapter.modbusManager);
+		affectedParameters.push(targetLabel);
 		try {
 			if (adapter.modbusManager && adapter.modbusManager.isAvailable) {
 				await withTimeout(
 					Promise.resolve(adapter.modbusManager.writeRegister(CONSTANTS.MODBUS_COIL_ZIP, 0, true)),
 					CONSTANTS.IO_OP_TIMEOUT_MS,
-					`ZIP Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} stop`,
+					`ZIP Modbus ${targetLabel} stop`,
 				);
 				if (adapter.isDebugLogActive) {
-					writeLog(`[ZIP] Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} switched OFF.`, 'debug', adapter);
+					writeLog(`[ZIP] Modbus ${targetLabel} switched OFF.`, 'debug', adapter);
 				}
 			} else {
 				const virtualBefore = await adapter.getStateAsync(getDpPath('Virtual_ZIP_Status'));
 				if (virtualBefore?.val === true) {
 					stopFullyConfirmed = false;
-					failedTargets.push(`Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} (unavailable)`);
+					failedTargets.push(`Modbus ${targetLabel} (unavailable)`);
 					lastError = lastError || 'Modbus interface unavailable';
 					writeLog(
-						`[ZIP] Cannot confirm Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} OFF: Modbus interface unavailable.`,
+						`[ZIP] Cannot confirm Modbus ${targetLabel} OFF: Modbus interface unavailable.`,
 						'error',
 						adapter,
 					);
@@ -1453,10 +1670,10 @@ async function stopZipAndDeaerationInternal(
 			}
 		} catch (err: unknown) {
 			stopFullyConfirmed = false;
-			failedTargets.push(`Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP}`);
+			failedTargets.push(`Modbus ${targetLabel}`);
 			const msg = err instanceof Error ? err.message : String(err);
 			lastError = lastError || msg;
-			writeLog(`[ZIP] Error switching off Modbus Coil 7: ${msg}`, 'error', adapter);
+			writeLog(`[ZIP] Error switching off Modbus ${targetLabel}: ${msg}`, 'error', adapter);
 		}
 	}
 
@@ -1565,6 +1782,7 @@ async function stopZipAndDeaerationInternal(
 			if (stopFullyConfirmed) {
 				await publishZipStatus(adapter, {
 					state: 'idle',
+					modbusFeedback: null,
 					affectedParameters: Array.from(new Set(affectedParameters)),
 					invalidBackupKeys: [],
 					failedTargets: [],
@@ -1669,8 +1887,9 @@ export async function recoverZipAfterCrash(adapter: LuxtronikAdapter): Promise<v
 /**
  * Aktiviert die Zirkulationspumpe (ZIP) im gewählten Steuerungsmodus für eine definierte Dauer.
  * Serialisiert je Instanz, begrenzt Laufzeiten und hängende I/O-Aufrufe, prüft Shutdown-Sperren
- * auch nach Await-Phasen, validiert Originalkonfigurationen vollständig und trennt bestätigten
- * Betrieb sauber von unbestätigten Stopps und Recovery-Fehlern.
+ * auch nach Await-Phasen, validiert Originalkonfigurationen vollständig, verifiziert Modbus-Starts
+ * per Read-Back (~5 s) gegen `10070` und den echten Ausgang `ZIPout` und trennt bestätigten Betrieb
+ * sauber von unbestätigten Stopps und Recovery-Fehlern.
  *
  * @param adapter - Die aktuelle Adapter-Instanz.
  * @param id - Die ID des auslösenden Datenpunkts.
@@ -1752,6 +1971,9 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 					lastError: null,
 				});
 				await safeUpdateDisplayState(adapter, localId, true, false);
+				if (mode === 'modbus' && getZipFeedbackReader(adapter.modbusManager)) {
+					scheduleModbusZipVerification(adapter, getZipRunGeneration(adapter), localId);
+				}
 			}
 			return;
 		}
@@ -1823,6 +2045,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 
 			await publishZipStatus(adapter, {
 				state: 'running',
+				modbusFeedback: null,
 				affectedParameters: switchedRelays,
 				invalidBackupKeys: [],
 				failedTargets: [],
@@ -1848,7 +2071,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		}
 
 		// =========================================================
-		// WEICHE 2: MODBUS TCP (Coil 7)
+		// WEICHE 2: MODBUS TCP (Legacy Coil 7 / V3.9x SHI Holding 10070 + Read-Back)
 		// =========================================================
 		if (mode === 'modbus') {
 			if (!adapter.modbusManager || !adapter.modbusManager.isAvailable) {
@@ -1857,27 +2080,20 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				return;
 			}
 
+			const targetLabel = getModbusZipTargetLabel(adapter.modbusManager);
 			if (adapter.isDebugLogActive) {
-				writeLog(
-					`[ZIP] Switching ON via Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} for ${safeDurationSeconds}s`,
-					'debug',
-					adapter,
-				);
+				writeLog(`[ZIP] Switching ON via Modbus ${targetLabel} for ${safeDurationSeconds}s`, 'debug', adapter);
 			}
 
 			try {
 				await withTimeout(
 					Promise.resolve(adapter.modbusManager.writeRegister(CONSTANTS.MODBUS_COIL_ZIP, 1, true)),
 					CONSTANTS.IO_OP_TIMEOUT_MS,
-					`ZIP Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} start`,
+					`ZIP Modbus ${targetLabel} start`,
 				);
 			} catch (err: unknown) {
 				const msg = err instanceof Error ? err.message : String(err);
-				writeLog(
-					`[ZIP] Failed to switch on Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP}: ${msg}`,
-					'error',
-					adapter,
-				);
+				writeLog(`[ZIP] Failed to switch on Modbus ${targetLabel}: ${msg}`, 'error', adapter);
 				await safeUpdateDisplayState(adapter, localId, false, false);
 				return;
 			}
@@ -1895,14 +2111,18 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				return;
 			}
 
+			const hasFeedbackReader = getZipFeedbackReader(adapter.modbusManager) !== null;
+			const currentGeneration = getZipRunGeneration(adapter);
+
 			await publishZipStatus(adapter, {
 				state: 'running',
-				affectedParameters: [`Coil ${CONSTANTS.MODBUS_COIL_ZIP}`],
+				modbusFeedback: hasFeedbackReader ? 'pending' : 'unavailable',
+				affectedParameters: [targetLabel],
 				invalidBackupKeys: [],
 				failedTargets: [],
 				retryAttempt: 0,
 				nextRetryAt: null,
-				confirmedNow: true,
+				confirmedNow: !hasFeedbackReader,
 				lastError: null,
 			});
 			await safeUpdateDisplayState(adapter, localId, true, false);
@@ -1911,13 +2131,17 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 				rule: 'ZIP',
 				outcome: 'applied',
 				channel: 'modbus',
-				target: `Coil ${CONSTANTS.MODBUS_COIL_ZIP}`,
+				target: targetLabel,
 				requestedValue: safeDurationSeconds,
 				confirmedValue: safeDurationSeconds,
 				summary: isDe
-					? `Zirkulationspumpe über Modbus (Coil ${CONSTANTS.MODBUS_COIL_ZIP}) für ${safeDurationSeconds} s eingeschaltet.`
-					: `Circulation pump activated via Modbus (Coil ${CONSTANTS.MODBUS_COIL_ZIP}) for ${safeDurationSeconds} s.`,
+					? `Zirkulationspumpe über Modbus (${targetLabel}) für ${safeDurationSeconds} s angefordert.`
+					: `Circulation pump requested via Modbus (${targetLabel}) for ${safeDurationSeconds} s.`,
 			});
+
+			if (hasFeedbackReader) {
+				scheduleModbusZipVerification(adapter, currentGeneration, localId);
+			}
 			return;
 		}
 
@@ -2041,6 +2265,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 
 			await publishZipStatus(adapter, {
 				state: 'running',
+				modbusFeedback: null,
 				affectedParameters: ['runDeaerate', 'hotWaterCircPumpDeaerate'],
 				invalidBackupKeys: [],
 				failedTargets: [],
@@ -2186,6 +2411,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 			} else {
 				await publishZipStatus(adapter, {
 					state: 'idle',
+					modbusFeedback: null,
 					affectedParameters: updates.map(u => u.key),
 					invalidBackupKeys: [],
 					failedTargets: [],
@@ -2209,6 +2435,7 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 
 		await publishZipStatus(adapter, {
 			state: 'running',
+			modbusFeedback: null,
 			affectedParameters: updates.map(u => u.key),
 			invalidBackupKeys: [],
 			failedTargets: [],

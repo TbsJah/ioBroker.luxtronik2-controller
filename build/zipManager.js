@@ -46,6 +46,8 @@ const CONSTANTS = {
   WRITE_DELAY: 100,
   COUNTDOWN_TICK_MS: 5e3,
   // Update-Intervall für Restlaufzeit (5s schont DB)
+  MODBUS_VERIFY_DELAY_MS: 5e3,
+  // Rückleseprüfung nach ~5s (WP setzt 10070 bei Pausenzeit nach ~3s zurück)
   PERSISTED_CONFIG_ID: "hidden.zip_original_config",
   MAX_STOP_RETRIES: 3,
   STOP_RETRY_BASE_DELAY_MS: 5e3,
@@ -98,6 +100,7 @@ const CONTROLLER_TIME_KEYS = /* @__PURE__ */ new Set([
 const LEGACY_DAYS = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"];
 const zipOperationQueues = /* @__PURE__ */ new WeakMap();
 const zipStopRetryTimers = /* @__PURE__ */ new WeakMap();
+const zipVerifyTimers = /* @__PURE__ */ new WeakMap();
 const zipRuntimeStates = /* @__PURE__ */ new WeakMap();
 const zipStatusSnapshots = /* @__PURE__ */ new WeakMap();
 const zipRunGenerations = /* @__PURE__ */ new WeakMap();
@@ -109,6 +112,18 @@ function getZipControlMode(adapter) {
 }
 function isGermanLanguage(adapter) {
   return adapter.config.language === "de";
+}
+function getZipFeedbackReader(modbusManager) {
+  if (modbusManager && typeof modbusManager === "object" && "readZipRequestFeedback" in modbusManager && typeof modbusManager.readZipRequestFeedback === "function") {
+    return () => modbusManager.readZipRequestFeedback();
+  }
+  return null;
+}
+function getModbusZipTargetLabel(modbusManager) {
+  if (modbusManager && typeof modbusManager === "object" && "protocolVersion" in modbusManager && modbusManager.protocolVersion === "shi") {
+    return "Holding 10070 (SHI ZIP)";
+  }
+  return `Coil ${CONSTANTS.MODBUS_COIL_ZIP}`;
 }
 function getZipRunGeneration(adapter) {
   return zipRunGenerations.get(adapter) ?? 0;
@@ -155,9 +170,17 @@ function clearZipStopRetryTimer(adapter) {
     zipStopRetryTimers.delete(adapter);
   }
 }
+function clearZipVerifyTimer(adapter) {
+  const existing = zipVerifyTimers.get(adapter);
+  if (existing) {
+    adapter.clearTimeout(existing);
+    zipVerifyTimers.delete(adapter);
+  }
+}
 function prepareZipShutdown(adapter) {
   shuttingDownAdapters.add(adapter);
   clearZipStopRetryTimer(adapter);
+  clearZipVerifyTimer(adapter);
 }
 function resetZipShutdownState(adapter) {
   shuttingDownAdapters.delete(adapter);
@@ -165,6 +188,7 @@ function resetZipShutdownState(adapter) {
   zipStatusSnapshots.delete(adapter);
   zipRunGenerations.delete(adapter);
   clearZipStopRetryTimer(adapter);
+  clearZipVerifyTimer(adapter);
 }
 function getZipRuntimeStatus(adapter) {
   const snap = zipStatusSnapshots.get(adapter);
@@ -345,6 +369,7 @@ async function publishZipStatus(adapter, update) {
     unconfirmedStop: update.state === "unconfirmed_stop",
     recoveryRequired: update.state === "unconfirmed_stop" || update.state === "recovery_error",
     mode: getZipControlMode(adapter),
+    modbusFeedback: update.modbusFeedback !== void 0 ? update.modbusFeedback : prev?.modbusFeedback ?? null,
     generation: getZipRunGeneration(adapter),
     affectedParameters: update.affectedParameters ?? prev?.affectedParameters ?? [],
     invalidBackupKeys: update.invalidBackupKeys ?? [],
@@ -626,6 +651,7 @@ function clearZipTimer(adapter) {
     adapter.zipCountdownInterval = void 0;
   }
   adapter.zipEndTime = void 0;
+  clearZipVerifyTimer(adapter);
 }
 async function startZipTimerAndCountdown(adapter, durationSeconds, onTimeoutCallback) {
   if (shuttingDownAdapters.has(adapter)) {
@@ -681,6 +707,113 @@ async function startZipTimerAndCountdown(adapter, durationSeconds, onTimeoutCall
   }
   await safeUpdateDisplayState(adapter, remainingDp, clampedSeconds, true);
   return true;
+}
+async function verifyModbusZipActivationInternal(adapter, expectedGeneration, localId) {
+  if (shuttingDownAdapters.has(adapter) || getZipRunGeneration(adapter) !== expectedGeneration || zipRuntimeStates.get(adapter) !== "running") {
+    return;
+  }
+  const feedbackReader = getZipFeedbackReader(adapter.modbusManager);
+  if (!feedbackReader) {
+    return;
+  }
+  const targetLabel = getModbusZipTargetLabel(adapter.modbusManager);
+  let modbusReqActive = null;
+  try {
+    modbusReqActive = await withTimeout(
+      feedbackReader(),
+      CONSTANTS.IO_OP_TIMEOUT_MS,
+      `ZIP Modbus read-back (${targetLabel})`
+    );
+  } catch (err) {
+    if (adapter.isDebugLogActive) {
+      const msg = err instanceof Error ? err.message : String(err);
+      (0, import_logger.writeLog)(`[ZIP] Modbus read-back timed out/failed (${targetLabel}): ${msg}`, "debug", adapter);
+    }
+    return;
+  }
+  if (shuttingDownAdapters.has(adapter) || getZipRunGeneration(adapter) !== expectedGeneration || zipRuntimeStates.get(adapter) !== "running") {
+    return;
+  }
+  const zipOutState = await adapter.getStateAsync((0, import_stateMapping.getDpPath)("ZIPout"));
+  const physicalOutputOn = isConfirmedStateValue(zipOutState) && (zipOutState.val === 1 || zipOutState.val === true || String(zipOutState.val) === "1");
+  if (modbusReqActive === false && !physicalOutputOn) {
+    const isDe = isGermanLanguage(adapter);
+    const reasonMsg = isDe ? `ZIP-Anforderung (${targetLabel}) wurde von der W\xE4rmepumpe zur\xFCckgesetzt (z. B. aktive ZIP-Pausenzeit) und echter Ausgang ZIPout ist AUS.` : `ZIP request (${targetLabel}) was reset by the heat pump (e.g. active pause time) and physical output ZIPout is OFF.`;
+    clearZipTimer(adapter);
+    await safeUpdateDisplayState(adapter, (0, import_stateMapping.getDpPath)("Virtual_ZIP_Remaining_Time"), 0, true);
+    await safeUpdateDisplayState(adapter, (0, import_stateMapping.getDpPath)("Virtual_ZIP_Status"), false, true);
+    await safeUpdateDisplayState(adapter, localId, false, false);
+    await safeUpdateDisplayState(adapter, (0, import_stateMapping.getDpPath)("Activate_Zip"), false, true);
+    await publishZipStatus(adapter, {
+      state: "idle",
+      modbusFeedback: "rejected",
+      affectedParameters: [targetLabel],
+      invalidBackupKeys: [],
+      failedTargets: [],
+      retryAttempt: 0,
+      nextRetryAt: null,
+      confirmedNow: false,
+      lastError: reasonMsg
+    });
+    (0, import_logger.writeLog)(`[ZIP] ${reasonMsg}`, "warn", adapter);
+    void (0, import_decisionLogger.recordDecision)(adapter, {
+      rule: "ZIP",
+      outcome: "blocked",
+      channel: "modbus",
+      target: targetLabel,
+      requestedValue: true,
+      confirmedValue: false,
+      summary: reasonMsg
+    });
+    return;
+  }
+  if (modbusReqActive === true || physicalOutputOn) {
+    await publishZipStatus(adapter, {
+      state: "running",
+      modbusFeedback: "confirmed",
+      affectedParameters: [targetLabel],
+      invalidBackupKeys: [],
+      failedTargets: [],
+      retryAttempt: 0,
+      nextRetryAt: null,
+      confirmedNow: true,
+      lastError: null
+    });
+    if (adapter.isDebugLogActive) {
+      (0, import_logger.writeLog)(
+        `[ZIP] Modbus read-back confirmed (${targetLabel}=${String(modbusReqActive)}, ZIPout=${physicalOutputOn ? 1 : 0}).`,
+        "debug",
+        adapter
+      );
+    }
+    return;
+  }
+  await publishZipStatus(adapter, {
+    state: "running",
+    modbusFeedback: "unavailable",
+    affectedParameters: [targetLabel]
+  });
+}
+function scheduleModbusZipVerification(adapter, expectedGeneration, localId) {
+  clearZipVerifyTimer(adapter);
+  if (shuttingDownAdapters.has(adapter)) {
+    return;
+  }
+  const handle = adapter.setTimeout(() => {
+    zipVerifyTimers.delete(adapter);
+    if (!shuttingDownAdapters.has(adapter)) {
+      void enqueueZipOp(
+        adapter,
+        () => verifyModbusZipActivationInternal(adapter, expectedGeneration, localId)
+      ).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        (0, import_logger.writeLog)(`[ZIP] Error during Modbus read-back verification: ${msg}`, "debug", adapter);
+      });
+    }
+  }, CONSTANTS.MODBUS_VERIFY_DELAY_MS);
+  if (handle) {
+    zipVerifyTimers.set(adapter, handle);
+  }
 }
 function getZipSchedulePrefix(tableMode, dayOfWeek) {
   if (tableMode === 1) {
@@ -918,25 +1051,26 @@ async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAt
     }
   }
   if (mode === "modbus") {
-    affectedParameters.push(`Coil ${CONSTANTS.MODBUS_COIL_ZIP}`);
+    const targetLabel = getModbusZipTargetLabel(adapter.modbusManager);
+    affectedParameters.push(targetLabel);
     try {
       if (adapter.modbusManager && adapter.modbusManager.isAvailable) {
         await withTimeout(
           Promise.resolve(adapter.modbusManager.writeRegister(CONSTANTS.MODBUS_COIL_ZIP, 0, true)),
           CONSTANTS.IO_OP_TIMEOUT_MS,
-          `ZIP Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} stop`
+          `ZIP Modbus ${targetLabel} stop`
         );
         if (adapter.isDebugLogActive) {
-          (0, import_logger.writeLog)(`[ZIP] Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} switched OFF.`, "debug", adapter);
+          (0, import_logger.writeLog)(`[ZIP] Modbus ${targetLabel} switched OFF.`, "debug", adapter);
         }
       } else {
         const virtualBefore = await adapter.getStateAsync((0, import_stateMapping.getDpPath)("Virtual_ZIP_Status"));
         if (virtualBefore?.val === true) {
           stopFullyConfirmed = false;
-          failedTargets.push(`Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} (unavailable)`);
+          failedTargets.push(`Modbus ${targetLabel} (unavailable)`);
           lastError = lastError || "Modbus interface unavailable";
           (0, import_logger.writeLog)(
-            `[ZIP] Cannot confirm Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} OFF: Modbus interface unavailable.`,
+            `[ZIP] Cannot confirm Modbus ${targetLabel} OFF: Modbus interface unavailable.`,
             "error",
             adapter
           );
@@ -944,10 +1078,10 @@ async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAt
       }
     } catch (err) {
       stopFullyConfirmed = false;
-      failedTargets.push(`Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP}`);
+      failedTargets.push(`Modbus ${targetLabel}`);
       const msg = err instanceof Error ? err.message : String(err);
       lastError = lastError || msg;
-      (0, import_logger.writeLog)(`[ZIP] Error switching off Modbus Coil 7: ${msg}`, "error", adapter);
+      (0, import_logger.writeLog)(`[ZIP] Error switching off Modbus ${targetLabel}: ${msg}`, "error", adapter);
     }
   }
   try {
@@ -1038,6 +1172,7 @@ async function stopZipAndDeaerationInternal(adapter, isShutdown = false, retryAt
       if (stopFullyConfirmed) {
         await publishZipStatus(adapter, {
           state: "idle",
+          modbusFeedback: null,
           affectedParameters: Array.from(new Set(affectedParameters)),
           invalidBackupKeys: [],
           failedTargets: [],
@@ -1160,6 +1295,9 @@ async function handleActivateZip(adapter, id, durationSeconds) {
           lastError: null
         });
         await safeUpdateDisplayState(adapter, localId, true, false);
+        if (mode === "modbus" && getZipFeedbackReader(adapter.modbusManager)) {
+          scheduleModbusZipVerification(adapter, getZipRunGeneration(adapter), localId);
+        }
       }
       return;
     }
@@ -1221,6 +1359,7 @@ async function handleActivateZip(adapter, id, durationSeconds) {
       }
       await publishZipStatus(adapter, {
         state: "running",
+        modbusFeedback: null,
         affectedParameters: switchedRelays,
         invalidBackupKeys: [],
         failedTargets: [],
@@ -1248,26 +1387,19 @@ async function handleActivateZip(adapter, id, durationSeconds) {
         await safeUpdateDisplayState(adapter, localId, false, false);
         return;
       }
+      const targetLabel = getModbusZipTargetLabel(adapter.modbusManager);
       if (adapter.isDebugLogActive) {
-        (0, import_logger.writeLog)(
-          `[ZIP] Switching ON via Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} for ${safeDurationSeconds}s`,
-          "debug",
-          adapter
-        );
+        (0, import_logger.writeLog)(`[ZIP] Switching ON via Modbus ${targetLabel} for ${safeDurationSeconds}s`, "debug", adapter);
       }
       try {
         await withTimeout(
           Promise.resolve(adapter.modbusManager.writeRegister(CONSTANTS.MODBUS_COIL_ZIP, 1, true)),
           CONSTANTS.IO_OP_TIMEOUT_MS,
-          `ZIP Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP} start`
+          `ZIP Modbus ${targetLabel} start`
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        (0, import_logger.writeLog)(
-          `[ZIP] Failed to switch on Modbus Coil ${CONSTANTS.MODBUS_COIL_ZIP}: ${msg}`,
-          "error",
-          adapter
-        );
+        (0, import_logger.writeLog)(`[ZIP] Failed to switch on Modbus ${targetLabel}: ${msg}`, "error", adapter);
         await safeUpdateDisplayState(adapter, localId, false, false);
         return;
       }
@@ -1282,14 +1414,17 @@ async function handleActivateZip(adapter, id, durationSeconds) {
         await stopZipAndDeaerationInternal(adapter, shuttingDownAdapters.has(adapter), 0);
         return;
       }
+      const hasFeedbackReader = getZipFeedbackReader(adapter.modbusManager) !== null;
+      const currentGeneration = getZipRunGeneration(adapter);
       await publishZipStatus(adapter, {
         state: "running",
-        affectedParameters: [`Coil ${CONSTANTS.MODBUS_COIL_ZIP}`],
+        modbusFeedback: hasFeedbackReader ? "pending" : "unavailable",
+        affectedParameters: [targetLabel],
         invalidBackupKeys: [],
         failedTargets: [],
         retryAttempt: 0,
         nextRetryAt: null,
-        confirmedNow: true,
+        confirmedNow: !hasFeedbackReader,
         lastError: null
       });
       await safeUpdateDisplayState(adapter, localId, true, false);
@@ -1298,11 +1433,14 @@ async function handleActivateZip(adapter, id, durationSeconds) {
         rule: "ZIP",
         outcome: "applied",
         channel: "modbus",
-        target: `Coil ${CONSTANTS.MODBUS_COIL_ZIP}`,
+        target: targetLabel,
         requestedValue: safeDurationSeconds,
         confirmedValue: safeDurationSeconds,
-        summary: isDe ? `Zirkulationspumpe \xFCber Modbus (Coil ${CONSTANTS.MODBUS_COIL_ZIP}) f\xFCr ${safeDurationSeconds} s eingeschaltet.` : `Circulation pump activated via Modbus (Coil ${CONSTANTS.MODBUS_COIL_ZIP}) for ${safeDurationSeconds} s.`
+        summary: isDe ? `Zirkulationspumpe \xFCber Modbus (${targetLabel}) f\xFCr ${safeDurationSeconds} s angefordert.` : `Circulation pump requested via Modbus (${targetLabel}) for ${safeDurationSeconds} s.`
       });
+      if (hasFeedbackReader) {
+        scheduleModbusZipVerification(adapter, currentGeneration, localId);
+      }
       return;
     }
     const bzState = await adapter.getStateAsync((0, import_stateMapping.getDpPath)("WP_BZ_akt"));
@@ -1399,6 +1537,7 @@ async function handleActivateZip(adapter, id, durationSeconds) {
       }
       await publishZipStatus(adapter, {
         state: "running",
+        modbusFeedback: null,
         affectedParameters: ["runDeaerate", "hotWaterCircPumpDeaerate"],
         invalidBackupKeys: [],
         failedTargets: [],
@@ -1525,6 +1664,7 @@ async function handleActivateZip(adapter, id, durationSeconds) {
       } else {
         await publishZipStatus(adapter, {
           state: "idle",
+          modbusFeedback: null,
           affectedParameters: updates.map((u) => u.key),
           invalidBackupKeys: [],
           failedTargets: [],
@@ -1546,6 +1686,7 @@ async function handleActivateZip(adapter, id, durationSeconds) {
     }
     await publishZipStatus(adapter, {
       state: "running",
+      modbusFeedback: null,
       affectedParameters: updates.map((u) => u.key),
       invalidBackupKeys: [],
       failedTargets: [],
