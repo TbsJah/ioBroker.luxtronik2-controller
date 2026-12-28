@@ -109,6 +109,17 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+**WEBCOMPONENTS**
+
+- Redesigned `<luxtronik-status-card>` (`admin/webcomponents/luxtronik-status-card.js`, `.json`):
+    - Replaced the legacy status card with a clean stacked 2-card tile layout (**Wärmepumpe** live status + **Wärmepumpen-Energie** totals since commissioning), selectable via `displayMode` (`both`, `status`, `energy`)
+    - Added live tiles for outside, supply, return, hot water, electrical power, and an optional 6th tile (`Live-COP`, `Wärmeleistung`, or `Spreizung`) plus dot-coded status rows (`Betriebszustand`, `Verdichter`, `Warmwasser-Soll`, and optional `Rücklauf-Soll`, `Adapter-Eingriff`, `Zirkulation`)
+    - Added lifetime energy totals for thermal energy, electrical energy, calculated SPF (`Arbeitszahl`), compressor hours, compressor starts, and auxiliary heater hours (`ZWE1 + ZWE2`) with optional custom total-counter OIDs (`thermalTotalOid`, `energyTotalOid`)
+    - Moved `"Warum?"` diagnostics and sensor age into a collapsible `(i)` info toggle (`showInfoButton`), made quick action buttons opt-in (`showActions`, default `false`), and added responsive `layoutMode` plus granular per-tile/per-row visibility settings
+
 ### 2.10.3 (2026-12-27)
 
 - Improved `<luxtronik-pv-cockpit>` (`admin/webcomponents/luxtronik-pv-cockpit.js`):
