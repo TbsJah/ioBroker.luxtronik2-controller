@@ -3,12 +3,12 @@
 	"tag": "luxtronik-status-card",
 	"module": "./luxtronik-status-card.js",
 	"name": {
-		"en": "Luxtronik Status Overview",
-		"de": "Luxtronik Status-Übersicht"
+		"en": "Luxtronik Status & Energy Overview",
+		"de": "Luxtronik Status- & Energie-Übersicht"
 	},
 	"size": {
-		"width": 520,
-		"height": 460
+		"width": 420,
+		"height": 680
 	},
 	"settings": {
 		"type": "panel",
@@ -21,12 +21,58 @@
 					"de": "Adapter-Instanz"
 				}
 			},
+			"displayMode": {
+				"type": "select",
+				"default": "both",
+				"options": [
+					{
+						"label": { "en": "Both cards (Status + Energy)", "de": "Beide Karten (Status + Energie)" },
+						"value": "both"
+					},
+					{
+						"label": { "en": "Status card only (Live)", "de": "Nur Wärmepumpe (Live-Status)" },
+						"value": "status"
+					},
+					{
+						"label": { "en": "Energy card only (Totals)", "de": "Nur Wärmepumpen-Energie (Summen)" },
+						"value": "energy"
+					}
+				],
+				"label": {
+					"en": "Displayed cards",
+					"de": "Angezeigte Karten"
+				}
+			},
 			"title": {
 				"type": "text",
-				"default": "Die Anlage im Blick",
+				"default": "Wärmepumpe",
 				"label": {
-					"en": "Title",
-					"de": "Titel"
+					"en": "Status card title",
+					"de": "Titel obere Karte"
+				}
+			},
+			"statusKicker": {
+				"type": "text",
+				"default": "WÄRMEPUMPE",
+				"label": {
+					"en": "Status card top label",
+					"de": "Dachzeile obere Karte"
+				}
+			},
+			"energyTitle": {
+				"type": "text",
+				"default": "Wärmepumpe",
+				"label": {
+					"en": "Energy card title",
+					"de": "Titel untere Karte"
+				}
+			},
+			"energySubtitle": {
+				"type": "text",
+				"default": "Summen seit Inbetriebnahme",
+				"label": {
+					"en": "Energy card subtitle",
+					"de": "Untertitel untere Karte"
 				}
 			},
 			"cardTheme": {
@@ -66,13 +112,13 @@
 			},
 			"accentColor": {
 				"type": "select",
-				"default": "emerald",
+				"default": "blue",
 				"options": [
-					{ "label": { "en": "Emerald (Operation)", "de": "Smaragdgrün (Betrieb)" }, "value": "emerald" },
 					{
 						"label": { "en": "Blue (Hot Water / Energy)", "de": "Blau (Warmwasser / Energie)" },
 						"value": "blue"
 					},
+					{ "label": { "en": "Emerald (Operation)", "de": "Smaragdgrün (Betrieb)" }, "value": "emerald" },
 					{ "label": { "en": "Amber (Cycles / Schedule)", "de": "Amber (Takte / Zeit)" }, "value": "amber" },
 					{
 						"label": { "en": "Violet (Circuits / Curve)", "de": "Violett (Heizkreise / Kurve)" },
@@ -85,6 +131,26 @@
 					"de": "Akzentfarbe"
 				}
 			},
+			"layoutMode": {
+				"type": "select",
+				"default": "auto",
+				"options": [
+					{
+						"label": {
+							"en": "Auto (Desktop / Tablet / Mobile)",
+							"de": "Automatisch (Desktop / Tablet / Handy)"
+						},
+						"value": "auto"
+					},
+					{ "label": { "en": "Desktop mode", "de": "Desktop-Modus" }, "value": "desktop" },
+					{ "label": { "en": "Tablet mode", "de": "Tablet-Modus" }, "value": "tablet" },
+					{ "label": { "en": "Mobile mode", "de": "Handy-Modus" }, "value": "mobile" }
+				],
+				"label": {
+					"en": "Responsive layout mode",
+					"de": "Darstellungsmodus (Desktop / Tablet / Handy)"
+				}
+			},
 			"compact": {
 				"type": "checkbox",
 				"default": false,
@@ -93,12 +159,147 @@
 					"de": "Kompakte Kartenansicht erzwingen"
 				}
 			},
-			"showActions": {
+			"sixthStatusTile": {
+				"type": "select",
+				"default": "none",
+				"options": [
+					{
+						"label": { "en": "None (5 tiles like reference)", "de": "Keine (5 Kacheln wie Vorlage)" },
+						"value": "none"
+					},
+					{ "label": { "en": "Live COP / COP Today", "de": "Live-COP / COP Heute" }, "value": "liveCop" },
+					{
+						"label": { "en": "Thermal output (W/kW)", "de": "Thermische Leistung (W/kW)" },
+						"value": "thermalPower"
+					},
+					{ "label": { "en": "Temperature spread (K)", "de": "Spreizung (K)" }, "value": "spread" }
+				],
+				"label": {
+					"en": "Optional 6th live tile",
+					"de": "Optionale 6. Live-Kachel"
+				}
+			},
+			"showOutside": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show tile: Outside temperature", "de": "Kachel anzeigen: Außen" }
+			},
+			"showSupply": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show tile: Supply temperature", "de": "Kachel anzeigen: Vorlauf" }
+			},
+			"showReturn": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show tile: Return temperature", "de": "Kachel anzeigen: Rücklauf" }
+			},
+			"showHotWater": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show tile: Hot water", "de": "Kachel anzeigen: Warmwasser" }
+			},
+			"showPower": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show tile: Electrical power", "de": "Kachel anzeigen: Leistung" }
+			},
+			"showModeRow": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show row: Operating mode", "de": "Zeile anzeigen: Betriebszustand" }
+			},
+			"showCompressorRow": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show row: Compressor", "de": "Zeile anzeigen: Verdichter" }
+			},
+			"showWwTargetRow": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show row: Hot water target", "de": "Zeile anzeigen: Warmwasser-Soll" }
+			},
+			"showReturnTargetRow": {
+				"type": "checkbox",
+				"default": false,
+				"label": { "en": "Show row: Return target", "de": "Zeile anzeigen: Rücklauf-Soll" }
+			},
+			"showOverrideRow": {
+				"type": "checkbox",
+				"default": false,
+				"label": {
+					"en": "Show row: Active adapter override / PV boost",
+					"de": "Zeile anzeigen: Adapter-Eingriff / PV-Boost"
+				}
+			},
+			"showZipRow": {
+				"type": "checkbox",
+				"default": false,
+				"label": { "en": "Show row: Circulation pump (ZIP)", "de": "Zeile anzeigen: Zirkulation (ZIP)" }
+			},
+			"showEnergyHeat": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show energy tile: Heat (kWh)", "de": "Energiekachel anzeigen: Wärme" }
+			},
+			"showEnergyElec": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show energy tile: Electricity (kWh)", "de": "Energiekachel anzeigen: Strom" }
+			},
+			"showEnergyJaz": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show energy tile: SPF / Arbeitszahl", "de": "Energiekachel anzeigen: Arbeitszahl" }
+			},
+			"showEnergyHours": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show energy tile: Compressor hours", "de": "Energiekachel anzeigen: Verdichter (h)" }
+			},
+			"showEnergyStarts": {
+				"type": "checkbox",
+				"default": true,
+				"label": { "en": "Show energy tile: Compressor starts", "de": "Energiekachel anzeigen: Starts" }
+			},
+			"showEnergyZwe": {
 				"type": "checkbox",
 				"default": true,
 				"label": {
-					"en": "Show action buttons",
-					"de": "Aktions-Buttons anzeigen"
+					"en": "Show energy tile: Auxiliary heater (h)",
+					"de": "Energiekachel anzeigen: Zusatzheizung (h)"
+				}
+			},
+			"thermalTotalOid": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Custom total thermal energy OID (empty = internal counter)",
+					"de": "Eigene Gesamt-Wärmemenge OID (leer = interner Zähler)"
+				}
+			},
+			"energyTotalOid": {
+				"type": "text",
+				"default": "",
+				"label": {
+					"en": "Custom total electrical energy OID (empty = internal counter)",
+					"de": "Eigener Gesamt-Stromzähler OID (leer = interner Zähler)"
+				}
+			},
+			"showInfoButton": {
+				"type": "checkbox",
+				"default": true,
+				"label": {
+					"en": "Show (i) info button for 'Why?' details & sensor age",
+					"de": "(i)-Info-Button für „Warum?“-Details & Messwertalter anzeigen"
+				}
+			},
+			"showActions": {
+				"type": "checkbox",
+				"default": false,
+				"label": {
+					"en": "Show quick action buttons (1x DHW, 1x Heat, ZIP)",
+					"de": "Aktions-Buttons anzeigen (1× WW, 1× Heizen, ZIP)"
 				}
 			},
 			"confirmActions": {
