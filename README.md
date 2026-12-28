@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.10.5 (2026-12-28)
 
 - **[Schreiben/Regelung geändert: Ja · Modbus V3.9x SHI & ZIP]**
 - Exposed direct volatile V3.9x Smart Home Interface (SHI) RAM registers under `Modbus_SHI.*` (`10000` heating mode, `10005` DHW mode, `10007` DHW offset, `10040`/`10041` power limit for dynamic control / § 14a EnWG, `10050`–`10053` & `10065` blocks, `10070` ZIP request, `10071` extra DHW) with 1:1 pass-through writes (including `UINT16` and boolean holding support) and removed the implicit `10065 = 0` reset from heating setpoint transactions so external locks remain untouched
@@ -158,24 +157,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Enhanced `<luxtronik-pv-cockpit>` (`admin/webcomponents/luxtronik-pv-cockpit.js`, `.json`):
     - Integrated the date-range popover (`showDateSelector`) into PV Gain & Share analytics, added a **Daylight Window & Autarky** progress bar (`showDaylightBar`), and added **Ø COP (PV vs. Grid)** and **CO₂ Savings** indicators (`showCopCo2Extras`)
     - Replaced permanent `Warum?` and `Donut-Basis` notes with collapsible `(i)` icons, displayed `PV inaktiv` instead of `PV – (veraltet)` during night/inverter standby, renamed `PV-Mitnahme` to `Direkt-PV` with equal-width left-aligned legend chips aligned to the bottom KPI row, and added all 16 theme presets plus granular section toggles
-
-### 2.10.0 (2026-12-26)
-
-- Enhanced `<luxtronik-history-chart>` (`admin/webcomponents/luxtronik-history-chart.js`, `.json`):
-    - Added selectable return temperature sensor (`returnSource`: internal `temperature_return`, external `temperature_return_ext`, or both) with an optional toolbar switch (`showReturnSwitch`) and dedicated color/opacity settings
-    - Replaced dimmed toolbar mode labels with dynamic top-right active mode/ZIP pills (`HZ aktiv`, `WW aktiv`, `AB aktiv`, `KL aktiv`, `ZIP aktiv`, `EVU-Sperre`, `PV/Pool aktiv`, `2. Erz. aktiv`) shown only while active
-    - Added optional data gap filling (`fillGaps`, default `false`) to connect lines continuously across gaps with pre-window anchor loading and synced band/tooltip handling
-    - Added responsive Desktop, Tablet, and Mobile layouts (automatic via `ResizeObserver` plus manual `layoutMode` override) with mobile live-value grid, horizontally scrollable legend, compact axes, and docked touch tooltip
-- Enhanced `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`, `.json`):
-    - Added live operating mode and status pills (`Leerlauf`, `Heizen`, `Warmwasser`, `Abtauen`, `Kühlen`, `Verdichter EIN`, `ZIP aktiv`, `PV-Boost`/override) in a single-line header alongside the coverage badge
-    - Added window-based **Thermal Energy**, **Electrical Energy**, and calculated **COP** KPI tiles alongside Starts, Median Cycle Length, and Defrosts, with automatic adapter external-meter detection (`cop_oid_thermal_total`, `cop_oid_power_total`), per-OID `common.custom` history lookup, live-power integration fallback, manual OID overrides (`thermalEnergyOid`, `electricalEnergyOid`), and automatic Wh/kWh/MWh conversion
-    - Increased the height of the 3 timeline track bars for better readability, added a visually separated decision log dynamically sized to show 3 full entries by default (`decisionVisibleCount`), added a **Modbus vs. EEPROM** channel filter with live counters, fixed timeframe subtitle updates, and added responsive Desktop/Tablet/Mobile layouts (`layoutMode`) with touch tooltip
-- Enhanced `<luxtronik-pv-cockpit>` (`admin/webcomponents/luxtronik-pv-cockpit.js`, `.json`):
-    - Added a switchable **PV Gain & Share** analytics section (`24 h` / `7 T` / `30 T`, `showGainAnalytics`, `gainDefaultHours`) featuring an interactive SVG donut chart (`PV-Boost`, optional `PV-Mitnahme` from grid/PV history, and `Ohne PV`) plus 4 KPI tiles (**Wärme mit PV**, **Strom mit PV**, **Ersparnis (ca.)** using configurable `gridPriceCt` & `feedInTariffCt`, and **PV-Boosts** count/runtime)
-    - Consolidated the PV generation pill and phase status badge into a single-line header and added responsive Desktop, Tablet, and Mobile layouts (`layoutMode`)
-- Fixed ZIP shutoff timer race condition and test stability (`src/zipManager.ts`, `src/main.test.ts`):
-    - Removed premature synchronous `clearZipTimer()` outside the serialized queue in `startZipTimerAndCountdown()` so stale shutoff timer callbacks cannot cause duplicate switch-on commands during queued ZIP extensions, and completed JSDoc comments
-    - Filtered ZIP shutoff timers (`ms >= 10_000`) in the stale-timer regression test in `src/main.test.ts` to ignore short `decisionLogger` debounce timers
 
 ## 🙌 Acknowledgements & History
 
