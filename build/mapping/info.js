@@ -741,13 +741,12 @@ const INFO_MAPPING = {
     writePersistence: "none",
     required: true,
     visiIndex: 59,
+    availabilityNote: "Physical hardware output (C0046 / Legacy Coil 7). In V3.9x SHI mode, the volatile ZIP request is exposed separately via Modbus_SHI.shi_zip_request (Holding 10070) so it never masks the real output.",
     modbus: {
       type: "coil",
       register: 7,
-      shiRegister: 10070,
-      shiType: "holding",
       configKey: "sync_modbus_coil_7",
-      protocolSupport: "legacy_and_shi"
+      protocolSupport: "legacy_only"
     }
   },
   Virtual_ZIP_Status: {

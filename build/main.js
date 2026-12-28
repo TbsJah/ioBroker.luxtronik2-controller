@@ -102,6 +102,9 @@ function parseStrictCoilInput(val) {
   }
   return null;
 }
+function isUnsignedHoldingDefinition(definition) {
+  return definition.max !== void 0 && definition.max > 32767 && (definition.min === void 0 || definition.min >= 0);
+}
 function readConfirmedNumberState(state, maxAgeSec) {
   if (!state || state.ack !== true) {
     return null;
@@ -208,7 +211,7 @@ class Luxtronik2Controller extends utils.Adapter {
   midnightTimer;
   /** Verzögerter Start-Timer für die initiale Firmware-Update-Prüfung */
   initialUpdateCheckTimer;
-  /** Modbus Manager für hybride Schreib- und Lesevorgänge (SmartGrid / Vorlauf / ZIP) */
+  /** Modbus Manager für hybride Schreib- und Lesevorgänge (SmartGrid / Vorlauf / ZIP / SHI) */
   modbusManager;
   /** ioBroker interval handle for the ZIP remaining time countdown */
   zipCountdownInterval;
@@ -939,10 +942,12 @@ class Luxtronik2Controller extends utils.Adapter {
         throw new Error(msg);
       }
       if (!state || state.val !== normalizedVal || state.ack !== true) {
+        const isUnsigned = contract.modbus.type !== "coil" && isUnsignedHoldingDefinition(definition);
         await this.modbusManager.writeRegister(
           contract.modbus.register,
           contract.modbus.type === "coil" ? coilValue : numericWireValue,
-          contract.modbus.type === "coil"
+          contract.modbus.type === "coil",
+          isUnsigned
         );
         await this.setState(id, { val: normalizedVal, ack: true });
         await (0, import_utils.delayWithStatus)(this, 200);
@@ -962,10 +967,12 @@ class Luxtronik2Controller extends utils.Adapter {
       try {
         if (contract.kind === "native_and_modbus" && isModbusEnabled && this.modbusManager) {
           const isCoil = contract.modbus.type === "coil";
+          const isUnsigned = !isCoil && isUnsignedHoldingDefinition(definition);
           await this.modbusManager.writeRegister(
             contract.modbus.register,
             isCoil ? coilValue : numericWireValue,
-            isCoil
+            isCoil,
+            isUnsigned
           );
         } else {
           await (0, import_rawFunctions.queueWrite)(this, nativeWriteId, numericWireValue);
@@ -1807,14 +1814,17 @@ class Luxtronik2Controller extends utils.Adapter {
           }
           if (modbusData && config.modbus_active === true && definition.modbus && config[definition.modbus.configKey] === true) {
             const reg = definition.modbus.register;
-            if (definition.modbus.type === "holding" && modbusData.holdings[reg] !== void 0) {
-              let modbusVal = modbusData.holdings[reg];
-              if (appliedFactor) {
-                modbusVal /= appliedFactor;
-              } else if (definition.unit === "\xB0C") {
-                modbusVal /= 10;
+            if (definition.modbus.type === "holding") {
+              const rawModbusVal = reg >= 1e4 ? modbusData.shiHoldings?.[reg] : modbusData.holdings[reg];
+              if (rawModbusVal !== void 0) {
+                let modbusVal = rawModbusVal;
+                if (appliedFactor) {
+                  modbusVal /= appliedFactor;
+                } else if (definition.unit === "\xB0C") {
+                  modbusVal /= 10;
+                }
+                value = modbusVal;
               }
-              value = modbusVal;
             } else if (definition.modbus.type === "coil" && modbusData.coils[reg] !== void 0) {
               value = modbusData.coils[reg] ? 1 : 0;
             }
@@ -2413,20 +2423,65 @@ class Luxtronik2Controller extends utils.Adapter {
           return;
         }
         const isCoil = contract.modbus.type === "coil";
-        const coilVal = isCoil ? parseStrictCoilInput(state.val) : null;
-        if (isCoil && coilVal === null) {
-          (0, import_logger.writeLog)(
-            `Rejected invalid coil value for Modbus-only state '${mappingKey}': '${String(state.val)}' (expected boolean or 0/1).`,
-            "warn",
-            this
-          );
-          if (isButton) {
-            await this.setState(relativeId, { val: false, ack: true });
-          }
-          return;
-        }
         const isSim = (0, import_decisionLogger.isSimulationMode)(this);
         const modbusSupported = this.canWriteViaModbus(definition);
+        let writePayload;
+        let ackVal;
+        let isUnsigned = false;
+        if (isCoil) {
+          const coilVal = parseStrictCoilInput(state.val);
+          if (coilVal === null) {
+            (0, import_logger.writeLog)(
+              `Rejected invalid coil value for Modbus-only state '${mappingKey}': '${String(state.val)}' (expected boolean or 0/1).`,
+              "warn",
+              this
+            );
+            if (isButton) {
+              await this.setState(relativeId, { val: false, ack: true });
+            }
+            return;
+          }
+          writePayload = coilVal;
+          ackVal = isButton ? false : coilVal;
+        } else if (definition.type === "boolean") {
+          const boolVal = parseStrictCoilInput(state.val);
+          if (boolVal === null) {
+            (0, import_logger.writeLog)(
+              `Rejected invalid boolean value for Modbus-only state '${mappingKey}': '${String(state.val)}' (expected boolean or 0/1).`,
+              "warn",
+              this
+            );
+            if (isButton) {
+              await this.setState(relativeId, { val: false, ack: true });
+            }
+            return;
+          }
+          writePayload = boolVal ? 1 : 0;
+          ackVal = isButton ? false : boolVal;
+        } else {
+          const numericVal = getConfigNumber(state.val, NaN);
+          if (!Number.isFinite(numericVal)) {
+            (0, import_logger.writeLog)(`Rejected invalid numeric value for Modbus-only state '${mappingKey}'.`, "warn", this);
+            return;
+          }
+          if (definition.min !== void 0 && numericVal < definition.min || definition.max !== void 0 && numericVal > definition.max) {
+            (0, import_logger.writeLog)(
+              `Rejected out-of-range write value for Modbus-only state '${mappingKey}': ${numericVal} (allowed: ${definition.min ?? "-\u221E"}..${definition.max ?? "+\u221E"}).`,
+              "warn",
+              this
+            );
+            return;
+          }
+          if (definition.factor) {
+            writePayload = numericVal * definition.factor;
+          } else if (definition.unit === "\xB0C") {
+            writePayload = numericVal * 10;
+          } else {
+            writePayload = numericVal;
+          }
+          ackVal = numericVal;
+          isUnsigned = isUnsignedHoldingDefinition(definition);
+        }
         if (!modbusSupported || !this.modbusManager) {
           const reasonMsg = config.modbus_active !== true ? `Modbus-only state '${mappingKey}' cannot be written because Modbus TCP is disabled (native TCP fallback strictly forbidden).` : !this.modbusManager?.isAvailable ? `Modbus-only state '${mappingKey}' cannot be written because Modbus TCP is currently unavailable.` : config[contract.modbus.configKey] !== true ? `Modbus-only state '${mappingKey}' is disabled in config (${contract.modbus.configKey}=false).` : `Modbus-only state '${mappingKey}' (${isCoil ? "Coil" : "Holding"} ${contract.modbus.register}) is not supported by active protocol '${this.modbusManager.protocolVersion}'.`;
           (0, import_logger.writeLog)(`[B01/Modbus-Only] ${reasonMsg}`, "warn", this);
@@ -2443,13 +2498,8 @@ class Luxtronik2Controller extends utils.Adapter {
           }
           return;
         }
-        const writePayload = isCoil ? coilVal : getConfigNumber(state.val, NaN);
-        if (typeof writePayload === "number" && !Number.isFinite(writePayload)) {
-          (0, import_logger.writeLog)(`Rejected invalid numeric value for Modbus-only state '${mappingKey}'.`, "warn", this);
-          return;
-        }
-        await this.modbusManager.writeRegister(contract.modbus.register, writePayload, isCoil);
-        await this.setState(relativeId, { val: isButton ? false : isCoil ? coilVal : writePayload, ack: true });
+        await this.modbusManager.writeRegister(contract.modbus.register, writePayload, isCoil, isUnsigned);
+        await this.setState(relativeId, { val: ackVal, ack: true });
         if (definition.folder === "Actions") {
           await this.publishActionResult({
             action: mappingKey,
@@ -2532,7 +2582,8 @@ class Luxtronik2Controller extends utils.Adapter {
       if (contract.kind === "native_and_modbus" && isModbusEnabled && this.modbusManager) {
         const isCoil = contract.modbus.type === "coil";
         const modbusPayload = isCoil ? Boolean(parsedCoilBool ?? valueToWrite === 1) : valueToWrite;
-        await this.modbusManager.writeRegister(contract.modbus.register, modbusPayload, isCoil);
+        const isUnsigned = !isCoil && isUnsignedHoldingDefinition(definition);
+        await this.modbusManager.writeRegister(contract.modbus.register, modbusPayload, isCoil, isUnsigned);
         await this.setState(relativeId, { val: ackValue, ack: true });
         return;
       }

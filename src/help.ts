@@ -100,6 +100,25 @@ export const ADAPTER_COMMAND_SPECS: ReadonlyArray<AdapterCommandSpec> = [
 			'Downloads DTA file from heat pump HTTP webserver (/NewProc -> /procdta -> /proclog), writes it to 0_userdata.0/luxtronik_backups, and applies configured retention deletions.',
 		modeConstraints: 'Available in all operating modes (HTTP read from heat pump + local ioBroker file write).',
 	},
+	{
+		command: 'getHistoryInstancesWithBuckets',
+		write: false,
+		params: 'none',
+		returns:
+			'Array<{ label: string, value: string }> listing installed History/InfluxDB/SQL instances including bucket names',
+		sideEffects: 'None (purely read-only introspection of installed history adapter instances).',
+		modeConstraints: 'Available in all operating modes (readonly, simulation, native, modbus).',
+	},
+	{
+		command: 'configureWidgetHistory',
+		write: true,
+		params: 'ConfigureWidgetHistoryPayload ({ widgetGroup?, targetInstance?, mode?, includeSolarSensors?, includeReturnExt?, keepForeignExisting? })',
+		returns: '{ result: string, details: object } on ok or { error: string, details?: object }',
+		sideEffects:
+			'Modifies common.custom history/InfluxDB/SQL logging configuration on widget-related ioBroker datapoint objects.',
+		modeConstraints:
+			'Available in all operating modes (updates ioBroker object metadata only; never writes to heat pump hardware).',
+	},
 ];
 
 /**

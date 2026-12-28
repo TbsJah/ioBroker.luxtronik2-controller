@@ -314,6 +314,7 @@ const pvValidateButton = {
 function buildMappingDrivenPanels() {
   const panels = {};
   const modbusHoldings = {};
+  const modbusShiHoldings = {};
   const modbusCoils = {};
   for (const [key, def] of Object.entries(ALL_MAPPINGS)) {
     const parts = def.folder.split(".");
@@ -363,13 +364,16 @@ function buildMappingDrivenPanels() {
     };
     if (def.modbus) {
       const isCoil = def.modbus.type === "coil";
+      const isDirectShi = def.folder === "Modbus_SHI";
       const regType = isCoil ? "Coil" : "Holding";
       const protoSuffix = def.modbus.protocolSupport === "shi_only" ? " \xB7 SHI only" : def.modbus.protocolSupport === "legacy_and_shi" && def.modbus.shiRegister !== void 0 ? ` \xB7 SHI ${def.modbus.shiRegister}` : " \xB7 Legacy";
+      const labelEn = isDirectShi ? `${localized.en} \xB7 RAM` : `${localized.en} (${regType} ${def.modbus.register}${protoSuffix})`;
+      const labelDe = isDirectShi ? `${localized.de} \xB7 RAM` : `${localized.de} (${regType} ${def.modbus.register}${protoSuffix})`;
       const checkboxItem = {
         type: "checkbox",
         label: {
-          en: `${localized.en} (${regType} ${def.modbus.register}${protoSuffix})`,
-          de: `${localized.de} (${regType} ${def.modbus.register}${protoSuffix})`
+          en: labelEn,
+          de: labelDe
         },
         default: false,
         disabled: "!data.modbus_active",
@@ -382,6 +386,8 @@ function buildMappingDrivenPanels() {
       };
       if (isCoil) {
         modbusCoils[def.modbus.configKey] = checkboxItem;
+      } else if (isDirectShi) {
+        modbusShiHoldings[def.modbus.configKey] = checkboxItem;
       } else {
         modbusHoldings[def.modbus.configKey] = checkboxItem;
       }
@@ -434,10 +440,29 @@ function buildMappingDrivenPanels() {
       modbusInfo: {
         type: "staticText",
         text: {
-          en: "<b>Hybrid Mode: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Use Modbus TCP to write volatile setpoints directly into RAM without wearing EEPROM flash memory. Sensor data continues to be read via native port 8889. <b>Safety:</b> Modbus-only actions (e.g. <code>error_reset</code> Coil 0) never fall back to native TCP; multi-register SHI writes roll back automatically on partial errors and report recovery status in <code>Information.12_SystemInfo.modbus_status_json</code>.",
-          de: "<b>Hybrid-Modus: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Nutze Modbus TCP, um fl\xFCchtige Sollwerte direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher zu belasten. Sensordaten werden weiterhin \xFCber den nativen Port 8889 gelesen. <b>Sicherheit:</b> Reine Modbus-Aktionen (z. B. <code>error_reset</code> Coil 0) fallen niemals auf natives TCP zur\xFCck; mehrstufige SHI-Writes f\xFChren bei Teilfehlern automatisch ein Rollback aus und melden den Recovery-Status in <code>Information.12_SystemInfo.modbus_status_json</code>."
+          en: "<b>Hybrid Mode: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Use Modbus TCP to write volatile setpoints directly into RAM without wearing EEPROM flash memory. Sensor data continues to be read via native port 8889. Direct V3.9x SHI registers (<code>Modbus_SHI.*</code>) are passed through 1:1 without hidden side writes, and physical output <code>ZIPout</code> stays strictly separate from SHI ZIP request <code>10070</code>. <b>Safety:</b> Modbus-only actions (e.g. <code>error_reset</code> Coil 0) never fall back to native TCP; multi-register SHI writes roll back automatically on partial errors and report recovery status in <code>Information.12_SystemInfo.modbus_status_json</code>.",
+          de: "<b>Hybrid-Modus: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Nutze Modbus TCP, um fl\xFCchtige Sollwerte direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher zu belasten. Sensordaten werden weiterhin \xFCber den nativen Port 8889 gelesen. Direkte V3.9x-SHI-Register (<code>Modbus_SHI.*</code>) werden 1:1 ohne versteckte Zusatz-Schreibvorg\xE4nge durchgereicht, und der echte Ausgang <code>ZIPout</code> bleibt strikt von der SHI-ZIP-Anforderung <code>10070</code> getrennt. <b>Sicherheit:</b> Reine Modbus-Aktionen (z. B. <code>error_reset</code> Coil 0) fallen niemals auf natives TCP zur\xFCck; mehrstufige SHI-Writes f\xFChren bei Teilfehlern automatisch ein Rollback aus und melden den Recovery-Status in <code>Information.12_SystemInfo.modbus_status_json</code>."
         },
-        style: { marginBottom: "20px", fontSize: "14px" },
+        style: { marginBottom: "14px", fontSize: "14px" },
+        ...FULL_WIDTH
+      },
+      modbusWatchdogWarning: {
+        type: "staticText",
+        text: {
+          en: "\u26A0\uFE0F <b>Important for V3.9x SHI & external EMS (e.g. evcc, \xA7 14a EnWG, custom scripts):</b> On Luxtronik V3.9x SHI, <b>any</b> Modbus read or write (even cyclic polling of unrelated registers) resets the heat pump\u2019s internal 10-minute SHI watchdog timeout. If another system writes SHI setpoints/limits and hangs, periodic Modbus polling by this adapter will keep those stale values alive and prevent the heat pump\u2019s fallback safety! When running an external Modbus controller in parallel, disable cyclic Modbus polling below or keep Modbus disabled here (read-only via native port 8889).",
+          de: "\u26A0\uFE0F <b>Wichtig f\xFCr V3.9x SHI & externe Steuerungen (z. B. evcc, \xA7 14a EnWG, eigene Skripte):</b> Bei Luxtronik V3.9x SHI setzt <b>jeder</b> Modbus-Zugriff (auch reines zyklisches Lesen anderer Register!) den internen 10-Minuten-Timeout der W\xE4rmepumpe zur\xFCck. Schreibt ein zweites System SHI-Vorgaben und h\xE4ngt sich auf, h\xE4lt ein zyklisch lesender Adapter diese Vorgaben am Leben und verhindert die R\xFCckfallsicherung der W\xE4rmepumpe! Deaktiviere im Parallelbetrieb mit einer externen Modbus-Steuerung daher unten das zyklische Modbus-Lesen oder schalte Modbus in diesem Adapter komplett ab (reines Lesen \xFCber Port 8889)."
+        },
+        hidden: "!data.modbus_active",
+        style: {
+          marginTop: "0px",
+          marginBottom: "16px",
+          fontSize: "13px",
+          backgroundColor: "#fff3e0",
+          color: "#e65100",
+          padding: "12px",
+          borderRadius: "5px",
+          borderLeft: "5px solid #ff9800"
+        },
         ...FULL_WIDTH
       },
       modbus_active: {
@@ -450,11 +475,30 @@ function buildMappingDrivenPanels() {
         lg: 4,
         xl: 4
       },
+      modbus_poll_enabled: {
+        type: "checkbox",
+        label: {
+          en: "Enable cyclic Modbus polling (uncheck when using an external Modbus EMS)",
+          de: "Zyklisches Modbus-Lesen aktivieren (bei externer Modbus-Steuerung deaktivieren)"
+        },
+        help: {
+          en: "When unchecked, no periodic Modbus read requests are sent (protects the 10-minute SHI watchdog of external controllers like evcc), while explicit Modbus writes remain possible.",
+          de: "Ist diese Option deaktiviert, sendet der Adapter keine zyklischen Modbus-Leseanfragen (sch\xFCtzt den 10-Minuten-SHI-Watchdog externer Steuerungen wie evcc); explizite Schreibbefehle bleiben weiterhin m\xF6glich."
+        },
+        default: true,
+        disabled: "!data.modbus_active",
+        hidden: "!data.modbus_active",
+        xs: 12,
+        sm: 6,
+        md: 8,
+        lg: 8,
+        xl: 8
+      },
       modbusExpertHint: {
         type: "staticText",
         text: {
-          en: "Enable Expert Mode above to customize Modbus port and individual Holding/Coil registers.",
-          de: "Aktiviere oben den Expertenmodus, um den Modbus-Port sowie einzelne Holding- und Coil-Register anzupassen."
+          en: "Enable Expert Mode above to customize Modbus port and individual Holding, V3.9x SHI, and Coil registers.",
+          de: "Aktiviere oben den Expertenmodus, um den Modbus-Port sowie einzelne Holding-, V3.9x-SHI- und Coil-Register anzupassen."
         },
         hidden: "!data.modbus_active || data.expert_mode",
         ...FULL_WIDTH
@@ -488,6 +532,24 @@ function buildMappingDrivenPanels() {
         ...FULL_WIDTH
       },
       ...modbusHoldings,
+      divider_modbus_shi: {
+        type: "divider",
+        color: "primary",
+        hidden: "!data.expert_mode",
+        style: { marginBottom: "15px", marginTop: "15px" },
+        ...FULL_WIDTH
+      },
+      headerModbusShi: {
+        type: "header",
+        text: {
+          en: "V3.9x Smart Home Interface (SHI) \u2013 Direct RAM Registers (10000+, 1:1 Pass-Through)",
+          de: "V3.9x Smart Home Interface (SHI) \u2013 Direkte RAM-Register (10000+, 1:1 Durchreichen)"
+        },
+        size: 4,
+        hidden: "!data.expert_mode",
+        ...FULL_WIDTH
+      },
+      ...modbusShiHoldings,
       divider_modbus_coils: {
         type: "divider",
         color: "primary",
@@ -1042,6 +1104,22 @@ function buildHeatingCircuitsPanel() {
     }
   );
 }
+function applyZipPanelEnhancements(zipItems) {
+  if (!zipItems) {
+    return zipItems;
+  }
+  const rebuilt = { ...zipItems };
+  if (isJsonRecord(rebuilt.infoModbus)) {
+    rebuilt.infoModbus = {
+      ...rebuilt.infoModbus,
+      text: {
+        en: "\u2139\uFE0F <b>Hybrid:</b> The pump is controlled wear-free via Modbus (Legacy Coil 7 / V3.9x SHI Holding <code>10070</code>). Physical output <code>ZIPout</code> stays separate from the request register; after ~5 s the adapter reads back <code>10070</code> and compares it against <code>ZIPout</code> so requests rejected by the controller (e.g. during an active ZIP pause time) are detected cleanly.",
+        de: "\u2139\uFE0F <b>Hybrid:</b> Die Pumpe wird verschlei\xDFfrei \xFCber Modbus gesteuert (Legacy Coil 7 / V3.9x SHI Holding <code>10070</code>). Der echte Ausgang <code>ZIPout</code> bleibt strikt vom Anforderungsregister getrennt; nach ca. 5 s liest der Adapter <code>10070</code> zur\xFCck und vergleicht mit <code>ZIPout</code>, sodass von der W\xE4rmepumpe abgewiesene Anforderungen (z. B. w\xE4hrend einer aktiven ZIP-Pausenzeit) sauber erkannt werden."
+      }
+    };
+  }
+  return rebuilt;
+}
 function applyPvPanelEnhancements(pvItems) {
   if (!pvItems) {
     return pvItems;
@@ -1243,6 +1321,7 @@ function buildGeneratedJsonConfig(inputConfig) {
     }
     ensureSimulationOption(connectionItems);
     const orderedConnectionItems = placeTopToolbar(connectionItems);
+    const zipItems = applyZipPanelEnhancements(getTabItems(old, "zipTab")) ?? {};
     const pvItems = applyPvPanelEnhancements(getTabItems(old, "pvTab")) ?? {};
     const customValuesPanel = makeCollapsablePanel("Custom values", getTabItems(old, "customValuesTab"));
     markExpertOnly(customValuesPanel);
@@ -1262,7 +1341,7 @@ function buildGeneratedJsonConfig(inputConfig) {
         items: {
           panel_idle: makeCollapsablePanel("Idle Defaults", getTabItems(old, "idleTab")),
           panel_hup: makeCollapsablePanel("HUP control", getTabItems(old, "hupTab")),
-          panel_zip: makeCollapsablePanel("Circulation pump", getTabItems(old, "zipTab"))
+          panel_zip: makeCollapsablePanel("Circulation pump", zipItems)
         }
       },
       automationTab: {
@@ -1341,6 +1420,9 @@ function buildGeneratedJsonConfig(inputConfig) {
       old.connectionTab.items = rebuilt;
     }
     old.connectionTab.items = placeTopToolbar(old.connectionTab.items);
+  }
+  if (isJsonRecord(old.controlTab) && isJsonRecord(old.controlTab.items) && isJsonRecord(old.controlTab.items.panel_zip) && isJsonRecord(old.controlTab.items.panel_zip.items)) {
+    old.controlTab.items.panel_zip.items = applyZipPanelEnhancements(old.controlTab.items.panel_zip.items);
   }
   if (isJsonRecord(old.automationTab) && isJsonRecord(old.automationTab.items) && isJsonRecord(old.automationTab.items.panel_pv) && isJsonRecord(old.automationTab.items.panel_pv.items)) {
     old.automationTab.items.panel_pv.items = applyPvPanelEnhancements(old.automationTab.items.panel_pv.items);

@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { ADAPTER_COMMANDS, ADAPTER_HELP, getAdapterHelpResponse } from './help';
 
 /** Fachliche Nebenwirkungs-Klassifizierung eines `sendTo`-Befehls. */
-type CommandSideEffectKind = 'read_only' | 'external_notification' | 'filesystem_write';
+type CommandSideEffectKind = 'read_only' | 'external_notification' | 'filesystem_write' | 'object_metadata_write';
 
 /** Erwarteter Vertrag eines einzelnen `sendTo`-Befehls für Regressionstests. */
 interface ExpectedCommandContract {
@@ -79,6 +79,20 @@ const EXPECTED_COMMAND_CONTRACTS: ReadonlyArray<ExpectedCommandContract> = [
 		paramKeywords: ['none', 'no', 'optional', 'dta', 'backup'],
 		returnKeywords: ['ok', 'filePath', 'sizeKb', 'error', 'status'],
 	},
+	{
+		command: 'getHistoryInstancesWithBuckets',
+		write: false,
+		sideEffect: 'read_only',
+		paramKeywords: ['none', 'no', 'optional'],
+		returnKeywords: ['array', 'label', 'value', 'bucket', 'instances'],
+	},
+	{
+		command: 'configureWidgetHistory',
+		write: true,
+		sideEffect: 'object_metadata_write',
+		paramKeywords: ['widgetGroup', 'targetInstance', 'mode', 'payload'],
+		returnKeywords: ['result', 'details', 'error', 'ok'],
+	},
 ];
 
 /** Erwartete Qualitäts-, Diagnose- und Recovery-States, die im Hilfetext dokumentiert sein sollen. */
@@ -94,6 +108,7 @@ const EXPECTED_DIAGNOSTIC_STATE_TOKENS: ReadonlyArray<string> = [
 /** Muster für schreibende/externe Nebenwirkungen, die in Read-only-Handlern von `onMessage()` verboten sind. */
 const FORBIDDEN_READONLY_SIDE_EFFECTS: ReadonlyArray<RegExp> = [
 	/\bexecuteDtaBackup\s*\(/,
+	/\bconfigureWidgetHistory\s*\(/,
 	/\bwriteFileAsync\s*\(/,
 	/\bdelFileAsync\s*\(/,
 	/\bsyncConfigValue\s*\(/,
