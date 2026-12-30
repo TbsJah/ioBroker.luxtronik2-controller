@@ -560,11 +560,56 @@
 							"lg": 3,
 							"xl": 3
 						},
+						"sync_modbus_shi_10001": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Heating return setpoint (10001) · RAM",
+								"de": "SHI Heizung Rücklauf-Sollwert (10001) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10002": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Heating offset (10002) · RAM",
+								"de": "SHI Heizungs-Offset (10002) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
 						"sync_modbus_shi_10005": {
 							"type": "checkbox",
 							"label": {
 								"en": "SHI DHW mode (10005) · RAM",
 								"de": "SHI Warmwasser-Modus (10005) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10006": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI DHW setpoint (10006) · RAM",
+								"de": "SHI Warmwasser-Sollwert (10006) · RAM"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -8773,11 +8818,53 @@
 									"lg": 3,
 									"xl": 3
 								},
+								"sync_shi_heating_setpoint": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Heating return setpoint (10001)",
+										"de": "SHI Heizung Rücklauf-Sollwert (10001)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_heating_offset": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Heating offset (10002)",
+										"de": "SHI Heizungs-Offset (10002)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
 								"sync_shi_dhw_mode": {
 									"type": "checkbox",
 									"label": {
 										"en": "SHI DHW mode (10005)",
 										"de": "SHI Warmwasser-Modus (10005)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_dhw_setpoint": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI DHW setpoint (10006)",
+										"de": "SHI Warmwasser-Sollwert (10006)"
 									},
 									"default": true,
 									"disabled": "!data.sync_category_modbus_shi",

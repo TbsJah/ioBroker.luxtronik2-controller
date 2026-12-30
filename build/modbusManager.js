@@ -817,7 +817,9 @@ class ModbusManager {
               const wantReturnSetpoint = config.sync_modbus_holding_2 === true;
               const wantHeatingOffset = config.sync_modbus_holding_23 === true;
               const wantShiHeatingMode = config.sync_modbus_shi_10000 === true;
-              if (wantReturnSetpoint || wantHeatingOffset || wantShiHeatingMode) {
+              const wantShiHeatingSetpoint = config.sync_modbus_shi_10001 === true;
+              const wantShiHeatingOffset = config.sync_modbus_shi_10002 === true;
+              if (wantReturnSetpoint || wantHeatingOffset || wantShiHeatingMode || wantShiHeatingSetpoint || wantShiHeatingOffset) {
                 attemptedReads++;
                 try {
                   const res = await client.readHoldingRegisters(1e4, 3);
@@ -854,8 +856,9 @@ class ModbusManager {
               }
               const wantDhwSetpoint = config.sync_modbus_holding_5 === true;
               const wantShiDhwMode = config.sync_modbus_shi_10005 === true;
+              const wantShiDhwSetpoint = config.sync_modbus_shi_10006 === true;
               const wantShiDhwOffset = config.sync_modbus_shi_10007 === true;
-              if (wantDhwSetpoint || wantShiDhwMode || wantShiDhwOffset) {
+              if (wantDhwSetpoint || wantShiDhwMode || wantShiDhwSetpoint || wantShiDhwOffset) {
                 attemptedReads++;
                 try {
                   const count = wantShiDhwOffset ? 3 : 2;

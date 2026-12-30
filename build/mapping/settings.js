@@ -1632,6 +1632,50 @@ const SETTINGS_MAPPING = {
       protocolSupport: "shi_only"
     }
   },
+  shi_heating_setpoint: {
+    folder: "Modbus_SHI",
+    name: { en: "SHI Heating return setpoint (10001)", de: "SHI Heizung R\xFCcklauf-Sollwert (10001)" },
+    role: "level.temperature",
+    type: "number",
+    unit: "\xB0C",
+    write: true,
+    min: 15,
+    max: 75,
+    factor: 10,
+    capability: "modbus_only",
+    writePersistence: "temporary_override",
+    availabilityNote: "Direct volatile V3.9x SHI register 10001 (UINT16, 0.1 \xB0C, 15.0..75.0 \xB0C). Requires SHI Heating mode (10000) = 1. Strictly Modbus-only without native TCP/EEPROM fallback.",
+    modbus: {
+      type: "holding",
+      register: 10001,
+      shiRegister: 10001,
+      shiType: "holding",
+      configKey: "sync_modbus_shi_10001",
+      protocolSupport: "shi_only"
+    }
+  },
+  shi_heating_offset: {
+    folder: "Modbus_SHI",
+    name: { en: "SHI Heating offset (10002)", de: "SHI Heizungs-Offset (10002)" },
+    role: "level.temperature",
+    type: "number",
+    unit: "K",
+    write: true,
+    min: -20,
+    max: 20,
+    factor: 10,
+    capability: "modbus_only",
+    writePersistence: "temporary_override",
+    availabilityNote: "Direct volatile V3.9x SHI register 10002 (INT16, 0.1 K, -20.0..+20.0 K). Requires SHI Heating mode (10000) = 2. Strictly Modbus-only without native TCP/EEPROM fallback and separate from permanent Settings.02_Heating.heating_temperature.",
+    modbus: {
+      type: "holding",
+      register: 10002,
+      shiRegister: 10002,
+      shiType: "holding",
+      configKey: "sync_modbus_shi_10002",
+      protocolSupport: "shi_only"
+    }
+  },
   shi_dhw_mode: {
     folder: "Modbus_SHI",
     name: { en: "SHI DHW mode (10005)", de: "SHI Warmwasser-Modus (10005)" },
@@ -1646,13 +1690,35 @@ const SETTINGS_MAPPING = {
     },
     capability: "modbus_only",
     writePersistence: "temporary_override",
-    availabilityNote: "Direct volatile V3.9x SHI register 10005 (RAM). Written 1:1 without hidden side writes; set to 2 to activate DHW offset (10007).",
+    availabilityNote: "Direct volatile V3.9x SHI register 10005 (RAM). Written 1:1 without hidden side writes; set to 1 for setpoint (10006) or 2 for offset (10007).",
     modbus: {
       type: "holding",
       register: 10005,
       shiRegister: 10005,
       shiType: "holding",
       configKey: "sync_modbus_shi_10005",
+      protocolSupport: "shi_only"
+    }
+  },
+  shi_dhw_setpoint: {
+    folder: "Modbus_SHI",
+    name: { en: "SHI DHW setpoint (10006)", de: "SHI Warmwasser-Sollwert (10006)" },
+    role: "level.temperature",
+    type: "number",
+    unit: "\xB0C",
+    write: true,
+    min: 30,
+    max: 75,
+    factor: 10,
+    capability: "modbus_only",
+    writePersistence: "temporary_override",
+    availabilityNote: "Direct volatile V3.9x SHI register 10006 (UINT16, 0.1 \xB0C, 30.0..75.0 \xB0C). Requires SHI DHW mode (10005) = 1. Strictly Modbus-only without native TCP/EEPROM fallback.",
+    modbus: {
+      type: "holding",
+      register: 10006,
+      shiRegister: 10006,
+      shiType: "holding",
+      configKey: "sync_modbus_shi_10006",
       protocolSupport: "shi_only"
     }
   },
@@ -1685,14 +1751,14 @@ const SETTINGS_MAPPING = {
     type: "number",
     write: true,
     min: 0,
-    max: 3,
+    max: 2,
     states: {
-      en: { 0: "Off", 1: "Active (Limit 10041)" },
-      de: { 0: "Aus", 1: "Aktiv (Grenze 10041)" }
+      en: { 0: "Off", 1: "Soft limit (10041)", 2: "Hard limit (10041)" },
+      de: { 0: "Aus", 1: "Soft-Limit (10041)", 2: "Hard-Limit (10041)" }
     },
     capability: "modbus_only",
     writePersistence: "temporary_override",
-    availabilityNote: "Direct volatile V3.9x SHI register 10040 (RAM, wear-free alternative to EEPROM P1158 for dynamic control and \xA7 14a EnWG).",
+    availabilityNote: "Direct volatile V3.9x SHI register 10040 (RAM, wear-free alternative to EEPROM P1158 for dynamic control and \xA7 14a EnWG). 0 = Off, 1 = Soft limit, 2 = Hard limit.",
     modbus: {
       type: "holding",
       register: 10040,
@@ -1705,14 +1771,16 @@ const SETTINGS_MAPPING = {
   shi_power_limit_value: {
     folder: "Modbus_SHI",
     name: { en: "SHI Power limit value (10041)", de: "SHI Leistungsbegrenzung Wert (10041)" },
-    role: "level",
+    role: "value.power",
     type: "number",
+    unit: "kW",
     write: true,
     min: 0,
-    max: 65535,
+    max: 30,
+    factor: 10,
     capability: "modbus_only",
     writePersistence: "temporary_override",
-    availabilityNote: "Direct volatile V3.9x SHI register 10041 (UINT16 raw value in RAM, wear-free alternative to EEPROM P1159 for \xA7 14a EnWG / EMS). Verify exact unit (e.g. W or 0.1 kW) against your firmware register list.",
+    availabilityNote: "Direct volatile V3.9x SHI register 10041 (UINT16, 0.1 kW, raw 0..300 -> 0.0..30.0 kW; e.g. 1.5 kW = raw 15). Wear-free RAM alternative to EEPROM P1159 for \xA7 14a EnWG / EMS.",
     modbus: {
       type: "holding",
       register: 10041,
