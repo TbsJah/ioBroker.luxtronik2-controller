@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.10.6 (2026-12-30)
 
 - **[Schreiben/Regelung geändert: Ja · Modbus V3.9x SHI]**
 - Added direct RAM-only V3.9x SHI states `Modbus_SHI.shi_heating_setpoint` (`10001`, 15–75 °C), `Modbus_SHI.shi_heating_offset` (`10002`, -20 to +20 K, strictly separate from permanent `Settings.02_Heating.heating_temperature`), and `Modbus_SHI.shi_dhw_setpoint` (`10006`, 30–75 °C) with `modbus_only` protection (never falling back to native TCP/EEPROM) and matching SHI block polling in `src/modbusManager.ts`
@@ -145,26 +144,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 ### 2.10.2 (2026-12-27)
 
 - update workflow
-
-### 2.10.1 (2026-12-27)
-
-- Added widget-specific History / InfluxDB Bucket configurator (`src/widgetHistoryManager.ts`, `src/main.ts`, `admin/jsonConfig.json`):
-    - Added `getHistoryInstancesWithBuckets` and `configureWidgetHistory` `onMessage` commands to enumerate installed `influxdb.*`, `history.*`, and `sql.*` instances including real bucket/database names
-    - Added Admin settings controls to assign all required data points per widget group (`Takte verstehen`, `PV sinnvoll nutzen`, `Temperatur- & Modusverlauf`, or `Alle Widgets`) with type-specific logging defaults (`move`, `add`, or `missing_only`) while preserving existing logging on external/foreign meters
-- Upgraded shared V2 Web Component base (`admin/webcomponents/luxtronik-base.js`):
-    - Added 16 dashboard theme presets (`Automatisch`, `Hell`, `Dark`, `Transparent`, `Lovelace`, `AMOLED`, `Glass`, `Material 3`, `Material 3 Dark`, `Frosted Glass`, `Catppuccin Latte/Frappé/Macchiato/Mocha`, `Liquid Glass`, `Liquid Glass Dark`)
-    - Added unified `LuxDateRangeController` time-range popover (quick presets from Today to Last Year, editable `Von`/`Bis` timestamps, interactive month calendar with range highlight, and Live reset)
-    - Added shared per-OID history instance auto-detection (`common.custom`) and compact collapsible `(i)` info toggle buttons
-- Enhanced `<luxtronik-cycle-timeline>` (`admin/webcomponents/luxtronik-cycle-timeline.js`, `.json`):
-    - Added time-weighted **Average Outside Temperature** KPI tile with Min/Max display (`showMetricAvgTemp`, `outsideTempOid`)
-    - Integrated the date-range popover (`showDateSelector`), automatic per-OID history lookup across all 3 tracks, and multi-day axis formatting
-    - Replaced the always-visible coverage note with a collapsible `(i)` header icon, aligned all header pills/badges to a uniform height, and made every KPI and section individually optional in widget settings
-- Enhanced `<luxtronik-history-chart>` (`admin/webcomponents/luxtronik-history-chart.js`, `.json`):
-    - Integrated the date-range popover (`showDateSelector`), automatic per-OID history lookup for all curves and mode/ZIP bands, dynamic span-based aggregation, and all 16 theme presets
-    - Added a collapsible `(i)` info icon in the header and granular visibility toggles (`showHeaderActivePills`, `showLiveReadout`, `showLegend`, `showFooter`)
-- Enhanced `<luxtronik-pv-cockpit>` (`admin/webcomponents/luxtronik-pv-cockpit.js`, `.json`):
-    - Integrated the date-range popover (`showDateSelector`) into PV Gain & Share analytics, added a **Daylight Window & Autarky** progress bar (`showDaylightBar`), and added **Ø COP (PV vs. Grid)** and **CO₂ Savings** indicators (`showCopCo2Extras`)
-    - Replaced permanent `Warum?` and `Donut-Basis` notes with collapsible `(i)` icons, displayed `PV inaktiv` instead of `PV – (veraltet)` during night/inverter standby, renamed `PV-Mitnahme` to `Direkt-PV` with equal-width left-aligned legend chips aligned to the bottom KPI row, and added all 16 theme presets plus granular section toggles
 
 ## 🙌 Acknowledgements & History
 
