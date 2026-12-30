@@ -109,6 +109,14 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- **[Schreiben/Regelung geändert: Ja · Modbus V3.9x SHI]**
+- Added direct RAM-only V3.9x SHI states `Modbus_SHI.shi_heating_setpoint` (`10001`, 15–75 °C), `Modbus_SHI.shi_heating_offset` (`10002`, -20 to +20 K, strictly separate from permanent `Settings.02_Heating.heating_temperature`), and `Modbus_SHI.shi_dhw_setpoint` (`10006`, 30–75 °C) with `modbus_only` protection (never falling back to native TCP/EEPROM) and matching SHI block polling in `src/modbusManager.ts`
+- Refined `Modbus_SHI.shi_power_limit_mode` (`10040`) labels (`0` = Off, `1` = Soft limit, `2` = Hard limit) and scaled `Modbus_SHI.shi_power_limit_value` (`10041`) to `kW` with factor `10` (`0..30 kW`, raw `0..300`, 0.1 kW resolution)
+- Updated `admin/jsonConfig.json`, `io-package.json` native defaults, and `documentation/readme_de.md`
+
 ### 2.10.5 (2026-12-28)
 
 - **[Schreiben/Regelung geändert: Ja · Modbus V3.9x SHI & ZIP]**
