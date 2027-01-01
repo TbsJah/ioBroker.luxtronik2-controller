@@ -597,7 +597,7 @@ function buildMappingDrivenPanels(): { objectsPanel: JsonRecord; modbusPanel: Js
 				disabled: '!data.modbus_active',
 				hidden: '!data.modbus_active',
 				xs: 12,
-				sm: 6,
+				sm: 12,
 				md: 8,
 				lg: 8,
 				xl: 8,

@@ -109,6 +109,16 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- **[Lesen/Schreiben/Regelung/WebComponents geändert: Nein · Admin-UI & CI/Repochecker]**
+    - Resolved ioBroker repochecker errors and warnings (`E3027`, `E5509`, `W2004`, `W5507`, `W5611`):
+        - Replaced the dynamic `matrix.os` expression in `.github/workflows/test-and-release.yml` with a static OS array (`ubuntu-latest`, `windows-latest`, `macos-latest`)
+        - Fixed responsive grid sizing for `modbus_poll_enabled` (`src/scripts/generateConfig.ts`) and all `widget_history_*` controls in `admin/jsonConfig.json`
+        - Completed 11-language i18n labels for `widget_history_group` and `widget_history_mode` options in `admin/jsonConfig.json`
+        - Removed unpublished version `2.10.1` from `common.news` in `io-package.json`
+
 ### 2.10.6 (2026-12-30)
 
 - **[Schreiben/Regelung geändert: Ja · Modbus V3.9x SHI]**

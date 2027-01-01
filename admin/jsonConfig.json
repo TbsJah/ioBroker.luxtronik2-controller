@@ -319,7 +319,7 @@
 							"disabled": "!data.modbus_active",
 							"hidden": "!data.modbus_active",
 							"xs": 12,
-							"sm": 6,
+							"sm": 12,
 							"md": 8,
 							"lg": 8,
 							"xl": 8
@@ -3370,7 +3370,12 @@
 								"en": "Web Component History / Bucket Assignment",
 								"de": "History- & Bucket-Zuweisung für Webkomponenten"
 							},
-							"size": 3
+							"size": 3,
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
 						},
 						"widget_history_target": {
 							"type": "selectSendTo",
@@ -3384,7 +3389,10 @@
 								"de": "Zeigt alle installierten InfluxDB-/History-/SQL-Instanzen inkl. Bucket-Namen"
 							},
 							"xs": 12,
+							"sm": 12,
 							"md": 6,
+							"lg": 6,
+							"xl": 6,
 							"doNotSave": true
 						},
 						"widget_history_group": {
@@ -3394,28 +3402,64 @@
 								{
 									"label": {
 										"en": "Cycle Timeline (Takte verstehen)",
-										"de": "Takte verstehen (Takte, Energie, COP, Ø Außen)"
+										"de": "Takte verstehen (Takte, Energie, COP, Ø Außen)",
+										"ru": "Хронология циклов (циклы, энергия, COP, ср. нар. темп.)",
+										"pt": "Linha do tempo de ciclos (ciclos, energia, COP, temp. ext. média)",
+										"nl": "Cyclustijdlijn (cycli, energie, COP, gem. buitentemp.)",
+										"fr": "Chronologie des cycles (cycles, énergie, COP, temp. ext. moy.)",
+										"it": "Cronologia cicli (cicli, energia, COP, temp. est. media)",
+										"es": "Línea temporal de ciclos (ciclos, energía, COP, temp. ext. media)",
+										"pl": "Oś czasu cykli (cykle, energia, COP, śr. temp. zewn.)",
+										"uk": "Хронологія циклів (цикли, енергія, COP, сер. зовн. темп.)",
+										"zh-cn": "循环时间轴（循环、能耗、COP、平均室外温度）"
 									},
 									"value": "cycle_timeline"
 								},
 								{
 									"label": {
 										"en": "PV Cockpit (PV Gain & Share)",
-										"de": "PV sinnvoll nutzen (PV-Boost, Energie, Wärme)"
+										"de": "PV sinnvoll nutzen (PV-Boost, Energie, Wärme)",
+										"ru": "PV-кокпит (PV-усиление, энергия, тепло)",
+										"pt": "Painel PV (PV-Boost, energia, calor)",
+										"nl": "PV-cockpit (PV-boost, energie, warmte)",
+										"fr": "Cockpit PV (PV-Boost, énergie, chaleur)",
+										"it": "Cockpit FV (PV-Boost, energia, calore)",
+										"es": "Panel FV (PV-Boost, energía, calor)",
+										"pl": "Kokpit PV (PV-Boost, energia, ciepło)",
+										"uk": "PV-кокпіт (PV-підсилення, енергія, тепло)",
+										"zh-cn": "光伏驾驶舱（光伏增益与份额、能耗、热量）"
 									},
 									"value": "pv_cockpit"
 								},
 								{
 									"label": {
 										"en": "History Chart (Temperatures & Modes)",
-										"de": "Temperatur- & Modusverlauf (Kurven & Bänder)"
+										"de": "Temperatur- & Modusverlauf (Kurven & Bänder)",
+										"ru": "График истории (температуры и режимы)",
+										"pt": "Gráfico de histórico (temperaturas e modos)",
+										"nl": "Geschiedenisgrafiek (temperaturen en modi)",
+										"fr": "Graphique d'historique (températures et modes)",
+										"it": "Grafico storico (temperature e modalità)",
+										"es": "Gráfico de historial (temperaturas y modos)",
+										"pl": "Wykres historii (temperatury i tryby)",
+										"uk": "Графік історії (температури та режими)",
+										"zh-cn": "历史曲线图（温度与运行模式）"
 									},
 									"value": "history_chart"
 								},
 								{
 									"label": {
 										"en": "All Widgets",
-										"de": "Alle Widgets zusammen"
+										"de": "Alle Widgets zusammen",
+										"ru": "Все виджеты",
+										"pt": "Todos os widgets",
+										"nl": "Alle widgets",
+										"fr": "Tous les widgets",
+										"it": "Tutti i widget",
+										"es": "Todos los widgets",
+										"pl": "Wszystkie widżety",
+										"uk": "Усі віджети",
+										"zh-cn": "所有小组件"
 									},
 									"value": "all"
 								}
@@ -3425,7 +3469,10 @@
 								"de": "Widget-Datenpunktgruppe"
 							},
 							"xs": 12,
+							"sm": 12,
 							"md": 6,
+							"lg": 6,
+							"xl": 6,
 							"doNotSave": true
 						},
 						"widget_history_mode": {
@@ -3435,21 +3482,48 @@
 								{
 									"label": {
 										"en": "Move own points to target (keep foreign meters)",
-										"de": "Umziehen auf Ziel-Bucket (Fremd-Zähler schonen)"
+										"de": "Umziehen auf Ziel-Bucket (Fremd-Zähler schonen)",
+										"ru": "Перенести свои точки в целевой bucket (сохранить внешние счётчики)",
+										"pt": "Mover pontos próprios para o destino (manter medidores externos)",
+										"nl": "Eigen punten verplaatsen naar doel (externe meters behouden)",
+										"fr": "Déplacer les points propres vers la cible (conserver les compteurs externes)",
+										"it": "Sposta i propri punti sulla destinazione (mantieni i contatori esterni)",
+										"es": "Mover puntos propios al destino (conservar medidores externos)",
+										"pl": "Przenieś własne punkty do celu (zachowaj zewnętrzne liczniki)",
+										"uk": "Перенести власні точки до цілі (зберегти зовнішні лічильники)",
+										"zh-cn": "将自有数据点迁移至目标（保留外部电表）"
 									},
 									"value": "move"
 								},
 								{
 									"label": {
 										"en": "Enable additionally on target",
-										"de": "Zusätzlich auf Ziel-Bucket aktivieren"
+										"de": "Zusätzlich auf Ziel-Bucket aktivieren",
+										"ru": "Включить дополнительно на целевом bucket",
+										"pt": "Ativar adicionalmente no destino",
+										"nl": "Aanvullend activeren op doel",
+										"fr": "Activer en plus sur la cible",
+										"it": "Attiva aggiuntivamente sulla destinazione",
+										"es": "Activar adicionalmente en el destino",
+										"pl": "Włącz dodatkowo w celu",
+										"uk": "Увімкнути додатково на цільовому bucket",
+										"zh-cn": "在目标上额外启用"
 									},
 									"value": "add"
 								},
 								{
 									"label": {
 										"en": "Only configure points without logging",
-										"de": "Nur fehlende (ungeloggte) Punkte ergänzen"
+										"de": "Nur fehlende (ungeloggte) Punkte ergänzen",
+										"ru": "Настроить только точки без логирования",
+										"pt": "Configurar apenas pontos sem registo",
+										"nl": "Alleen punten zonder logging configureren",
+										"fr": "Configurer uniquement les points sans journalisation",
+										"it": "Configura solo i punti senza registrazione",
+										"es": "Configurar solo puntos sin registro",
+										"pl": "Konfiguruj tylko punkty bez logowania",
+										"uk": "Налаштувати лише точки без журналювання",
+										"zh-cn": "仅配置尚未记录的数据点"
 									},
 									"value": "missing_only"
 								}
@@ -3459,7 +3533,10 @@
 								"de": "Zuweisungsmodus"
 							},
 							"xs": 12,
+							"sm": 12,
 							"md": 6,
+							"lg": 6,
+							"xl": 6,
 							"doNotSave": true
 						},
 						"widget_history_include_solar": {
@@ -3470,7 +3547,10 @@
 								"de": "Auch PV-/Netz-Leistungssensoren loggen (für Direkt-PV im Donut)"
 							},
 							"xs": 12,
+							"sm": 12,
 							"md": 6,
+							"lg": 6,
+							"xl": 6,
 							"doNotSave": true
 						},
 						"widget_history_include_return_ext": {
@@ -3481,7 +3561,10 @@
 								"de": "Auch externen Rücklauf-Sensor loggen (temperature_return_ext)"
 							},
 							"xs": 12,
+							"sm": 12,
 							"md": 6,
+							"lg": 6,
+							"xl": 6,
 							"doNotSave": true
 						},
 						"widget_history_apply_btn": {
@@ -3495,7 +3578,10 @@
 							"variant": "contained",
 							"useNative": false,
 							"xs": 12,
-							"md": 6
+							"sm": 12,
+							"md": 6,
+							"lg": 6,
+							"xl": 6
 						}
 					}
 				},
