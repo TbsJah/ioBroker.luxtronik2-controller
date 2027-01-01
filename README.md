@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.10.7 (2027-01-01)
 
 - **[Lesen/Schreiben/Regelung/WebComponents geändert: Nein · Admin-UI & CI/Repochecker]**
     - Resolved ioBroker repochecker errors and warnings (`E3027`, `E5509`, `W2004`, `W5507`, `W5611`):
@@ -150,10 +149,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Replaced `Sensor veraltet` on the battery tile with a neutral `0 W · Standby (ruhend)` display when the battery rests at `0 W` or enters night standby without timestamp updates
     - Enhanced **Direct-PV** calculation with multi-point interval sampling, separate grid import OID support (`pv_grid_import_dp`), multi-bucket history merging across enabled instances, and automatic cold-start grid sign calibration against `pv_status_json.surplus.netGridW`
     - Hardened PV analytics loading with `try/catch/finally` error handling and added sensor point counts, detected grid polarity, and peak power values to the collapsible `(i)` info line
-
-### 2.10.2 (2026-12-27)
-
-- update workflow
 
 ## 🙌 Acknowledgements & History
 

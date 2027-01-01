@@ -23,6 +23,10 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.10.2 (2026-12-27)
+
+- update workflow
+
 ## 2.10.1 (2026-12-27)
 
 - Added widget-specific History / InfluxDB Bucket configurator (`src/widgetHistoryManager.ts`, `src/main.ts`, `admin/jsonConfig.json`):
