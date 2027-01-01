@@ -166,7 +166,7 @@ This project builds upon the pioneering work of open-source developers in the Lu
 
 MIT License
 
-Copyright (c) 2026 TbsJah <github.tbsjah@googlemail.com>
+Copyright (c) 2026-2027 TbsJah <github.tbsjah@googlemail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
