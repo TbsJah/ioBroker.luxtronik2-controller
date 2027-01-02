@@ -23,6 +23,14 @@
 ### 0.1.0 (2026-07-09)
 
 - initial release
+## 2.10.3 (2026-12-27)
+
+- Improved `<luxtronik-pv-cockpit>` (`admin/webcomponents/luxtronik-pv-cockpit.js`):
+    - Split **PV-Boosts** duration into **Aktiv** (actual compressor runtime during boost) and **Passiv** (boost active while compressor is idle/saturated) with a detailed hover breakdown
+    - Replaced `Sensor veraltet` on the battery tile with a neutral `0 W · Standby (ruhend)` display when the battery rests at `0 W` or enters night standby without timestamp updates
+    - Enhanced **Direct-PV** calculation with multi-point interval sampling, separate grid import OID support (`pv_grid_import_dp`), multi-bucket history merging across enabled instances, and automatic cold-start grid sign calibration against `pv_status_json.surplus.netGridW`
+    - Hardened PV analytics loading with `try/catch/finally` error handling and added sensor point counts, detected grid polarity, and peak power values to the collapsible `(i)` info line
+
 ## 2.10.2 (2026-12-27)
 
 - update workflow

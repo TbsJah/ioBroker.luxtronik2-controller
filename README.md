@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.11.0 (2027-01-02)
 
 - **[Schreiben/Regelung geändert: Ja · Modbus SHI & EEPROM-Schutz]**
     - Added optional read-only V3.9x SHI Input registers (FC04, opt-in, default off) under `Modbus_SHI.*` (implements #152):
@@ -152,14 +151,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
     - Added live tiles for outside, supply, return, hot water, electrical power, and an optional 6th tile (`Live-COP`, `Wärmeleistung`, or `Spreizung`) plus dot-coded status rows (`Betriebszustand`, `Verdichter`, `Warmwasser-Soll`, and optional `Rücklauf-Soll`, `Adapter-Eingriff`, `Zirkulation`)
     - Added lifetime energy totals for thermal energy, electrical energy, calculated SPF (`Arbeitszahl`), compressor hours, compressor starts, and auxiliary heater hours (`ZWE1 + ZWE2`) with optional custom total-counter OIDs (`thermalTotalOid`, `energyTotalOid`)
     - Moved `"Warum?"` diagnostics and sensor age into a collapsible `(i)` info toggle (`showInfoButton`), made quick action buttons opt-in (`showActions`, default `false`), and added responsive `layoutMode` plus granular per-tile/per-row visibility settings
-
-### 2.10.3 (2026-12-27)
-
-- Improved `<luxtronik-pv-cockpit>` (`admin/webcomponents/luxtronik-pv-cockpit.js`):
-    - Split **PV-Boosts** duration into **Aktiv** (actual compressor runtime during boost) and **Passiv** (boost active while compressor is idle/saturated) with a detailed hover breakdown
-    - Replaced `Sensor veraltet` on the battery tile with a neutral `0 W · Standby (ruhend)` display when the battery rests at `0 W` or enters night standby without timestamp updates
-    - Enhanced **Direct-PV** calculation with multi-point interval sampling, separate grid import OID support (`pv_grid_import_dp`), multi-bucket history merging across enabled instances, and automatic cold-start grid sign calibration against `pv_status_json.surplus.netGridW`
-    - Hardened PV analytics loading with `try/catch/finally` error handling and added sensor point counts, detected grid polarity, and peak power values to the collapsible `(i)` info line
 
 ## 🙌 Acknowledgements & History
 
