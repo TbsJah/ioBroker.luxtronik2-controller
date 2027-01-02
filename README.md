@@ -109,6 +109,12 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- **[Schreiben/Regelung geändert: nein ]**
+    - Fixed Wamwasser (Warmwasser)
+
 ### 2.11.0 (2027-01-02)
 
 - **[Schreiben/Regelung geändert: Ja · Modbus SHI & EEPROM-Schutz]**
