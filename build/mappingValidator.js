@@ -216,7 +216,29 @@ function validateSingleEntry(sourceName, key, def, trackers, issues) {
     });
   }
   if (def.modbus) {
-    const regKey = `${def.modbus.type}:${def.modbus.register}`;
+    const resolvedProto = (0, import_stateMapping.resolveModbusProtocolSupport)(def);
+    const isDirectShiInput = def.modbus.shiType === "input" && (def.modbus.register >= 1e4 || resolvedProto === "shi_only");
+    if (isDirectShiInput && def.write === true) {
+      issues.push({
+        severity: "error",
+        category: "dangerous_write_path",
+        code: "MODBUS_PROTOCOL_MISMATCH",
+        key,
+        message: `[${sourceName}] State '${key}' maps to read-only SHI input register ${def.modbus.shiRegister ?? def.modbus.register} (FC04) but sets write=true.`
+      });
+    }
+    if (def.modbus.shiBitMask !== void 0 && (!Number.isInteger(def.modbus.shiBitMask) || def.modbus.shiBitMask <= 0 || def.modbus.shiBitMask > 65535)) {
+      issues.push({
+        severity: "error",
+        category: "schema_error",
+        code: "MODBUS_PROTOCOL_MISMATCH",
+        key,
+        message: `[${sourceName}] State '${key}' defines invalid shiBitMask (${String(def.modbus.shiBitMask)}; expected integer 1..65535).`
+      });
+    }
+    const bitSuffix = def.modbus.shiBitMask !== void 0 ? `:bit${def.modbus.shiBitMask}` : "";
+    const effectiveRegType = def.modbus.register >= 1e4 && def.modbus.shiType ? def.modbus.shiType : def.modbus.type;
+    const regKey = `${effectiveRegType}:${def.modbus.register}${bitSuffix}`;
     const prevReg = seenModbusRegs.get(regKey);
     if (prevReg) {
       issues.push({
@@ -230,8 +252,10 @@ function validateSingleEntry(sourceName, key, def, trackers, issues) {
       seenModbusRegs.set(regKey, { key, source: sourceName });
     }
     if (def.modbus.configKey) {
+      const effectiveShiType = def.modbus.shiType ?? def.modbus.type;
       const prevCfg = seenModbusConfigKeys.get(def.modbus.configKey);
-      if (prevCfg) {
+      const isDerivedBitOnSameRegister = def.modbus.shiBitMask !== void 0 && prevCfg !== void 0 && prevCfg.register === def.modbus.register && prevCfg.shiType === effectiveShiType;
+      if (prevCfg && !isDerivedBitOnSameRegister) {
         issues.push({
           severity: "warn",
           category: "intentional_alias",
@@ -239,12 +263,17 @@ function validateSingleEntry(sourceName, key, def, trackers, issues) {
           key,
           message: `[${sourceName}] Duplicate Modbus configKey '${def.modbus.configKey}' on '${key}' (also used by '${prevCfg.key}' in ${prevCfg.source}).`
         });
-      } else {
-        seenModbusConfigKeys.set(def.modbus.configKey, { key, source: sourceName });
+      } else if (!prevCfg) {
+        seenModbusConfigKeys.set(def.modbus.configKey, {
+          key,
+          source: sourceName,
+          register: def.modbus.register,
+          shiType: effectiveShiType
+        });
       }
     }
     if (def.modbus.shiRegister !== void 0) {
-      const shiKey = `shi:${def.modbus.shiType ?? def.modbus.type}:${def.modbus.shiRegister}`;
+      const shiKey = `shi:${def.modbus.shiType ?? def.modbus.type}:${def.modbus.shiRegister}${bitSuffix}`;
       const prevShi = seenModbusRegs.get(shiKey);
       if (prevShi) {
         issues.push({
@@ -267,7 +296,6 @@ function validateSingleEntry(sourceName, key, def, trackers, issues) {
         message: `[${sourceName}] Modbus mapping on '${key}' omits explicit protocolSupport ('legacy_only' | 'shi_only' | 'legacy_and_shi').`
       });
     }
-    const resolvedProto = (0, import_stateMapping.resolveModbusProtocolSupport)(def);
     if (resolvedProto === "shi_only" && def.modbus.shiRegister === void 0 && def.modbus.register < 1e4 || resolvedProto === "legacy_and_shi" && def.modbus.shiRegister === void 0 || def.modbus.shiModeRegister !== void 0 && def.modbus.shiModeValue === void 0) {
       issues.push({
         severity: "error",

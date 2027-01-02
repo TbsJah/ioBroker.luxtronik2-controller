@@ -21,11 +21,11 @@ export type StateWritePersistence =
 export interface ModbusRegisterDefinition {
 	/** Registertyp im klassischen Modbus-Protokoll */
 	type: 'holding' | 'coil';
-	/** Klassisches Register (0..23) */
+	/** Klassisches Register (0..23) oder direkte V3.9x SHI-Adresse (`10000+`) */
 	register: number;
 	/** Neues V3.9x SHI-Register (10000+) */
 	shiRegister?: number;
-	/** Typ im SHI-Protokoll (Standard: `'holding'`, für Messwerte `'input'`) */
+	/** Typ im SHI-Protokoll (Standard: `'holding'`, für reine Lese-/Messwerte `'input'`) */
 	shiType?: 'holding' | 'input';
 	/** Optionales SHI-Mode-Register, das beim Schreiben mitgeschaltet werden muss (z. B. `10000` oder `10005`) */
 	shiModeRegister?: number;
@@ -33,6 +33,12 @@ export interface ModbusRegisterDefinition {
 	shiModeValue?: number;
 	/** Setzt `shiModeRegister` wieder auf `0` (`no influence`), sobald der geschriebene Wert `0` ist */
 	shiResetModeOnZero?: boolean;
+	/** Optionale Bitmaske für abgeleitete Boolean-States aus einem SHI-Statusregister (z. B. Input `10000`: 1, 2, 4, 8, 16) */
+	shiBitMask?: number;
+	/** Markiert vorzeichenlose 16-Bit-Register (`UINT16`, `0..65535`) */
+	isUnsigned?: boolean;
+	/** Markiert 32-Bit-Doppelregister (2 × 16 Bit, z. B. Kühlenergie `10316`/`10317` und `10326`/`10327`) */
+	is32Bit?: boolean;
 	/** Konfigurationsschlüssel in `adapter.config` zur Aktivierung dieses Registers */
 	configKey: string;
 	/** Explizite Protokollunterstützung (`legacy_only`, `shi_only` oder `legacy_and_shi`) */
@@ -508,6 +514,9 @@ export function resolveWriteChannelContract(key: string): StateWriteChannelContr
 
 	if (capability === 'modbus_only' && def.modbus) {
 		const protocolSupport = resolveModbusProtocolSupport(def);
+		if (def.modbus.shiType === 'input' && (def.modbus.register >= 10000 || protocolSupport === 'shi_only')) {
+			return { kind: 'read_only' };
+		}
 		return {
 			kind: 'modbus_only',
 			modbus: def.modbus,
@@ -539,15 +548,21 @@ export function resolveWriteChannelContract(key: string): StateWriteChannelContr
  * und den tatsächlich verfügbaren Hardwarekanälen schreibbar ist.
  *
  * @param key - Datenpunkt-Schlüssel im `STATE_MAPPING`.
- * @param ctx - Laufzeitkontext (Betriebsmodus, Modbus-Verfügbarkeit, SHI-Modus).
+ * @param ctx - Laufzeitkontext (Betriebsmodus, Modbus-Verfügbarkeit, SHI-Modus, EEPROM-Schreibsperre).
  * @param ctx.operationMode - Aktiver Betriebsmodus (`readonly`, `simulation`, `native`, `modbus`).
  * @param ctx.modbusAvailable - Ob Modbus TCP aktiv und erreichbar ist.
  * @param ctx.modbusShiActive - Ob der Controller das V3.9x SHI-Protokoll nutzt.
+ * @param ctx.modbusNoEepromWrites - Ob native TCP-/EEPROM-Schreibbefehle (CMD 3002) gesperrt sind.
  * @returns true, wenn ein unterstützter Schreibkanal verfügbar ist.
  */
 export function isUiWritableForChannel(
 	key: string,
-	ctx: { operationMode: string; modbusAvailable: boolean; modbusShiActive?: boolean },
+	ctx: {
+		operationMode: string;
+		modbusAvailable: boolean;
+		modbusShiActive?: boolean;
+		modbusNoEepromWrites?: boolean;
+	},
 ): boolean {
 	const contract = resolveWriteChannelContract(key);
 	if (contract.kind === 'read_only') {
@@ -559,14 +574,26 @@ export function isUiWritableForChannel(
 	if (contract.kind === 'virtual_action') {
 		return true;
 	}
-	if (contract.kind === 'modbus_only') {
+	const isModbusProtocolMatch = (support: ModbusProtocolSupport, shiType?: 'holding' | 'input'): boolean => {
 		if (!ctx.modbusAvailable) {
 			return false;
 		}
 		if (ctx.modbusShiActive) {
-			return contract.protocolSupport === 'shi_only' || contract.protocolSupport === 'legacy_and_shi';
+			if (shiType === 'input') {
+				return false;
+			}
+			return support === 'shi_only' || support === 'legacy_and_shi';
 		}
-		return contract.protocolSupport === 'legacy_only' || contract.protocolSupport === 'legacy_and_shi';
+		return support === 'legacy_only' || support === 'legacy_and_shi';
+	};
+	if (contract.kind === 'modbus_only') {
+		return isModbusProtocolMatch(contract.protocolSupport, contract.modbus.shiType);
+	}
+	if (ctx.operationMode === 'modbus' && ctx.modbusNoEepromWrites === true) {
+		if (contract.kind === 'native_only') {
+			return false;
+		}
+		return isModbusProtocolMatch(contract.protocolSupport, contract.modbus.shiType);
 	}
 	return true;
 }

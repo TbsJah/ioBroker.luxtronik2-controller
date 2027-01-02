@@ -34,6 +34,7 @@ __export(rawFunctions_exports, {
   getRawParamsCacheMeta: () => getRawParamsCacheMeta,
   invalidateRawParamsCache: () => invalidateRawParamsCache,
   isAllowedNativeWriteParameter: () => isAllowedNativeWriteParameter,
+  isModbusOnlyNoEepromMode: () => isModbusOnlyNoEepromMode,
   markRawParamsSnapshot: () => markRawParamsSnapshot,
   queueWrite: () => queueWrite,
   readAllRaw: () => readAllRaw,
@@ -236,6 +237,34 @@ function getRawParamsCacheMeta(adapter, nowMs = Date.now()) {
 function invalidateRawParamsCache(adapter) {
   rawParamCacheMetaByAdapter.delete(adapter);
 }
+function isModbusOnlyNoEepromMode(adapter) {
+  const cfg = adapter.config;
+  if (cfg.modbus_no_eeprom_writes !== true) {
+    return false;
+  }
+  if (cfg.operation_mode === "modbus") {
+    return cfg.modbus_active !== false;
+  }
+  return cfg.operation_mode === void 0 && cfg.modbus_active === true;
+}
+async function assertNativeEepromWriteAllowed(adapter, paramId, value) {
+  if (!isModbusOnlyNoEepromMode(adapter)) {
+    return;
+  }
+  const isDe = adapter.config.language === "de";
+  const msg = `[MODBUS-ONLY] Native TCP/EEPROM write to P${paramId} (value=${value}) blocked: option 'modbus_no_eeprom_writes' is enabled (no EEPROM writes allowed).`;
+  (0, import_logger.writeLog)(msg, "warn", adapter);
+  await (0, import_decisionLogger.recordDecision)(adapter, {
+    rule: "TCP",
+    outcome: "blocked",
+    channel: "none",
+    target: `P${paramId}`,
+    requestedValue: value,
+    confirmedValue: null,
+    summary: isDe ? `Nativer TCP-/EEPROM-Schreibbefehl auf P${paramId} (${value}) blockiert: Option \u201ENur Modbus (ohne EEPROM-Eingriff)\u201C ist aktiv.` : `Native TCP/EEPROM write to P${paramId} (${value}) blocked: option 'modbus_no_eeprom_writes' is enabled.`
+  });
+  throw new Error(msg);
+}
 function getAllowedNativeWriteIds() {
   return ALLOWED_STATIC_NATIVE_WRITE_IDS;
 }
@@ -364,6 +393,7 @@ async function writePumpSafe(adapter, cmd, val) {
     });
     return;
   }
+  await assertNativeEepromWriteAllowed(adapter, paramId, value);
   const cacheMeta = getRawParamsCacheMeta(adapter);
   if (adapter.currentRawParams && adapter.currentRawParams[paramId] === value) {
     if (cacheMeta && cacheMeta.fresh) {
@@ -542,6 +572,7 @@ async function writeRawParameter(adapter, paramId, value) {
     });
     return;
   }
+  await assertNativeEepromWriteAllowed(adapter, validated.paramId, validated.value);
   await assertWriteAllowedByFirmware(adapter, validated.paramId);
   return enqueueTcpOperation(
     adapter,
@@ -676,6 +707,7 @@ async function queueWrite(adapter, cmd, val) {
     });
     return;
   }
+  await assertNativeEepromWriteAllowed(adapter, paramId, value);
   await assertWriteAllowedByFirmware(adapter, paramId);
   return new Promise((resolve, reject) => {
     if (shuttingDownAdapters.has(adapter)) {
@@ -750,6 +782,7 @@ async function processQueue(adapter) {
   getRawParamsCacheMeta,
   invalidateRawParamsCache,
   isAllowedNativeWriteParameter,
+  isModbusOnlyNoEepromMode,
   markRawParamsSnapshot,
   queueWrite,
   readAllRaw,

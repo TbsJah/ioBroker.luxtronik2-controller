@@ -256,8 +256,8 @@
 						"modbusInfo": {
 							"type": "staticText",
 							"text": {
-								"en": "<b>Hybrid Mode: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Use Modbus TCP to write volatile setpoints directly into RAM without wearing EEPROM flash memory. Sensor data continues to be read via native port 8889. Direct V3.9x SHI registers (<code>Modbus_SHI.*</code>) are passed through 1:1 without hidden side writes, and physical output <code>ZIPout</code> stays strictly separate from SHI ZIP request <code>10070</code>. <b>Safety:</b> Modbus-only actions (e.g. <code>error_reset</code> Coil 0) never fall back to native TCP; multi-register SHI writes roll back automatically on partial errors and report recovery status in <code>Information.12_SystemInfo.modbus_status_json</code>.",
-								"de": "<b>Hybrid-Modus: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Nutze Modbus TCP, um flüchtige Sollwerte direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher zu belasten. Sensordaten werden weiterhin über den nativen Port 8889 gelesen. Direkte V3.9x-SHI-Register (<code>Modbus_SHI.*</code>) werden 1:1 ohne versteckte Zusatz-Schreibvorgänge durchgereicht, und der echte Ausgang <code>ZIPout</code> bleibt strikt von der SHI-ZIP-Anforderung <code>10070</code> getrennt. <b>Sicherheit:</b> Reine Modbus-Aktionen (z. B. <code>error_reset</code> Coil 0) fallen niemals auf natives TCP zurück; mehrstufige SHI-Writes führen bei Teilfehlern automatisch ein Rollback aus und melden den Recovery-Status in <code>Information.12_SystemInfo.modbus_status_json</code>."
+								"en": "<b>Hybrid Mode: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Use Modbus TCP to write volatile setpoints directly into RAM without wearing EEPROM flash memory. Sensor data continues to be read via native port 8889. Direct V3.9x SHI registers (<code>Modbus_SHI.*</code>) cover both RAM Holding writes (heating, DHW, MK1 cooling, power limit, blocks, ZIP/extra DHW) and read-only SHI Input registers (minimum power <code>10302</code>, VD/ZWE status bits <code>10000</code>, cooling status, MK1 flow temperatures, and 32-bit cooling energy). <b>Safety:</b> Enable <i>Modbus writes only (no EEPROM writes)</i> below to strictly block all native TCP/EEPROM writes (CMD 3002 on port 8889) while keeping native sensor reads active. Multi-register SHI writes roll back automatically on partial errors and report recovery status in <code>Information.12_SystemInfo.modbus_status_json</code>.",
+								"de": "<b>Hybrid-Modus: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Nutze Modbus TCP, um flüchtige Sollwerte direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher zu belasten. Sensordaten werden weiterhin über den nativen Port 8889 gelesen. Direkte V3.9x-SHI-Register (<code>Modbus_SHI.*</code>) umfassen sowohl RAM-Holding-Vorgaben (Heizen, Warmwasser, Kühlen MK1, Leistungsbegrenzung, Sperren, ZIP/Extra-WW) als auch reine SHI-Input-Register (Mindestleistung <code>10302</code>, VD-/ZWE-Status-Bits <code>10000</code>, Kühlstatus, MK1-Temperaturen und 32-Bit-Kühlenergie). <b>Sicherheit:</b> Mit der Option <i>Nur Modbus-Schreibzugriffe (ohne EEPROM-Eingriff)</i> bleiben native Lesezugriffe über Port 8889 voll aktiv, während sämtliche nativen EEPROM-Schreibbefehle (CMD 3002) strikt blockiert werden. Mehrstufige SHI-Writes führen bei Teilfehlern automatisch ein Rollback aus und melden den Recovery-Status in <code>Information.12_SystemInfo.modbus_status_json</code>."
 							},
 							"style": {
 								"marginBottom": "14px",
@@ -324,11 +324,30 @@
 							"lg": 8,
 							"xl": 8
 						},
+						"modbus_no_eeprom_writes": {
+							"type": "checkbox",
+							"label": {
+								"en": "Modbus writes only — strictly block all native TCP/EEPROM writes (Port 8889 / CMD 3002)",
+								"de": "Nur Modbus-Schreibzugriffe — keine EEPROM-Eingriffe über Port 8889 (CMD 3002 blockieren)"
+							},
+							"help": {
+								"en": "Native port 8889 remains active for reading all sensors and parameters, while ALL native TCP/EEPROM writes (CMD 3002) are strictly blocked without fallback. Only volatile Modbus TCP RAM writes (including Modbus_SHI.*) are permitted.",
+								"de": "Der native Port 8889 bleibt zum Lesen aller Sensoren und Parameter aktiv, aber SÄMTLICHE nativen TCP-/EEPROM-Schreibbefehle (CMD 3002) werden ohne Rückfall strikt blockiert. Es sind ausschließlich flüchtige Modbus-TCP-Schreibzugriffe im RAM (inkl. Modbus_SHI.*) zulässig."
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.modbus_active",
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
 						"modbusExpertHint": {
 							"type": "staticText",
 							"text": {
-								"en": "Enable Expert Mode above to customize Modbus port and individual Holding, V3.9x SHI, and Coil registers.",
-								"de": "Aktiviere oben den Expertenmodus, um den Modbus-Port sowie einzelne Holding-, V3.9x-SHI- und Coil-Register anzupassen."
+								"en": "Enable Expert Mode above to customize Modbus port and individual Holding, V3.9x SHI (Holding & Input), and Coil registers.",
+								"de": "Aktiviere oben den Expertenmodus, um den Modbus-Port sowie einzelne Holding-, V3.9x-SHI- (Holding & Input) und Coil-Register anzupassen."
 							},
 							"hidden": "!data.modbus_active || data.expert_mode",
 							"xs": 12,
@@ -534,8 +553,8 @@
 						"headerModbusShi": {
 							"type": "header",
 							"text": {
-								"en": "V3.9x Smart Home Interface (SHI) – Direct RAM Registers (10000+, 1:1 Pass-Through)",
-								"de": "V3.9x Smart Home Interface (SHI) – Direkte RAM-Register (10000+, 1:1 Durchreichen)"
+								"en": "V3.9x Smart Home Interface (SHI) – Direct RAM Holding Registers (10000+, 1:1 Pass-Through)",
+								"de": "V3.9x Smart Home Interface (SHI) – Direkte RAM-Holding-Register (10000+, 1:1 Durchreichen)"
 							},
 							"size": 4,
 							"hidden": "!data.expert_mode",
@@ -625,6 +644,51 @@
 							"label": {
 								"en": "SHI DHW offset (10007) · RAM",
 								"de": "SHI Warmwasser-Offset (10007) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10015": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling mode MK1 (10015) · RAM",
+								"de": "SHI Modus Kühlen MK1 (10015) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10016": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling flow setpoint MK1 (10016) · RAM",
+								"de": "SHI Vorlauf-Sollwert Kühlen MK1 (10016) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_10017": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling flow offset MK1 (10017) · RAM",
+								"de": "SHI Vorlauf-Offset Kühlen MK1 (10017) · RAM"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -760,6 +824,199 @@
 							"label": {
 								"en": "SHI Extra hot water (10071) · RAM",
 								"de": "SHI Extra-Warmwasser (10071) · RAM"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"divider_modbus_shi_inputs": {
+							"type": "divider",
+							"color": "primary",
+							"hidden": "!data.expert_mode",
+							"style": {
+								"marginBottom": "15px",
+								"marginTop": "15px"
+							},
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"headerModbusShiInputs": {
+							"type": "header",
+							"text": {
+								"en": "V3.9x Smart Home Interface (SHI) – Input Registers (FC04, Read-Only: Min. Power, Status Bits & Cooling)",
+								"de": "V3.9x Smart Home Interface (SHI) – Input-Register (FC04, nur lesen: Mindestleistung, Status-Bits & Kühlung)"
+							},
+							"size": 4,
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 12,
+							"md": 12,
+							"lg": 12,
+							"xl": 12
+						},
+						"sync_modbus_shi_input_10302": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Minimum electrical power (Input 10302) · Read-only",
+								"de": "SHI Minimale elektrische Leistung (Input 10302) · Nur lesen"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_input_10000": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Status bits VD1/VD2/ZWE1-3 (Input 10000) · Read-only",
+								"de": "SHI Status-Bits VD1/VD2/ZWE1-3 (Input 10000) · Nur lesen"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_input_10006": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling status (Input 10006) · Read-only",
+								"de": "SHI Status Kühlung (Input 10006) · Nur lesen"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_input_10205": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling configured (Input 10205) · Read-only",
+								"de": "SHI Kühlung konfiguriert (Input 10205) · Nur lesen"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_input_10207": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling release met (Input 10207) · Read-only",
+								"de": "SHI Kühlfreigabe erfüllt (Input 10207) · Nur lesen"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_input_10140": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling MK1 flow actual (Input 10140) · Read-only",
+								"de": "SHI Kühlen MK1 Vorlauf Ist (Input 10140) · Nur lesen"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_input_10141": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling MK1 flow target (Input 10141) · Read-only",
+								"de": "SHI Kühlen MK1 Vorlauf Soll (Input 10141) · Nur lesen"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_input_10142": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling MK1 flow minimum (Input 10142) · Read-only",
+								"de": "SHI Kühlen MK1 Vorlauf Minimum (Input 10142) · Nur lesen"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_input_10143": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling MK1 flow maximum (Input 10143) · Read-only",
+								"de": "SHI Kühlen MK1 Vorlauf Maximum (Input 10143) · Nur lesen"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_input_10316": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling electrical energy (Input 10316, INT32) · Read-only",
+								"de": "SHI Elektrische Energie Kühlen (Input 10316, INT32) · Nur lesen"
+							},
+							"default": false,
+							"disabled": "!data.modbus_active",
+							"hidden": "!data.expert_mode",
+							"xs": 12,
+							"sm": 6,
+							"md": 4,
+							"lg": 3,
+							"xl": 3
+						},
+						"sync_modbus_shi_input_10326": {
+							"type": "checkbox",
+							"label": {
+								"en": "SHI Cooling thermal energy (Input 10326, INT32) · Read-only",
+								"de": "SHI Thermische Energie Kühlen (Input 10326, INT32) · Nur lesen"
 							},
 							"default": false,
 							"disabled": "!data.modbus_active",
@@ -8974,6 +9231,48 @@
 									"lg": 3,
 									"xl": 3
 								},
+								"sync_shi_cooling_mk1_mode": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling mode MK1 (10015)",
+										"de": "SHI Modus Kühlen MK1 (10015)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_mk1_setpoint": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling flow setpoint MK1 (10016)",
+										"de": "SHI Vorlauf-Sollwert Kühlen MK1 (10016)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_mk1_offset": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling flow offset MK1 (10017)",
+										"de": "SHI Vorlauf-Offset Kühlen MK1 (10017)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
 								"sync_shi_power_limit_mode": {
 									"type": "checkbox",
 									"label": {
@@ -9091,6 +9390,230 @@
 									"label": {
 										"en": "SHI Extra hot water (10071)",
 										"de": "SHI Extra-Warmwasser (10071)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_min_power_el": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Minimum electrical power (Input 10302)",
+										"de": "SHI Minimale elektrische Leistung (Input 10302)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_status_bits": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Status bits VD1/VD2/ZWE1-3 (Input 10000)",
+										"de": "SHI Status-Bits VD1/VD2/ZWE1-3 (Input 10000)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_status_vd1": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Status: Compressor 1 active (Input 10000 Bit 0)",
+										"de": "SHI Status: Verdichter 1 aktiv (Input 10000 Bit 0)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_status_vd2": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Status: Compressor 2 active (Input 10000 Bit 1)",
+										"de": "SHI Status: Verdichter 2 aktiv (Input 10000 Bit 1)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_status_zwe1": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Status: Backup heater ZWE1 active (Input 10000 Bit 2)",
+										"de": "SHI Status: Heizstab ZWE1 aktiv (Input 10000 Bit 2)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_status_zwe2": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Status: Backup heater ZWE2 active (Input 10000 Bit 3)",
+										"de": "SHI Status: Heizstab ZWE2 aktiv (Input 10000 Bit 3)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_status_zwe3": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Status: Backup heater ZWE3 active (Input 10000 Bit 4)",
+										"de": "SHI Status: Heizstab ZWE3 aktiv (Input 10000 Bit 4)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_status": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling status (Input 10006)",
+										"de": "SHI Status Kühlung (Input 10006)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_configured": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling configured (Input 10205)",
+										"de": "SHI Kühlung konfiguriert (Input 10205)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_release": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling release met (Input 10207)",
+										"de": "SHI Kühlfreigabe erfüllt (Input 10207)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_mk1_flow_actual": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling MK1 flow actual (Input 10140)",
+										"de": "SHI Kühlen MK1 Vorlauf Ist (Input 10140)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_mk1_flow_target": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling MK1 flow target (Input 10141)",
+										"de": "SHI Kühlen MK1 Vorlauf Soll (Input 10141)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_mk1_flow_min": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling MK1 flow minimum (Input 10142)",
+										"de": "SHI Kühlen MK1 Vorlauf Minimum (Input 10142)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_mk1_flow_max": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling MK1 flow maximum (Input 10143)",
+										"de": "SHI Kühlen MK1 Vorlauf Maximum (Input 10143)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_energy_el": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling electrical energy (Input 10316, INT32)",
+										"de": "SHI Elektrische Energie Kühlen (Input 10316, INT32)"
+									},
+									"default": true,
+									"disabled": "!data.sync_category_modbus_shi",
+									"xs": 12,
+									"sm": 6,
+									"md": 3,
+									"lg": 3,
+									"xl": 3
+								},
+								"sync_shi_cooling_energy_thermal": {
+									"type": "checkbox",
+									"label": {
+										"en": "SHI Cooling thermal energy (Input 10326, INT32)",
+										"de": "SHI Thermische Energie Kühlen (Input 10326, INT32)"
 									},
 									"default": true,
 									"disabled": "!data.sync_category_modbus_shi",

@@ -23,8 +23,10 @@ export interface ModbusReadResult {
 	holdings: number[];
 	/** Ausgelesene Coils/Status-Bits gemappt auf den klassischen Index (`0..13`) */
 	coils: boolean[];
-	/** Direkt ausgelesene V3.9x SHI-Holding-Register (`10000+`), nach Registeradresse indiziert */
+	/** Direkt ausgelesene V3.9x SHI-Holding-Register (`10000+`, FC03), nach Registeradresse indiziert */
 	shiHoldings?: Record<number, number>;
+	/** Direkt ausgelesene V3.9x SHI-Input-Register (`10000+`, FC04), getrennt von Holdings (z. B. `10000`/`10006`) */
+	shiInputs?: Record<number, number>;
 }
 
 /** Strukturierter Recovery-Zustand bei fehlgeschlagener oder unbestätigter Mehrregister-SHI-Transaktion (B03). */
@@ -126,6 +128,64 @@ function toSignedInt16(raw: number): number {
 }
 
 /**
+ * Prüft, ob ein vorzeichenbehafteter 16-Bit-SHI-Rohwert (`INT16`) den Sentinel „nicht verfügbar“ (`0x7FFF`) darstellt.
+ * `0xFFFF` bleibt zulässig, da es im Zweierkomplement `-1` (z. B. `-0,1 °C` / `-0,1 K`) entspricht.
+ *
+ * @param raw - Roher 16-Bit-Registerwert (`0..65535`).
+ * @returns true, falls kein gültiger Messwert vorliegt.
+ */
+function isShiUnavailableSigned16(raw: number | undefined): boolean {
+	return typeof raw !== 'number' || raw === 0x7fff;
+}
+
+/**
+ * Prüft, ob ein vorzeichenloser 16-Bit-SHI-Rohwert (`UINT16` / Bitmaske) den Sentinel „nicht verfügbar“ (`0x7FFF` / `0xFFFF`) darstellt.
+ *
+ * @param raw - Roher 16-Bit-Registerwert (`0..65535`).
+ * @returns true, falls kein gültiger Wert vorliegt.
+ */
+function isShiUnavailableUnsigned16(raw: number | undefined): boolean {
+	return typeof raw !== 'number' || raw === 0x7fff || raw === 0xffff;
+}
+
+/**
+ * Dekodiert zwei aufeinanderfolgende 16-Bit-SHI-Register (Big-Endian: High-Word zuerst) als vorzeichenbehafteten `INT32`-Wert.
+ * Filtert bekannte „kein Wert“-Sentinels (`0x7FFFFFFF`, `0x7FFF/0x7FFF`, `0xFFFF/0xFFFF`, `0x8000/0x0000`)
+ * sowie optional negative Werte (z. B. für Energiezähler) sauber heraus.
+ *
+ * @param highWord - Erstes 16-Bit-Register (Basisadresse).
+ * @param lowWord - Zweites 16-Bit-Register (Basisadresse + 1).
+ * @param nonNegativeOnly - Optional: lehnt negative Werte ab (Standard: `false`).
+ * @returns Dekodierter `INT32`-Wert oder `null` bei ungültigem/nicht verfügbarem Wert.
+ */
+export function decodeShiInt32(
+	highWord: number | undefined,
+	lowWord: number | undefined,
+	nonNegativeOnly = false,
+): number | null {
+	if (typeof highWord !== 'number' || typeof lowWord !== 'number') {
+		return null;
+	}
+	const hi = highWord & 0xffff;
+	const lo = lowWord & 0xffff;
+
+	if (
+		(hi === 0x7fff && lo === 0xffff) ||
+		(hi === 0x7fff && lo === 0x7fff) ||
+		(hi === 0xffff && lo === 0xffff) ||
+		(hi === 0x8000 && lo === 0x0000)
+	) {
+		return null;
+	}
+
+	const combined = (hi << 16) | lo;
+	if (nonNegativeOnly && combined < 0) {
+		return null;
+	}
+	return combined;
+}
+
+/**
  * Prüft, ob ein Modbus-Fehler auf eine unterbrochene Verbindung oder ein Timeout hindeutet
  * (im Gegensatz zu einzelnen nicht unterstützten Registern wie Illegal Data Address).
  *
@@ -184,8 +244,8 @@ function parseConfigNumber(raw: unknown, fallback: number): number {
 
 /**
  * Manager class to handle volatile Modbus TCP read and write operations (Legacy `0..23` and V3.9x SHI `10000+`)
- * with transactional SHI writes + rollback (B03), direct SHI register pass-through, strict coil validation,
- * watchdog-aware polling control, diagnostics, and shutdown cancellation.
+ * with transactional SHI writes + rollback (B03), direct SHI holding & input register pass-through (incl. 32-bit counters),
+ * strict coil validation, watchdog-aware polling control, diagnostics, and shutdown cancellation.
  */
 export class ModbusManager {
 	/** Indicates whether the Modbus interface on the heat pump is reachable */
@@ -961,7 +1021,8 @@ export class ModbusManager {
 
 	/**
 	 * Liest die aktivierten Register passend zur Protokoll-Version (`'legacy'` oder `'shi'`) aus
-	 * und legt sie auf `holdings[reg]`, `coils[reg]` sowie (im SHI-Modus) `shiHoldings[shiReg]` ab.
+	 * und legt sie auf `holdings[reg]`, `coils[reg]` sowie (im SHI-Modus) getrennt auf
+	 * `shiHoldings[shiReg]` (FC03) und `shiInputs[shiReg]` (FC04) ab.
 	 * Überspringt den TCP-Verbindungsaufbau komplett, falls Polling deaktiviert oder kein Register angehakt ist.
 	 *
 	 * @returns Ausgelesene Registerwerte oder null bei deaktiviertem Polling/Nichtverfügbarkeit/Verbindungsfehler.
@@ -998,6 +1059,7 @@ export class ModbusManager {
 						const holdings = new Array<number>(24);
 						const coils = new Array<boolean>(14);
 						const shiHoldings: Record<number, number> = {};
+						const shiInputs: Record<number, number> = {};
 
 						let attemptedReads = 0;
 						let successfulReads = 0;
@@ -1017,7 +1079,7 @@ export class ModbusManager {
 									const res = await client.readInputRegisters(10108, 1);
 									successfulReads++;
 									const raw = res.data[0];
-									if (raw !== 0x7fff) {
+									if (!isShiUnavailableSigned16(raw)) {
 										holdings[0] = toSignedInt16(raw);
 									}
 								} catch (regErr: unknown) {
@@ -1033,7 +1095,7 @@ export class ModbusManager {
 								}
 							}
 
-							// 2. Heizungs-Block (10000 = Mode, 10001 = Rücklauf-Soll, 10002 = Parallelverschiebung)
+							// 2. Heizungs-Block (Holding 10000 = Mode, 10001 = Rücklauf-Soll, 10002 = Parallelverschiebung)
 							const wantReturnSetpoint = config.sync_modbus_holding_2 === true;
 							const wantHeatingOffset = config.sync_modbus_holding_23 === true;
 							const wantShiHeatingMode = config.sync_modbus_shi_10000 === true;
@@ -1054,16 +1116,16 @@ export class ModbusManager {
 									const rawSetpoint = res.data[1];
 									const rawOffset = res.data[2];
 
-									if (mode !== 0x7fff) {
+									if (!isShiUnavailableUnsigned16(mode)) {
 										shiHoldings[10000] = mode;
 									}
-									if (rawSetpoint !== 0x7fff) {
-										shiHoldings[10001] = toSignedInt16(rawSetpoint);
+									if (!isShiUnavailableUnsigned16(rawSetpoint)) {
+										shiHoldings[10001] = rawSetpoint;
 										if (wantReturnSetpoint && mode === 1) {
 											holdings[2] = shiHoldings[10001];
 										}
 									}
-									if (rawOffset !== 0x7fff) {
+									if (!isShiUnavailableSigned16(rawOffset)) {
 										shiHoldings[10002] = toSignedInt16(rawOffset);
 										if (wantHeatingOffset && mode === 2) {
 											holdings[23] = shiHoldings[10002];
@@ -1082,7 +1144,7 @@ export class ModbusManager {
 								}
 							}
 
-							// 3. Warmwasser-Block (10005 = Mode, 10006 = Sollwert, 10007 = Offset)
+							// 3. Warmwasser-Block (Holding 10005 = Mode, 10006 = Sollwert, 10007 = Offset)
 							const wantDhwSetpoint = config.sync_modbus_holding_5 === true;
 							const wantShiDhwMode = config.sync_modbus_shi_10005 === true;
 							const wantShiDhwSetpoint = config.sync_modbus_shi_10006 === true;
@@ -1097,16 +1159,16 @@ export class ModbusManager {
 									const rawSetpoint = res.data[1];
 									const rawOffset = count >= 3 ? res.data[2] : undefined;
 
-									if (mode !== 0x7fff) {
+									if (!isShiUnavailableUnsigned16(mode)) {
 										shiHoldings[10005] = mode;
 									}
-									if (rawSetpoint !== 0x7fff) {
-										shiHoldings[10006] = toSignedInt16(rawSetpoint);
+									if (!isShiUnavailableUnsigned16(rawSetpoint)) {
+										shiHoldings[10006] = rawSetpoint;
 										if (wantDhwSetpoint && mode === 1) {
 											holdings[5] = shiHoldings[10006];
 										}
 									}
-									if (rawOffset !== undefined && rawOffset !== 0x7fff) {
+									if (rawOffset !== undefined && !isShiUnavailableSigned16(rawOffset)) {
 										shiHoldings[10007] = toSignedInt16(rawOffset);
 									}
 								} catch (regErr: unknown) {
@@ -1122,7 +1184,68 @@ export class ModbusManager {
 								}
 							}
 
-							// 4. Leistungsbegrenzung im RAM (10040 = Modus, 10041 = Leistungsgrenze — z. B. § 14a EnWG)
+							// 4. Kühlung Vorgaben Mischkreis 1 (Holding 10015 = Modus, 10016 = Sollwert, 10017 = Offset)
+							const coolingMk1Holdings: Array<{ reg: number; cfgKey: string; signed: boolean }> = [
+								{ reg: 10015, cfgKey: 'sync_modbus_shi_10015', signed: false },
+								{ reg: 10016, cfgKey: 'sync_modbus_shi_10016', signed: false },
+								{ reg: 10017, cfgKey: 'sync_modbus_shi_10017', signed: true },
+							];
+							const activeCoolingHoldings = coolingMk1Holdings.filter(
+								item => config[item.cfgKey] === true,
+							);
+							if (activeCoolingHoldings.length > 0) {
+								attemptedReads++;
+								try {
+									const res = await client.readHoldingRegisters(10015, 3);
+									successfulReads++;
+									for (const item of activeCoolingHoldings) {
+										const raw = res.data[item.reg - 10015];
+										if (item.signed) {
+											if (!isShiUnavailableSigned16(raw)) {
+												shiHoldings[item.reg] = toSignedInt16(raw);
+											}
+										} else if (!isShiUnavailableUnsigned16(raw)) {
+											shiHoldings[item.reg] = raw;
+										}
+									}
+								} catch (blockErr: unknown) {
+									if (isModbusConnectionError(blockErr)) {
+										recordReadError(blockErr);
+									} else {
+										// Fallback auf Einzel-Reads, falls eine Firmware nur Teile von 10015..10017 freigibt
+										for (const item of activeCoolingHoldings) {
+											attemptedReads++;
+											try {
+												const single = await client.readHoldingRegisters(item.reg, 1);
+												successfulReads++;
+												const raw = single.data[0];
+												if (item.signed) {
+													if (!isShiUnavailableSigned16(raw)) {
+														shiHoldings[item.reg] = toSignedInt16(raw);
+													}
+												} else if (!isShiUnavailableUnsigned16(raw)) {
+													shiHoldings[item.reg] = raw;
+												}
+											} catch (singleErr: unknown) {
+												recordReadError(singleErr);
+												if (this.adapter.isDebugLogActive) {
+													const msg =
+														singleErr instanceof Error
+															? singleErr.message
+															: String(singleErr);
+													writeLog(
+														`[Modbus SHI] Holding ${item.reg} nicht lesbar: ${msg}`,
+														'debug',
+														this.adapter,
+													);
+												}
+											}
+										}
+									}
+								}
+							}
+
+							// 5. Leistungsbegrenzung im RAM (10040 = Modus, 10041 = Leistungsgrenze — z. B. § 14a EnWG)
 							if (config.sync_modbus_shi_10040 === true || config.sync_modbus_shi_10041 === true) {
 								attemptedReads++;
 								try {
@@ -1130,10 +1253,10 @@ export class ModbusManager {
 									successfulReads++;
 									const rawMode = res.data[0];
 									const rawLimit = res.data[1];
-									if (rawMode !== 0x7fff && rawMode !== 0xffff) {
+									if (!isShiUnavailableUnsigned16(rawMode)) {
 										shiHoldings[10040] = rawMode;
 									}
-									if (rawLimit !== 0x7fff && rawLimit !== 0xffff) {
+									if (!isShiUnavailableUnsigned16(rawLimit)) {
 										shiHoldings[10041] = rawLimit;
 									}
 								} catch (regErr: unknown) {
@@ -1149,7 +1272,7 @@ export class ModbusManager {
 								}
 							}
 
-							// 5. Sperren (10050 = Heizen, 10051 = Warmwasser, 10052 = Kühlen, 10053 = Schwimmbad)
+							// 6. Sperren (10050 = Heizen, 10051 = Warmwasser, 10052 = Kühlen, 10053 = Schwimmbad)
 							if (
 								config.sync_modbus_shi_10050 === true ||
 								config.sync_modbus_shi_10051 === true ||
@@ -1162,7 +1285,7 @@ export class ModbusManager {
 									successfulReads++;
 									for (let i = 0; i < 4; i++) {
 										const raw = res.data[i];
-										if (raw !== 0x7fff) {
+										if (!isShiUnavailableUnsigned16(raw)) {
 											shiHoldings[10050 + i] = raw;
 										}
 									}
@@ -1179,14 +1302,14 @@ export class ModbusManager {
 								}
 							}
 
-							// 6. Raumthermostat-Soll (Holding 10060)
+							// 7. Raumthermostat-Soll (Holding 10060)
 							if (config.sync_modbus_holding_1 === true) {
 								attemptedReads++;
 								try {
 									const res = await client.readHoldingRegisters(10060, 1);
 									successfulReads++;
 									const raw = res.data[0];
-									if (raw !== 0x7fff) {
+									if (!isShiUnavailableSigned16(raw)) {
 										shiHoldings[10060] = toSignedInt16(raw);
 									}
 								} catch (regErr: unknown) {
@@ -1202,14 +1325,14 @@ export class ModbusManager {
 								}
 							}
 
-							// 7. SHI Heizungssperre / Freigabe (Holding 10065)
+							// 8. SHI Heizungssperre / Freigabe (Holding 10065)
 							if (config.sync_modbus_shi_10065 === true) {
 								attemptedReads++;
 								try {
 									const res = await client.readHoldingRegisters(10065, 1);
 									successfulReads++;
 									const raw = res.data[0];
-									if (raw !== 0x7fff) {
+									if (!isShiUnavailableUnsigned16(raw)) {
 										shiHoldings[10065] = raw;
 									}
 								} catch (regErr: unknown) {
@@ -1225,7 +1348,7 @@ export class ModbusManager {
 								}
 							}
 
-							// 8. ZIP-Anforderung (10070) & Extra-Warmwasser (10071) – strikt getrennt vom echten Ausgang ZIPout!
+							// 9. ZIP-Anforderung (10070) & Extra-Warmwasser (10071) – strikt getrennt vom echten Ausgang ZIPout!
 							if (config.sync_modbus_shi_10070 === true || config.sync_modbus_shi_10071 === true) {
 								attemptedReads++;
 								try {
@@ -1233,10 +1356,10 @@ export class ModbusManager {
 									successfulReads++;
 									const rawZip = res.data[0];
 									const rawExtraDhw = res.data[1];
-									if (rawZip !== 0x7fff) {
+									if (!isShiUnavailableUnsigned16(rawZip)) {
 										shiHoldings[10070] = rawZip;
 									}
-									if (rawExtraDhw !== 0x7fff) {
+									if (!isShiUnavailableUnsigned16(rawExtraDhw)) {
 										shiHoldings[10071] = rawExtraDhw;
 									}
 								} catch (regErr: unknown) {
@@ -1252,7 +1375,120 @@ export class ModbusManager {
 								}
 							}
 
-							// 9. Ausgänge im SHI (ausschließlich echte Hardware-Ausgänge über Input 10350..10356; 10070 bewusst entfernt!)
+							// 10. SHI Allgemeine & Kühlungs-Status-Inputs (FC04, UINT16 / Bitmaske / Boolean — einzeln gelesen)
+							const shiSingleUnsignedInputs: Array<{ reg: number; cfgKey: string; label: string }> = [
+								{ reg: 10000, cfgKey: 'sync_modbus_shi_input_10000', label: 'Status-Bits (VD/ZWE)' },
+								{ reg: 10006, cfgKey: 'sync_modbus_shi_input_10006', label: 'Status Kühlung' },
+								{ reg: 10205, cfgKey: 'sync_modbus_shi_input_10205', label: 'Kühlung konfiguriert' },
+								{ reg: 10207, cfgKey: 'sync_modbus_shi_input_10207', label: 'Kühlfreigabe erfüllt' },
+								{ reg: 10302, cfgKey: 'sync_modbus_shi_input_10302', label: 'Min. elektr. Leistung' },
+							];
+							for (const item of shiSingleUnsignedInputs) {
+								if (config[item.cfgKey] === true) {
+									attemptedReads++;
+									try {
+										const res = await client.readInputRegisters(item.reg, 1);
+										successfulReads++;
+										const raw = res.data[0];
+										if (!isShiUnavailableUnsigned16(raw)) {
+											shiInputs[item.reg] = raw;
+										}
+									} catch (regErr: unknown) {
+										recordReadError(regErr);
+										if (this.adapter.isDebugLogActive) {
+											const msg = regErr instanceof Error ? regErr.message : String(regErr);
+											writeLog(
+												`[Modbus SHI] Input ${item.reg} (${item.label}) nicht lesbar: ${msg}`,
+												'debug',
+												this.adapter,
+											);
+										}
+									}
+								}
+							}
+
+							// 11. SHI Mischkreis 1 Temperaturen (Input 10140..10143: Ist, Soll, Min, Max — INT16, 0,1 °C)
+							const mk1TempInputs: Array<{ reg: number; cfgKey: string }> = [
+								{ reg: 10140, cfgKey: 'sync_modbus_shi_input_10140' },
+								{ reg: 10141, cfgKey: 'sync_modbus_shi_input_10141' },
+								{ reg: 10142, cfgKey: 'sync_modbus_shi_input_10142' },
+								{ reg: 10143, cfgKey: 'sync_modbus_shi_input_10143' },
+							];
+							const activeMk1Temps = mk1TempInputs.filter(item => config[item.cfgKey] === true);
+							if (activeMk1Temps.length > 0) {
+								attemptedReads++;
+								try {
+									const res = await client.readInputRegisters(10140, 4);
+									successfulReads++;
+									for (const item of activeMk1Temps) {
+										const raw = res.data[item.reg - 10140];
+										if (!isShiUnavailableSigned16(raw)) {
+											shiInputs[item.reg] = toSignedInt16(raw);
+										}
+									}
+								} catch (blockErr: unknown) {
+									if (isModbusConnectionError(blockErr)) {
+										recordReadError(blockErr);
+									} else {
+										// Einzel-Read-Fallback, falls einzelne MK1-Register auf der Firmware fehlen
+										for (const item of activeMk1Temps) {
+											attemptedReads++;
+											try {
+												const single = await client.readInputRegisters(item.reg, 1);
+												successfulReads++;
+												const raw = single.data[0];
+												if (!isShiUnavailableSigned16(raw)) {
+													shiInputs[item.reg] = toSignedInt16(raw);
+												}
+											} catch (singleErr: unknown) {
+												recordReadError(singleErr);
+												if (this.adapter.isDebugLogActive) {
+													const msg =
+														singleErr instanceof Error
+															? singleErr.message
+															: String(singleErr);
+													writeLog(
+														`[Modbus SHI] Input ${item.reg} (MK1 Temperatur) nicht lesbar: ${msg}`,
+														'debug',
+														this.adapter,
+													);
+												}
+											}
+										}
+									}
+								}
+							}
+
+							// 12. SHI Kühlung Energie 32-Bit (Input 10316/10317 el., 10326/10327 therm. — INT32, 0,1 kWh)
+							const coolingEnergy32Inputs: Array<{ reg: number; cfgKey: string; label: string }> = [
+								{ reg: 10316, cfgKey: 'sync_modbus_shi_input_10316', label: 'el. Energie Kühlen' },
+								{ reg: 10326, cfgKey: 'sync_modbus_shi_input_10326', label: 'therm. Energie Kühlen' },
+							];
+							for (const item of coolingEnergy32Inputs) {
+								if (config[item.cfgKey] === true) {
+									attemptedReads++;
+									try {
+										const res = await client.readInputRegisters(item.reg, 2);
+										successfulReads++;
+										const val32 = decodeShiInt32(res.data[0], res.data[1], true);
+										if (val32 !== null) {
+											shiInputs[item.reg] = val32;
+										}
+									} catch (regErr: unknown) {
+										recordReadError(regErr);
+										if (this.adapter.isDebugLogActive) {
+											const msg = regErr instanceof Error ? regErr.message : String(regErr);
+											writeLog(
+												`[Modbus SHI] 32-Bit Input ${item.reg} (${item.label}) nicht lesbar: ${msg}`,
+												'debug',
+												this.adapter,
+											);
+										}
+									}
+								}
+							}
+
+							// 13. Ausgänge im SHI (ausschließlich echte Hardware-Ausgänge über Input 10350..10356; 10070 bewusst entfernt!)
 							const shiCoilMap: Array<{
 								legacyCoil: number;
 								shiReg: number;
@@ -1275,7 +1511,7 @@ export class ModbusManager {
 												: await client.readHoldingRegisters(item.shiReg, 1);
 										successfulReads++;
 										const raw = res.data[0];
-										if (raw !== 0x7fff) {
+										if (!isShiUnavailableUnsigned16(raw)) {
 											coils[item.legacyCoil] = raw === 1;
 										}
 									} catch (coilErr: unknown) {
@@ -1290,7 +1526,7 @@ export class ModbusManager {
 							}
 
 							this.markAvailable();
-							return { holdings, coils, shiHoldings };
+							return { holdings, coils, shiHoldings, shiInputs };
 						}
 
 						// KLASSISCHES LEGACY MODBUS (0..23)
@@ -1697,7 +1933,7 @@ export class ModbusManager {
 		const opMode = typeof config.operation_mode === 'string' ? config.operation_mode : 'unknown';
 
 		lines.push(
-			`Modbus Config Status     : modbus_active=${Boolean(config.modbus_active)} | modbus_poll_enabled=${config.modbus_poll_enabled !== false} | operation_mode=${opMode}`,
+			`Modbus Config Status     : modbus_active=${Boolean(config.modbus_active)} | modbus_poll_enabled=${config.modbus_poll_enabled !== false} | modbus_no_eeprom_writes=${Boolean(config.modbus_no_eeprom_writes)} | operation_mode=${opMode}`,
 		);
 		lines.push(`Modbus Target Endpoint   : ${this.host}:${this.port} (Unit ID ${this.unitId})`);
 		lines.push(`Modbus Runtime Available : ${this.isAvailable} (Protocol: ${this.protocolVersion})`);
@@ -1723,8 +1959,8 @@ export class ModbusManager {
 
 						const holdingCandidates = [
 							0, 1, 2, 5, 7, 8, 15, 16, 23, 10000, 10001, 10002, 10003, 10005, 10006, 10007, 10008, 10010,
-							10011, 10012, 10020, 10021, 10022, 10040, 10041, 10050, 10051, 10052, 10053, 10060, 10065,
-							10066, 10067, 10070, 10071,
+							10011, 10012, 10015, 10016, 10017, 10020, 10021, 10022, 10040, 10041, 10050, 10051, 10052,
+							10053, 10060, 10065, 10066, 10067, 10070, 10071,
 						];
 						for (const reg of holdingCandidates) {
 							if (this.isShuttingDown) {
@@ -1747,7 +1983,8 @@ export class ModbusManager {
 
 						const inputCandidates = [
 							10000, 10002, 10003, 10004, 10006, 10100, 10101, 10102, 10103, 10104, 10105, 10106, 10107,
-							10108, 10109, 10110, 10111, 10120, 10121, 10123, 10124, 10140, 10141, 10201, 10300, 10301,
+							10108, 10109, 10110, 10111, 10120, 10121, 10123, 10124, 10140, 10141, 10142, 10143, 10201,
+							10205, 10207, 10300, 10301, 10302, 10310, 10311, 10316, 10317, 10320, 10321, 10326, 10327,
 							10350, 10354, 10355, 10356, 10360, 10361, 10400, 10401, 10402, 10500, 10501, 10502,
 						];
 						for (const reg of inputCandidates) {

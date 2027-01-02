@@ -109,6 +109,17 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- **[Schreiben/Regelung geändert: Ja · Modbus SHI & EEPROM-Schutz]**
+    - Added optional read-only V3.9x SHI Input registers (FC04, opt-in, default off) under `Modbus_SHI.*` (implements #152):
+        - General: `shi_min_power_el` (`10302`, UINT16, 0.1 kW) and `shi_status_bits` (`10000`, bitmask + 5 derived booleans `shi_status_vd1`, `shi_status_vd2`, `shi_status_zwe1`, `shi_status_zwe2`, `shi_status_zwe3` with `0x7FFF`/`0xFFFF` sentinel filtering)
+        - Cooling status & Mixing Circuit 1: `shi_cooling_status` (`10006`), `shi_cooling_configured` (`10205`), `shi_cooling_release` (`10207`), MK1 flow temperatures `shi_cooling_mk1_flow_actual`/`target`/`min`/`max` (`10140`–`10143`), and 32-bit cooling energy counters `shi_cooling_energy_el` (`10316`) & `shi_cooling_energy_thermal` (`10326`)
+    - Added RAM-only V3.9x SHI MK1 cooling Holding registers (`modbus_only`, 1:1 pass-through without native TCP/EEPROM fallback): `shi_cooling_mk1_mode` (`10015`), `shi_cooling_mk1_setpoint` (`10016`, 5–25 °C), and `shi_cooling_mk1_offset` (`10017`, −5 to +5 K)
+    - Added **Modbus writes only — block all native TCP/EEPROM writes** (`modbus_no_eeprom_writes`) option in the Modbus panel: keeps native port `8889` sensor reads (`3003`/`3004`/`3005`) active while strictly blocking all native TCP/EEPROM writes (`CMD 3002`) across manual writes, custom states, and background optimizations
+    - Extended `ModbusManager` with separate `shiInputs` storage (avoiding address collisions on `10000`/`10006`), `INT32` decoding with sentinel filtering, MK1 block-read single-register fallback, and expanded diagnostic dump candidates
+
 ### 2.10.7 (2027-01-01)
 
 - **[Lesen/Schreiben/Regelung/WebComponents geändert: Nein · Admin-UI & CI/Repochecker]**

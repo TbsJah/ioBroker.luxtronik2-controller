@@ -307,6 +307,9 @@ function resolveWriteChannelContract(key) {
   }
   if (capability === "modbus_only" && def.modbus) {
     const protocolSupport = resolveModbusProtocolSupport(def);
+    if (def.modbus.shiType === "input" && (def.modbus.register >= 1e4 || protocolSupport === "shi_only")) {
+      return { kind: "read_only" };
+    }
     return {
       kind: "modbus_only",
       modbus: def.modbus,
@@ -340,14 +343,26 @@ function isUiWritableForChannel(key, ctx) {
   if (contract.kind === "virtual_action") {
     return true;
   }
-  if (contract.kind === "modbus_only") {
+  const isModbusProtocolMatch = (support, shiType) => {
     if (!ctx.modbusAvailable) {
       return false;
     }
     if (ctx.modbusShiActive) {
-      return contract.protocolSupport === "shi_only" || contract.protocolSupport === "legacy_and_shi";
+      if (shiType === "input") {
+        return false;
+      }
+      return support === "shi_only" || support === "legacy_and_shi";
     }
-    return contract.protocolSupport === "legacy_only" || contract.protocolSupport === "legacy_and_shi";
+    return support === "legacy_only" || support === "legacy_and_shi";
+  };
+  if (contract.kind === "modbus_only") {
+    return isModbusProtocolMatch(contract.protocolSupport, contract.modbus.shiType);
+  }
+  if (ctx.operationMode === "modbus" && ctx.modbusNoEepromWrites === true) {
+    if (contract.kind === "native_only") {
+      return false;
+    }
+    return isModbusProtocolMatch(contract.protocolSupport, contract.modbus.shiType);
   }
   return true;
 }

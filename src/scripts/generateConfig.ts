@@ -405,6 +405,7 @@ function buildMappingDrivenPanels(): { objectsPanel: JsonRecord; modbusPanel: Js
 	const panels: Record<string, JsonRecord> = {};
 	const modbusHoldings: JsonRecord = {};
 	const modbusShiHoldings: JsonRecord = {};
+	const modbusShiInputs: JsonRecord = {};
 	const modbusCoils: JsonRecord = {};
 
 	for (const [key, def] of Object.entries(ALL_MAPPINGS)) {
@@ -457,9 +458,11 @@ function buildMappingDrivenPanels(): { objectsPanel: JsonRecord; modbusPanel: Js
 			xl: 3,
 		};
 
-		if (def.modbus) {
+		// Abgeleitete Bitmasken-Booleans (z. B. VD1/VD2/ZWE1-3 aus Input 10000) teilen sich den configKey mit dem Basis-State
+		if (def.modbus && def.modbus.shiBitMask === undefined) {
 			const isCoil = def.modbus.type === 'coil';
 			const isDirectShi = def.folder === 'Modbus_SHI';
+			const isDirectShiInput = isDirectShi && def.modbus.shiType === 'input';
 			const regType = isCoil ? 'Coil' : 'Holding';
 			const protoSuffix =
 				def.modbus.protocolSupport === 'shi_only'
@@ -467,12 +470,16 @@ function buildMappingDrivenPanels(): { objectsPanel: JsonRecord; modbusPanel: Js
 					: def.modbus.protocolSupport === 'legacy_and_shi' && def.modbus.shiRegister !== undefined
 						? ` · SHI ${def.modbus.shiRegister}`
 						: ' · Legacy';
-			const labelEn = isDirectShi
-				? `${localized.en} · RAM`
-				: `${localized.en} (${regType} ${def.modbus.register}${protoSuffix})`;
-			const labelDe = isDirectShi
-				? `${localized.de} · RAM`
-				: `${localized.de} (${regType} ${def.modbus.register}${protoSuffix})`;
+			const labelEn = isDirectShiInput
+				? `${localized.en} · Read-only`
+				: isDirectShi
+					? `${localized.en} · RAM`
+					: `${localized.en} (${regType} ${def.modbus.register}${protoSuffix})`;
+			const labelDe = isDirectShiInput
+				? `${localized.de} · Nur lesen`
+				: isDirectShi
+					? `${localized.de} · RAM`
+					: `${localized.de} (${regType} ${def.modbus.register}${protoSuffix})`;
 
 			const checkboxItem: JsonRecord = {
 				type: 'checkbox',
@@ -492,6 +499,8 @@ function buildMappingDrivenPanels(): { objectsPanel: JsonRecord; modbusPanel: Js
 
 			if (isCoil) {
 				modbusCoils[def.modbus.configKey] = checkboxItem;
+			} else if (isDirectShiInput) {
+				modbusShiInputs[def.modbus.configKey] = checkboxItem;
 			} else if (isDirectShi) {
 				modbusShiHoldings[def.modbus.configKey] = checkboxItem;
 			} else {
@@ -548,8 +557,8 @@ function buildMappingDrivenPanels(): { objectsPanel: JsonRecord; modbusPanel: Js
 			modbusInfo: {
 				type: 'staticText',
 				text: {
-					en: '<b>Hybrid Mode: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Use Modbus TCP to write volatile setpoints directly into RAM without wearing EEPROM flash memory. Sensor data continues to be read via native port 8889. Direct V3.9x SHI registers (<code>Modbus_SHI.*</code>) are passed through 1:1 without hidden side writes, and physical output <code>ZIPout</code> stays strictly separate from SHI ZIP request <code>10070</code>. <b>Safety:</b> Modbus-only actions (e.g. <code>error_reset</code> Coil 0) never fall back to native TCP; multi-register SHI writes roll back automatically on partial errors and report recovery status in <code>Information.12_SystemInfo.modbus_status_json</code>.',
-					de: '<b>Hybrid-Modus: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Nutze Modbus TCP, um flüchtige Sollwerte direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher zu belasten. Sensordaten werden weiterhin über den nativen Port 8889 gelesen. Direkte V3.9x-SHI-Register (<code>Modbus_SHI.*</code>) werden 1:1 ohne versteckte Zusatz-Schreibvorgänge durchgereicht, und der echte Ausgang <code>ZIPout</code> bleibt strikt von der SHI-ZIP-Anforderung <code>10070</code> getrennt. <b>Sicherheit:</b> Reine Modbus-Aktionen (z. B. <code>error_reset</code> Coil 0) fallen niemals auf natives TCP zurück; mehrstufige SHI-Writes führen bei Teilfehlern automatisch ein Rollback aus und melden den Recovery-Status in <code>Information.12_SystemInfo.modbus_status_json</code>.',
+					en: '<b>Hybrid Mode: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Use Modbus TCP to write volatile setpoints directly into RAM without wearing EEPROM flash memory. Sensor data continues to be read via native port 8889. Direct V3.9x SHI registers (<code>Modbus_SHI.*</code>) cover both RAM Holding writes (heating, DHW, MK1 cooling, power limit, blocks, ZIP/extra DHW) and read-only SHI Input registers (minimum power <code>10302</code>, VD/ZWE status bits <code>10000</code>, cooling status, MK1 flow temperatures, and 32-bit cooling energy). <b>Safety:</b> Enable <i>Modbus writes only (no EEPROM writes)</i> below to strictly block all native TCP/EEPROM writes (CMD 3002 on port 8889) while keeping native sensor reads active. Multi-register SHI writes roll back automatically on partial errors and report recovery status in <code>Information.12_SystemInfo.modbus_status_json</code>.',
+					de: '<b>Hybrid-Modus: Modbus TCP (Legacy 0..23 & V3.9x SHI 10000+)</b><br>Nutze Modbus TCP, um flüchtige Sollwerte direkt in den Arbeitsspeicher zu schreiben, ohne den EEPROM-Flashspeicher zu belasten. Sensordaten werden weiterhin über den nativen Port 8889 gelesen. Direkte V3.9x-SHI-Register (<code>Modbus_SHI.*</code>) umfassen sowohl RAM-Holding-Vorgaben (Heizen, Warmwasser, Kühlen MK1, Leistungsbegrenzung, Sperren, ZIP/Extra-WW) als auch reine SHI-Input-Register (Mindestleistung <code>10302</code>, VD-/ZWE-Status-Bits <code>10000</code>, Kühlstatus, MK1-Temperaturen und 32-Bit-Kühlenergie). <b>Sicherheit:</b> Mit der Option <i>Nur Modbus-Schreibzugriffe (ohne EEPROM-Eingriff)</i> bleiben native Lesezugriffe über Port 8889 voll aktiv, während sämtliche nativen EEPROM-Schreibbefehle (CMD 3002) strikt blockiert werden. Mehrstufige SHI-Writes führen bei Teilfehlern automatisch ein Rollback aus und melden den Recovery-Status in <code>Information.12_SystemInfo.modbus_status_json</code>.',
 				},
 				style: { marginBottom: '14px', fontSize: '14px' },
 				...FULL_WIDTH,
@@ -602,11 +611,26 @@ function buildMappingDrivenPanels(): { objectsPanel: JsonRecord; modbusPanel: Js
 				lg: 8,
 				xl: 8,
 			},
+			modbus_no_eeprom_writes: {
+				type: 'checkbox',
+				label: {
+					en: 'Modbus writes only — strictly block all native TCP/EEPROM writes (Port 8889 / CMD 3002)',
+					de: 'Nur Modbus-Schreibzugriffe — keine EEPROM-Eingriffe über Port 8889 (CMD 3002 blockieren)',
+				},
+				help: {
+					en: 'Native port 8889 remains active for reading all sensors and parameters, while ALL native TCP/EEPROM writes (CMD 3002) are strictly blocked without fallback. Only volatile Modbus TCP RAM writes (including Modbus_SHI.*) are permitted.',
+					de: 'Der native Port 8889 bleibt zum Lesen aller Sensoren und Parameter aktiv, aber SÄMTLICHE nativen TCP-/EEPROM-Schreibbefehle (CMD 3002) werden ohne Rückfall strikt blockiert. Es sind ausschließlich flüchtige Modbus-TCP-Schreibzugriffe im RAM (inkl. Modbus_SHI.*) zulässig.',
+				},
+				default: false,
+				disabled: '!data.modbus_active',
+				hidden: '!data.modbus_active',
+				...FULL_WIDTH,
+			},
 			modbusExpertHint: {
 				type: 'staticText',
 				text: {
-					en: 'Enable Expert Mode above to customize Modbus port and individual Holding, V3.9x SHI, and Coil registers.',
-					de: 'Aktiviere oben den Expertenmodus, um den Modbus-Port sowie einzelne Holding-, V3.9x-SHI- und Coil-Register anzupassen.',
+					en: 'Enable Expert Mode above to customize Modbus port and individual Holding, V3.9x SHI (Holding & Input), and Coil registers.',
+					de: 'Aktiviere oben den Expertenmodus, um den Modbus-Port sowie einzelne Holding-, V3.9x-SHI- (Holding & Input) und Coil-Register anzupassen.',
 				},
 				hidden: '!data.modbus_active || data.expert_mode',
 				...FULL_WIDTH,
@@ -650,14 +674,32 @@ function buildMappingDrivenPanels(): { objectsPanel: JsonRecord; modbusPanel: Js
 			headerModbusShi: {
 				type: 'header',
 				text: {
-					en: 'V3.9x Smart Home Interface (SHI) – Direct RAM Registers (10000+, 1:1 Pass-Through)',
-					de: 'V3.9x Smart Home Interface (SHI) – Direkte RAM-Register (10000+, 1:1 Durchreichen)',
+					en: 'V3.9x Smart Home Interface (SHI) – Direct RAM Holding Registers (10000+, 1:1 Pass-Through)',
+					de: 'V3.9x Smart Home Interface (SHI) – Direkte RAM-Holding-Register (10000+, 1:1 Durchreichen)',
 				},
 				size: 4,
 				hidden: '!data.expert_mode',
 				...FULL_WIDTH,
 			},
 			...modbusShiHoldings,
+			divider_modbus_shi_inputs: {
+				type: 'divider',
+				color: 'primary',
+				hidden: '!data.expert_mode',
+				style: { marginBottom: '15px', marginTop: '15px' },
+				...FULL_WIDTH,
+			},
+			headerModbusShiInputs: {
+				type: 'header',
+				text: {
+					en: 'V3.9x Smart Home Interface (SHI) – Input Registers (FC04, Read-Only: Min. Power, Status Bits & Cooling)',
+					de: 'V3.9x Smart Home Interface (SHI) – Input-Register (FC04, nur lesen: Mindestleistung, Status-Bits & Kühlung)',
+				},
+				size: 4,
+				hidden: '!data.expert_mode',
+				...FULL_WIDTH,
+			},
+			...modbusShiInputs,
 			divider_modbus_coils: {
 				type: 'divider',
 				color: 'primary',

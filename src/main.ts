@@ -45,7 +45,14 @@ import {
 	preparePvShutdown,
 	resetPvShutdownState,
 } from './pvManager';
-import { abortAllTcpConnections, dumpAllRawToLog, queueWrite, readAllRaw, resetTcpShutdownState } from './rawFunctions';
+import {
+	abortAllTcpConnections,
+	dumpAllRawToLog,
+	isModbusOnlyNoEepromMode,
+	queueWrite,
+	readAllRaw,
+	resetTcpShutdownState,
+} from './rawFunctions';
 import {
 	getDpPath,
 	isKnownStateKey,
@@ -190,13 +197,16 @@ function parseStrictCoilInput(val: unknown): boolean | null {
 }
 
 /**
- * Prüft, ob ein Holding-Register anhand seiner Mapping-Grenzen als vorzeichenloses `UINT16` (`0..65535`)
- * statt `INT16` (`-32768..32767`) geschrieben werden soll.
+ * Prüft, ob ein Holding-Register explizit oder anhand seiner Mapping-Grenzen als vorzeichenloses
+ * `UINT16` (`0..65535`) statt `INT16` (`-32768..32767`) geschrieben werden soll.
  *
  * @param definition - Zugehörige `StateDefinition`.
- * @returns true, wenn das Register Werte oberhalb von `INT16_MAX` (`32767`) im Bereich `>= 0` zulässt.
+ * @returns true, wenn das Register als `UINT16` zu behandeln ist.
  */
 function isUnsignedHoldingDefinition(definition: StateDefinition): boolean {
+	if (definition.modbus?.isUnsigned === true) {
+		return true;
+	}
 	return (
 		definition.max !== undefined && definition.max > 32767 && (definition.min === undefined || definition.min >= 0)
 	);
@@ -770,7 +780,15 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			);
 			await this.setState(getDpPath('Regelung_Aktiv'), { val: config.regelung_aktiv === true, ack: true });
 		} else if (config.operation_mode === 'modbus') {
-			writeLog('⚡ Operating Mode: READ/WRITE WITH MODBUS TCP (Hybrid).', 'info', this);
+			if (isModbusOnlyNoEepromMode(this)) {
+				writeLog(
+					'⚡ Operating Mode: MODBUS TCP (NO EEPROM WRITES). Native Port 8889 remains read-only; all native TCP/EEPROM writes (CMD 3002) are strictly blocked.',
+					'info',
+					this,
+				);
+			} else {
+				writeLog('⚡ Operating Mode: READ/WRITE WITH MODBUS TCP (Hybrid).', 'info', this);
+			}
 			await this.setState(getDpPath('Regelung_Aktiv'), { val: config.regelung_aktiv === true, ack: true });
 		} else {
 			writeLog('✍️ Operating Mode: READ/WRITE WITHOUT MODBUS (Native TCP Port 8889).', 'info', this);
@@ -812,7 +830,15 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			await this.updateData();
 			if (!isReadOnly && !isSimulationMode(this) && !this.isShuttingDown) {
 				await recoverZipAfterCrash(this);
-				await disableHardwareZipTimer(this);
+				if (!isModbusOnlyNoEepromMode(this)) {
+					await disableHardwareZipTimer(this);
+				} else if (this.isDebugLogActive) {
+					writeLog(
+						'[Modbus-Only] Skipping disableHardwareZipTimer: option modbus_no_eeprom_writes blocks native TCP/EEPROM writes.',
+						'debug',
+						this,
+					);
+				}
 			}
 		} catch (error: unknown) {
 			this.log.error(`Initial data retrieval failed (device offline?): ${formatErrorMessage(error)}`);
@@ -998,6 +1024,12 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 		if (!this.modbusManager || !this.modbusManager.isAvailable) {
 			return false;
 		}
+		if (
+			definition.modbus.shiType === 'input' &&
+			(definition.modbus.register >= 10000 || this.modbusManager.protocolVersion === 'shi')
+		) {
+			return false;
+		}
 		if (this.config[definition.modbus.configKey] !== true) {
 			return false;
 		}
@@ -1007,7 +1039,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 	/**
 	 * Synchronizes a single state configuration parameter with the Luxtronik physical controller.
 	 * Uses `resolveWriteChannelContract()` so `modbus_only` targets never fall back to native TCP (B01),
-	 * normalizes numeric inputs before applying bounds checks and scaling, and propagates write failures.
+	 * honors `modbus_no_eeprom_writes` without silent EEPROM fallback, normalizes numeric inputs before
+	 * applying bounds checks and scaling, and propagates write failures.
 	 *
 	 * @param mappingKey - The unique key identifier within the `STATE_MAPPING` structure.
 	 * @param val - The raw or parsed value to apply.
@@ -1225,6 +1258,25 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						isUnsigned,
 					);
 				} else {
+					if (isModbusOnlyNoEepromMode(this)) {
+						const isDe = config.language === 'de';
+						const blockMsg =
+							`[Modbus-Only] Native TCP/EEPROM fallback for '${keyStr}' (P${nativeWriteId}) blocked: ` +
+							`option 'modbus_no_eeprom_writes' is enabled and no active Modbus write channel is available.`;
+						writeLog(blockMsg, 'warn', this);
+						await recordDecision(this, {
+							rule: 'System',
+							outcome: 'blocked',
+							channel: 'none',
+							target: keyStr,
+							requestedValue: normalizedVal,
+							confirmedValue: null,
+							summary: isDe
+								? `Schreibzugriff auf '${keyStr}' blockiert: Kein aktiver Modbus-Schreibkanal und EEPROM-Schreibsperre (modbus_no_eeprom_writes) aktiv.`
+								: `Write to '${keyStr}' blocked: no active Modbus write channel and modbus_no_eeprom_writes is enabled.`,
+						});
+						throw new Error(blockMsg);
+					}
 					await queueWrite(this, nativeWriteId, numericWireValue);
 				}
 				await this.setState(id, { val: normalizedVal, ack: true });
@@ -1285,22 +1337,31 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 	/**
 	 * Configures fallback factory parameter baselines for the heat pump when in an idle state.
+	 * Skips native-only EEPROM writes cleanly when `modbus_no_eeprom_writes` is enabled.
 	 *
 	 * @returns A promise that resolves when all default configuration tasks resolve.
 	 */
 	private async setIdleDefaults(): Promise<void> {
 		try {
 			const config = this.config;
+			const noEepromWrites = isModbusOnlyNoEepromMode(this);
 			const isPvControlling = isPvBoostActive(this) && !isPvWaitingForCycleEnd(this);
 
 			// Im SHI-Modus verändert der Adapter Endpunkt & Fußpunkt nicht;
-			// beide Parameter haben kein flüchtiges SHI-Register -> unnötige native Writes vermeiden.
+			// bei aktiver EEPROM-Schreibsperre nur schreiben, falls ein Legacy-Modbus-Kanal (Holding 15/16) aktiv ist.
 			if (!this.isShiModbusActive()) {
-				await this.syncConfigValue('heating_curve_end_point', getConfigNumber(config.endpunkt, 23));
-				await this.syncConfigValue('heating_curve_parallel_offset', getConfigNumber(config.fusspunkt, 21.7));
+				if (!noEepromWrites || this.canWriteViaModbus(STATE_MAPPING.heating_curve_end_point)) {
+					await this.syncConfigValue('heating_curve_end_point', getConfigNumber(config.endpunkt, 23));
+				}
+				if (!noEepromWrites || this.canWriteViaModbus(STATE_MAPPING.heating_curve_parallel_offset)) {
+					await this.syncConfigValue(
+						'heating_curve_parallel_offset',
+						getConfigNumber(config.fusspunkt, 21.7),
+					);
+				}
 			}
 
-			if (config.hup_optimierung_aktiv === true) {
+			if (config.hup_optimierung_aktiv === true && !noEepromWrites) {
 				await this.syncConfigValue(
 					'heating_system_circ_pump_voltage_minimal',
 					getConfigNumber(config.sync_heating_system_circ_pump_voltage_minimal_heating, 3),
@@ -1312,12 +1373,12 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			}
 
 			const returnHyst = getConfigNumber(config.sync_return_temperature_hysteresis, NaN);
-			if (Number.isFinite(returnHyst)) {
+			if (!noEepromWrites && Number.isFinite(returnHyst)) {
 				await this.syncConfigValue('returnTemperatureHysteresis', returnHyst);
 			}
 
 			const wwHyst = getConfigNumber(config.sync_hotwater_temperature_hysteresis, NaN);
-			if (Number.isFinite(wwHyst)) {
+			if (!noEepromWrites && Number.isFinite(wwHyst)) {
 				await this.syncConfigValue('hotWaterTemperatureHysteresis', wwHyst);
 			}
 
@@ -1344,8 +1405,12 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				const baseOffset = getConfigNumber(config.sync_heating_temperature, 0);
 				const baseWw = getConfigNumber(config.sync_warmwater_target_temperature, 54);
 				await this.resetForcedHeatingBoost(false);
-				await this.syncConfigValue('heating_temperature', baseOffset);
-				await this.syncConfigValue('temperature_hot_water_target', baseWw);
+				if (!noEepromWrites || this.canWriteViaModbus(STATE_MAPPING.heating_temperature)) {
+					await this.syncConfigValue('heating_temperature', baseOffset);
+				}
+				if (!noEepromWrites || this.canWriteViaModbus(STATE_MAPPING.temperature_hot_water_target)) {
+					await this.syncConfigValue('temperature_hot_water_target', baseWw);
+				}
 				this.forcedWwOriginalTarget = null;
 			}
 		} catch (err: unknown) {
@@ -1697,6 +1762,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 			if (config.operation_mode === 'readonly') {
 				return;
 			}
+			const noEepromWrites = isModbusOnlyNoEepromMode(this);
 
 			if (rawValues.length === 0) {
 				writeLog('Skipping optimization schedule: No fresh live telemetry (CMD 3004) available.', 'warn', this);
@@ -1738,13 +1804,15 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						this.lastBzVal === '1' &&
 						(config.idle_defaults_aktiv === true || this.forcedWwOriginalTarget !== null)
 					) {
-						await this.restoreForcedWwTarget();
+						if (!noEepromWrites || this.canWriteViaModbus(STATE_MAPPING.temperature_hot_water_target)) {
+							await this.restoreForcedWwTarget();
+						}
 					}
 
 					if (config.zip_optimierung_aktiv === true) {
 						await this.syncConfigValue('zip_aktiv', getConfigNumber(config.zip_aktiv, 120));
 					}
-					if (config.hup_optimierung_aktiv === true) {
+					if (config.hup_optimierung_aktiv === true && !noEepromWrites) {
 						await this.syncConfigValue(
 							'heating_system_circ_pump_voltage_minimal',
 							getConfigNumber(config.sync_heating_system_circ_pump_voltage_minimal_heating, 3),
@@ -1786,7 +1854,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						}
 					}
 
-					if (config.hup_optimierung_aktiv === true) {
+					if (config.hup_optimierung_aktiv === true && !noEepromWrites) {
 						await this.syncConfigValue(
 							'heating_system_circ_pump_voltage_minimal',
 							getConfigNumber(config.sync_heating_system_circ_pump_voltage_minimal_water, 3),
@@ -1907,7 +1975,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					if (!isCycleExtendActive) {
 						await this.resetForcedHeatingBoost();
 					}
-					if (spreizung !== null) {
+					if (spreizung !== null && !noEepromWrites) {
 						this.lastPumpOptimization = await handleHupOptimization(
 							this,
 							istHeizen,
@@ -2263,7 +2331,7 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 						}
 					}
 
-					// MODBUS LIVE-SYNC (Legacy Holdings/Coils + direkte V3.9x SHI-Holdings >= 10000)
+					// MODBUS LIVE-SYNC (Legacy Holdings/Coils + direkte V3.9x SHI-Holdings & SHI-Inputs >= 10000)
 					if (
 						modbusData &&
 						config.modbus_active === true &&
@@ -2272,16 +2340,24 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 					) {
 						const reg = definition.modbus.register;
 						if (definition.modbus.type === 'holding') {
-							const rawModbusVal =
-								reg >= 10000 ? modbusData.shiHoldings?.[reg] : modbusData.holdings[reg];
+							const isDirectShiInput = reg >= 10000 && definition.modbus.shiType === 'input';
+							const rawModbusVal = isDirectShiInput
+								? modbusData.shiInputs?.[reg]
+								: reg >= 10000
+									? modbusData.shiHoldings?.[reg]
+									: modbusData.holdings[reg];
 							if (rawModbusVal !== undefined) {
-								let modbusVal = rawModbusVal;
-								if (appliedFactor) {
-									modbusVal /= appliedFactor;
-								} else if (definition.unit === '°C') {
-									modbusVal /= 10;
+								if (definition.modbus.shiBitMask !== undefined) {
+									value = (rawModbusVal & definition.modbus.shiBitMask) !== 0;
+								} else {
+									let modbusVal = rawModbusVal;
+									if (appliedFactor) {
+										modbusVal /= appliedFactor;
+									} else if (definition.unit === '°C') {
+										modbusVal /= 10;
+									}
+									value = modbusVal;
 								}
-								value = modbusVal;
 							}
 						} else if (definition.modbus.type === 'coil' && modbusData.coils[reg] !== undefined) {
 							value = modbusData.coils[reg] ? 1 : 0;
@@ -2704,7 +2780,8 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 
 	/**
 	 * Central observer callback executed whenever a subscribed state receives an update or deletion (`null`).
-	 * Enforces B01 (strict channel contracts without native fallback for Modbus-only actions) and B02
+	 * Enforces B01 (strict channel contracts without native fallback for Modbus-only actions),
+	 * `modbus_no_eeprom_writes` (blocking all native TCP/EEPROM CMD 3002 fallbacks), and B02
 	 * (forwarding foreign `null` deletions to PV before returning).
 	 *
 	 * @param id - The explicit full namespaced state identifier path.
@@ -2819,6 +2896,15 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				if (!validatedCustom || !validatedCustom.isWritable) {
 					writeLog(
 						`[Custom] Write attempt to read-only or invalid custom state '${id}' rejected.`,
+						'warn',
+						this,
+					);
+					return;
+				}
+
+				if (isModbusOnlyNoEepromMode(this)) {
+					writeLog(
+						`[Modbus-Only] Write attempt to native custom parameter '${id}' (P${validatedCustom.luxId}) blocked: option 'modbus_no_eeprom_writes' is enabled.`,
 						'warn',
 						this,
 					);
@@ -3205,6 +3291,27 @@ class Luxtronik2Controller extends utils.Adapter implements LuxtronikAdapter {
 				const isUnsigned = !isCoil && isUnsignedHoldingDefinition(definition);
 				await this.modbusManager.writeRegister(contract.modbus.register, modbusPayload, isCoil, isUnsigned);
 				await this.setState(relativeId, { val: ackValue, ack: true });
+				return;
+			}
+
+			if (isModbusOnlyNoEepromMode(this)) {
+				const isDe = config.language === 'de';
+				writeLog(
+					`[Modbus-Only] Write to '${mappingKey}' (P${contract.luxWriteId}) blocked: option 'modbus_no_eeprom_writes' is enabled and no active Modbus write channel is available.`,
+					'warn',
+					this,
+				);
+				await recordDecision(this, {
+					rule: 'TCP',
+					outcome: 'blocked',
+					channel: 'none',
+					target: mappingKey,
+					requestedValue: ackValue,
+					confirmedValue: null,
+					summary: isDe
+						? `Schreibzugriff auf '${mappingKey}' blockiert: Option „Nur Modbus (ohne EEPROM-Eingriff)“ aktiv und kein aktiver Modbus-Schreibkanal verfügbar.`
+						: `Write to '${mappingKey}' blocked: option 'modbus_no_eeprom_writes' is enabled and no active Modbus write channel is available.`,
+				});
 				return;
 			}
 

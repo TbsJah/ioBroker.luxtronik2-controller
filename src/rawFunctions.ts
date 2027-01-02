@@ -363,6 +363,59 @@ export function invalidateRawParamsCache(adapter: LuxtronikAdapter): void {
 // =========================================================
 
 /**
+ * Prüft, ob die Option „Nur Modbus (ohne EEPROM-Eingriff)“ (`modbus_no_eeprom_writes`) aktiv ist.
+ * Wenn aktiv, bleiben native TCP-Lesezugriffe auf Port 8889 (`3003/3004/3005`) normal aktiv,
+ * aber jeder native TCP-/EEPROM-Schreibbefehl (`CMD 3002`) wird strikt blockiert.
+ *
+ * @param adapter - Die ioBroker-Adapter-Instanz.
+ * @returns true, wenn native EEPROM-Schreibzugriffe gesperrt sind.
+ */
+export function isModbusOnlyNoEepromMode(adapter: LuxtronikAdapter): boolean {
+	const cfg = adapter.config as Record<string, unknown>;
+	if (cfg.modbus_no_eeprom_writes !== true) {
+		return false;
+	}
+	if (cfg.operation_mode === 'modbus') {
+		return cfg.modbus_active !== false;
+	}
+	return cfg.operation_mode === undefined && cfg.modbus_active === true;
+}
+
+/**
+ * Blockiert native TCP-/EEPROM-Schreibbefehle (`CMD 3002`), wenn `modbus_no_eeprom_writes` aktiv ist.
+ *
+ * @param adapter - Die ioBroker-Adapter-Instanz.
+ * @param paramId - Ziel-Parameter-ID.
+ * @param value - Gewünschter Rohwert.
+ */
+async function assertNativeEepromWriteAllowed(
+	adapter: LuxtronikAdapter,
+	paramId: number,
+	value: number,
+): Promise<void> {
+	if (!isModbusOnlyNoEepromMode(adapter)) {
+		return;
+	}
+	const isDe = adapter.config.language === 'de';
+	const msg =
+		`[MODBUS-ONLY] Native TCP/EEPROM write to P${paramId} (value=${value}) blocked: ` +
+		`option 'modbus_no_eeprom_writes' is enabled (no EEPROM writes allowed).`;
+	writeLog(msg, 'warn', adapter);
+	await recordDecision(adapter, {
+		rule: 'TCP',
+		outcome: 'blocked',
+		channel: 'none',
+		target: `P${paramId}`,
+		requestedValue: value,
+		confirmedValue: null,
+		summary: isDe
+			? `Nativer TCP-/EEPROM-Schreibbefehl auf P${paramId} (${value}) blockiert: Option „Nur Modbus (ohne EEPROM-Eingriff)“ ist aktiv.`
+			: `Native TCP/EEPROM write to P${paramId} (${value}) blocked: option 'modbus_no_eeprom_writes' is enabled.`,
+	});
+	throw new Error(msg);
+}
+
+/**
  * Liefert die statische Positivliste aller explizit schreibbaren nativen Parameter-IDs aus `STATE_MAPPING`.
  *
  * @returns Unveränderliches Set aller statisch freigegebenen nativen Parameter-IDs.
@@ -568,6 +621,8 @@ export async function writePumpSafe(adapter: LuxtronikAdapter, cmd: string | num
 		});
 		return;
 	}
+
+	await assertNativeEepromWriteAllowed(adapter, paramId, value);
 
 	const cacheMeta = getRawParamsCacheMeta(adapter);
 	if (adapter.currentRawParams && adapter.currentRawParams[paramId] === value) {
@@ -808,6 +863,7 @@ export async function writeRawParameter(adapter: LuxtronikAdapter, paramId: numb
 		return;
 	}
 
+	await assertNativeEepromWriteAllowed(adapter, validated.paramId, validated.value);
 	await assertWriteAllowedByFirmware(adapter, validated.paramId);
 
 	return enqueueTcpOperation(
@@ -950,8 +1006,8 @@ export async function dumpAllRawToLog(adapter: LuxtronikAdapter): Promise<void> 
 
 /**
  * Reiht einen explizit freigegebenen nativen Hardware-Schreibbefehl in die serielle Schreibwarteschlange ein.
- * Lehnt ungültige, nicht freigegebene (`modbus_only`/Platzhalter), firmware-gesperrte oder während des
- * Shutdowns eingehende Befehle sofort ab.
+ * Lehnt ungültige, nicht freigegebene (`modbus_only`/Platzhalter), EEPROM-gesperrte, firmware-gesperrte
+ * oder während des Shutdowns eingehende Befehle sofort ab.
  *
  * @param adapter - Die ioBroker-Adapter-Instanz.
  * @param cmd - Ziel-Parameter-ID oder nativer Mapping-Schlüssel.
@@ -981,6 +1037,7 @@ export async function queueWrite(adapter: LuxtronikAdapter, cmd: string | number
 		return;
 	}
 
+	await assertNativeEepromWriteAllowed(adapter, paramId, value);
 	await assertWriteAllowedByFirmware(adapter, paramId);
 
 	return new Promise((resolve, reject) => {
