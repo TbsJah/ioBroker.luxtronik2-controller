@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "luxtronik2-controller",
-    "version": "2.11.0",
+    "version": "2.11.1",
     "news": {
+      "2.11.1": {
+        "en": "**[Schreiben/Regelung geändert: nein ]**\nFixed Wamwasser (Warmwasser)",
+        "de": "**[Schreiben/Regelung geändert: nein ]**\nFestes Wamwasser (Warmwasser)",
+        "ru": "** [Schreiben/Regelung geändert: nein]**\nФиксированный вамвассер (Warmwasser)",
+        "pt": "**[Schreiben/Regelung geändert: nein ]**\nWamwasser fixo (Warmwasser)",
+        "nl": "** [Schreiben/Regelung geändert: nein]**\nVaste Wamwasser (Warmwasser)",
+        "fr": "**[Schreiben/Regelung geändert: nein]**\nWamwasser fixe (Warmwasser)",
+        "it": "Traduzione:\nRisolto Wamwasser (Warmwasser)",
+        "es": "**[Schreiben/Regelung geändert: nein]**\nWamwasser fijado (Warmwasser)",
+        "pl": "** [Schreiben / Regelung geändert: nein] **\nWamwasser stały (Warmwasser)",
+        "uk": "**[Schreiben/Regelung gendäert: nein ]**\nФіксований Wamwasser (Warmwasser)",
+        "zh-cn": "** [施赖本/雷杰隆州:无]**\n固定瓦姆瓦塞尔(Warmwasser)"
+      },
       "2.11.0": {
         "en": "**[Schreiben/Regelung geändert: Ja · Modbus SHI & EEPROM-Schutz]**\nAdded optional read-only V3.9x SHI Input registers (FC04, opt-in, default off) under `Modbus_SHI.*` (implements #152):\nGeneral: `shi_min_power_el` (`10302`, UINT16, 0.1 kW) and `shi_status_bits` (`10000`, bitmask + 5 derived booleans `shi_status_vd1`, `shi_status_vd2`, `shi_status_zwe1`, `shi_status_zwe2`, `shi_status_zwe3` with `0x7FFF`/`0xFFFF` sentinel filtering)\nCooling status & Mixing Circuit 1: `shi_cooling_status` (`10006`), `shi_cooling_configured` (`10205`), `shi_cooling_release` (`10207`), MK1 flow temperatures `shi_cooling_mk1_flow_actual`/`target`/`min`/`max` (`10140`–`10143`), and 32-bit cooling energy counters `shi_cooling_energy_el` (`10316`) & `shi_cooling_energy_thermal` (`10326`)\nAdded RAM-only V3.9x SHI MK1 cooling Holding registers (`modbus_only`, 1:1 pass-through without native TCP/EEPROM fallback): `shi_cooling_mk1_mode` (`10015`), `shi_cooling_mk1_setpoint` (`10016`, 5–25 °C), and `shi_cooling_mk1_offset` (`10017`, −5 to +5 K)\nAdded **Modbus writes only — block all native TCP/EEPROM writes** (`modbus_no_eeprom_writes`) option in the Modbus panel: keeps native port `8889` sensor reads (`3003`/`3004`/`3005`) active while strictly blocking all native TCP/EEPROM writes (`CMD 3002`) across manual writes, custom states, and background optimizations\nExtended `ModbusManager` with separate `shiInputs` storage (avoiding address collisions on `10000`/`10006`), `INT32` decoding with sentinel filtering, MK1 block-read single-register fallback, and expanded diagnostic dump candidates",
         "de": "**[Schreiben/Regelung geändert: Ja · Modbus SHI & EEPROM-Schutz]**\nOptionale schreibgeschützte V3.9x SHI Input Register (FC04, Opt-in, Default Off) unter „Modbus SHI.* hinzugefügt (Implements #152):\nAllgemein: `shi min power el` (`10302`, UINT16, 0.1 kW) und `shi status bits` (`10000`, bitmask + 5 abgeleitete booleans `shi status vd1`, `shi status vd2`, `shi status zwe1`, `shi status zwe2`, `shi status zwe3` mit `0x7FFF`/`0xFFFF` sentinel filtering)\nKühlstatus & Mischschaltung 1: `shi cooling status` (`10006`), `shi cooling configured` (`10205`), `shi cooling release` (`10207`), MK1 Strömungstemperaturen `shi cooling mk1 flow act`/`target`/`min`/`max` (`10140`–`10143`) und 32-Bit Kühlenergiezähler `shi cooling energy el` (`10316`) & `shi cooling energy thermal` (`10326`)\nZusätzliche RAM-only V3.9x SHI MK1 cooling Holding Register (`modbus only`, 1:1 pass-through ohne natives TCP/EEPROM Fallback): `shi cooling mk1 mode` (`10015`), `shi cooling mk1 sollpoint` (`10016`, 5–25 °C) und `shi cooling mk1 offset` (`10017`, -5 bis +5 K)\nHinzugefügt **Modbus Writes only — block all native TCP/EEPROM Writes** (`modbus no eeprom writes`) Option im Modbus-Panel: hält native Port `8889` Sensor Reads (`3003`/`3004`/`3005`) aktiv, während alle nativen TCP/EEPROM Writes (`CMD 3002`) über manuelle Writes, benutzerdefinierte Zustände und Hintergrundoptimierungen hinweg strikt blockiert werden\nErweiterter `ModbusManager` mit separatem `shiInputs`-Speicher (Vermeidung von Adresskollisionen auf `10000`/`10006`), `INT32`-Dekodierung mit Sentinel-Filterung, MK1-Block-Lese-Single-Register-Fallback und erweiterte Diagnose-Dump-Kandidaten",
@@ -80,19 +93,6 @@
         "pl": "Ulepszone `<luxtronik-pv-cockpit>` (`admin/webcomponents/luxtronik-pv-cockpit.js`):\nPodziel czas trwania **wzmocnień PV** na **Aktyw** (rzeczywisty czas pracy sprężarki podczas doładowania) i **Pasywny** (wzmocnienie aktywne, gdy sprężarka jest bezczynna/nasycona) ze szczegółową awarią kursora\nWymieniony „Sensor veraltet” na płytce akumulatora neutralnym wyświetlaczem „0 W · Standby (ruhend)”, gdy bateria spoczywa na poziomie „0 W” lub przechodzi w tryb gotowości nocnej bez aktualizacji sygnatury czasowej\nUlepszone obliczenia **Direct-PV** z wielopunktowym próbkowaniem interwałów, obsługą OID importu oddzielnej siatki (`pv_grid_import_dp`), łączeniem historii wielu łyżek między włączonymi instancjami oraz automatyczną kalibracją znaków siatki zimnego startu na podstawie `pv_status_json.surplus.netgridw`\nUtwardzone obciążenie analityczne fotowoltaiczne z obsługą błędów „try/catch/finally” i dodanym liczeniem punktów czujnika, wykrytą polaryzacją sieci i wartościami mocy szczytowej do składanej linii informacyjnej „(i)”",
         "uk": "Покращено `<luxtronik-pv-cockpit>` (`адмін/веб-компоненти/luxtronik-pv-cockpit.js`):\nРозділіть тривалість**PV-Boost** на **Актив** (фактичний час роботи компресора під час підсилення) та **Пасивний** (активація активна, коли компресор працює на холостому/насиченому) з детальною поломкою при курсуванні\nЗамінено `Sensor veraltet` на плитці акумулятора на нейтральний дисплей `0 Вт · Режим очікування (ruhind) `, коли акумулятор знаходиться на рівні `0 Вт` або переходить у нічний режим очікування без оновлення часових позначок\nРозширений обчислення**прямий PV** з багатоточковою інтервальною вибіркою, окремою підтримкою OID імпорту сітки (`pv_grid_import_dp`), злиттям історії кількох клашів між увімкненими екземплярами та автоматичним калібруванням знаків сітки холодного запуску проти `pv_status_JSON.surplus.NETGRIDW`\nЗагартоване завантаження фотоелектричної аналітики з обробкою помилок `try/catch/finally` та додаванням підрахунку точок датчика, виявленої полярності сітки та значень пікової потужності до розбірної інформаційної лінії `(i)`",
         "zh-cn": "改进了 <luxtronik-pv-cockpit>`（`admin/webcomponents/luxtronik-pv-cockpit.js`）：\n将 **PV-Boosts** 持续时间拆分为 **Aktiv**（增强期间压缩机的实际运行时间）和 **Passiv**（压缩机空闲/饱和时激活增压），并附上详细的悬停细目\n当电池停留在 “0 W” 或在没有更新时间戳的情况下进入夜间待机状态时，将电池图块上的 “Sensor veraltet” 替换为中性的 “0 W · 待机（ruhend）” 显示屏\n增强了**Direct-PV** 计算，包括多点间隔采样、单独的网格导入 OID 支持（`pv_grid_import_dp`）、合并已启用实例的多存储桶历史记录以及针对 `pv_status_json.surplus.netGridw` 的自动冷启动网格标志校准\n强化光伏分析加载了 “try/catch/finally” 错误处理，并将传感器点数、检测到的电网极性和峰值功率值添加到可折叠的 “(i)” 信息行中"
-      },
-      "2.10.2": {
-        "en": "update workflow",
-        "de": "Ablauf updaten",
-        "ru": "обновить рабочий процесс",
-        "pt": "atualizar fluxo",
-        "nl": "werkstroom bijwerken",
-        "fr": "mise à jour du workflow",
-        "it": "aggiorna workflow",
-        "es": "actualizar flujo",
-        "pl": "aktualizacja przepływu pracy",
-        "uk": "оновлення робочого процесу",
-        "zh-cn": "更新工作流程"
       }
     },
     "titleLang": {

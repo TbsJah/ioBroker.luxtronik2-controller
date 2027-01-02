@@ -109,8 +109,7 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 //### **WORK IN PROGRESS**
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 2.11.1 (2027-01-02)
 
 - **[Schreiben/Regelung geändert: nein ]**
     - Fixed Wamwasser (Warmwasser)
@@ -147,16 +146,6 @@ _This project is not affiliated with Alpha Innotec, Novelan, ait-deutschland Gmb
 - Exposed direct volatile V3.9x Smart Home Interface (SHI) RAM registers under `Modbus_SHI.*` (`10000` heating mode, `10005` DHW mode, `10007` DHW offset, `10040`/`10041` power limit for dynamic control / § 14a EnWG, `10050`–`10053` & `10065` blocks, `10070` ZIP request, `10071` extra DHW) with 1:1 pass-through writes (including `UINT16` and boolean holding support) and removed the implicit `10065 = 0` reset from heating setpoint transactions so external locks remain untouched
 - Separated physical `Information.03_Outputs.ZIPout` (`C0046`) strictly from V3.9x SHI ZIP request register `10070` and added a ~5 s Modbus read-back check in `src/zipManager.ts` comparing `10070`/`Coil 7` against `ZIPout` so requests reset by the controller (e.g. during active ZIP pause times) cleanly reset timers and `Virtual_ZIP_Status` (`modbusFeedback: "rejected"` in `zip_status_json`)
 - Added `modbus_poll_enabled` option and empty-poll TCP skip in `src/modbusManager.ts` plus prominent SHI 10-minute watchdog documentation in Admin UI and `documentation/readme_de.md` for safe parallel operation alongside external EMS (`evcc`, § 14a EnWG, custom scripts)
-
-### 2.10.4 (2026-12-28)
-
-**WEBCOMPONENTS**
-
-- Redesigned `<luxtronik-status-card>` (`admin/webcomponents/luxtronik-status-card.js`, `.json`):
-    - Replaced the legacy status card with a clean stacked 2-card tile layout (**Wärmepumpe** live status + **Wärmepumpen-Energie** totals since commissioning), selectable via `displayMode` (`both`, `status`, `energy`)
-    - Added live tiles for outside, supply, return, hot water, electrical power, and an optional 6th tile (`Live-COP`, `Wärmeleistung`, or `Spreizung`) plus dot-coded status rows (`Betriebszustand`, `Verdichter`, `Warmwasser-Soll`, and optional `Rücklauf-Soll`, `Adapter-Eingriff`, `Zirkulation`)
-    - Added lifetime energy totals for thermal energy, electrical energy, calculated SPF (`Arbeitszahl`), compressor hours, compressor starts, and auxiliary heater hours (`ZWE1 + ZWE2`) with optional custom total-counter OIDs (`thermalTotalOid`, `energyTotalOid`)
-    - Moved `"Warum?"` diagnostics and sensor age into a collapsible `(i)` info toggle (`showInfoButton`), made quick action buttons opt-in (`showActions`, default `false`), and added responsive `layoutMode` plus granular per-tile/per-row visibility settings
 
 ## 🙌 Acknowledgements & History
 
