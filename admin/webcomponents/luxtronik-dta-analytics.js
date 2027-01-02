@@ -59,7 +59,7 @@ const TEMP_SERIES = [
 	{
 		key: 'wwTemp',
 		label: 'Warmwasser',
-		relId: 'Information.01_Temperatures.Wamwassertemperatur_Ist',
+		relId: 'Information.01_Temperatures.Warmwassertemperatur_Ist',
 		color: '#d97706',
 		width: 1.8,
 	},
@@ -144,7 +144,7 @@ class LuxtronikDtaAnalytics extends LuxtronikBaseCard {
 			returnTemp: 'Information.01_Temperatures.temperature_return',
 			returnTarget: 'Information.01_Temperatures.temperature_target_return',
 			outsideTemp: 'Information.01_Temperatures.temperature_outside',
-			wwTemp: 'Information.01_Temperatures.Wamwassertemperatur_Ist',
+			wwTemp: 'Information.01_Temperatures.Warmwassertemperatur_Ist',
 			vd1: 'Information.03_Outputs.VD1out',
 			av: 'Information.03_Outputs.AVout',
 			hup: 'Information.03_Outputs.HUPout',

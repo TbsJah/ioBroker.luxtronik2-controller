@@ -1541,9 +1541,9 @@ class Luxtronik2Controller extends utils.Adapter {
         aelterAls10,
         aelterAls3
       ] = await Promise.all([
-        this.getStateAsync((0, import_stateMapping.getDpPath)("Wamwassertemperatur_Soll")),
+        this.getStateAsync((0, import_stateMapping.getDpPath)("Warmwassertemperatur_Soll")),
         this.getStateAsync((0, import_stateMapping.getDpPath)("temperature_hot_water_target")),
-        this.getStateAsync((0, import_stateMapping.getDpPath)("Wamwassertemperatur_Ist")),
+        this.getStateAsync((0, import_stateMapping.getDpPath)("Warmwassertemperatur_Ist")),
         this.getStateAsync((0, import_stateMapping.getDpPath)("temperature_return")),
         this.getStateAsync((0, import_stateMapping.getDpPath)("spreizung_vorlauf_ruecklauf")),
         this.getStateAsync((0, import_stateMapping.getDpPath)("VD1out")),

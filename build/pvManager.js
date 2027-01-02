@@ -988,7 +988,7 @@ async function runSinglePvEvaluation(adapter, state, forceReapply) {
     return;
   }
   const [wwIstState, rlIstState, rlSollState, hzHystState, hzLimitState, mittelTempState, threshLimitState] = await Promise.all([
-    adapter.getStateAsync((0, import_stateMapping.getDpPath)("Wamwassertemperatur_Ist")),
+    adapter.getStateAsync((0, import_stateMapping.getDpPath)("Warmwassertemperatur_Ist")),
     adapter.getStateAsync((0, import_stateMapping.getDpPath)("temperature_return")),
     adapter.getStateAsync((0, import_stateMapping.getDpPath)("temperature_target_return")),
     adapter.getStateAsync((0, import_stateMapping.getDpPath)("returnTemperatureHysteresis")),

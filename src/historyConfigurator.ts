@@ -136,7 +136,7 @@ export const HISTORY_RULES: ReadonlyArray<HistoryRule> = [
 			'Information.01_Temperatures.temperature_supply',
 			'Information.01_Temperatures.temperature_return',
 			'Information.01_Temperatures.temperature_target_return',
-			'Information.01_Temperatures.Wamwassertemperatur_Ist',
+			'Information.01_Temperatures.Warmwassertemperatur_Ist',
 			'Information.01_Temperatures.temperature_outside',
 		],
 		changesOnly: false,

@@ -847,7 +847,7 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 		it('aborts forced hot water when actual temperature is missing instead of writing 3.5 °C', async () => {
 			const { adapter, states, syncCalls } = registerMock();
 			const now = Date.now();
-			states.set(getDpPath('Wamwassertemperatur_Soll'), { val: 50, ack: true, ts: now, lc: now, from: 'test' });
+			states.set(getDpPath('Warmwassertemperatur_Soll'), { val: 50, ack: true, ts: now, lc: now, from: 'test' });
 			states.set(getDpPath('hotWaterTemperatureHysteresis'), {
 				val: 2,
 				ack: true,
@@ -859,12 +859,12 @@ describe('ioBroker.luxtronik2-controller regression suite', () => {
 			await handleZwangswarmwasser(adapter, `${adapter.namespace}.Actions.Zwangswarmwasser`);
 			assert.equal(syncCalls.length, 0);
 
-			states.set(getDpPath('Wamwassertemperatur_Ist'), { val: 42, ack: true, ts: now, lc: now, from: 'test' });
+			states.set(getDpPath('Warmwassertemperatur_Ist'), { val: 42, ack: true, ts: now, lc: now, from: 'test' });
 			await handleZwangswarmwasser(adapter, `${adapter.namespace}.Actions.Zwangswarmwasser`);
 			assert.equal(syncCalls.length, 1);
 			assert.deepEqual(syncCalls[0], { key: 'temperature_hot_water_target', val: 50 });
 
-			states.set(getDpPath('Wamwassertemperatur_Ist'), {
+			states.set(getDpPath('Warmwassertemperatur_Ist'), {
 				val: 49,
 				ack: true,
 				ts: now + 1000,

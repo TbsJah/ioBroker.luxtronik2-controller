@@ -141,7 +141,7 @@ function collectWidgetOidSpecs(adapter, group, options) {
       addOwn("Information.01_Temperatures.temperature_return_ext", "temperature", "R\xFCcklauf extern");
     }
     addOwn("Information.01_Temperatures.temperature_target_return", "temperature", "R\xFCcklauf Soll");
-    addOwn("Information.01_Temperatures.Wamwassertemperatur_Ist", "temperature", "Warmwasser Ist");
+    addOwn("Information.01_Temperatures.Warmwassertemperatur_Ist", "temperature", "Warmwasser Ist");
     addOwn("Information.01_Temperatures.temperature_outside", "temperature", "Au\xDFentemperatur");
     addOwn("Settings.04_HUP.heating_system_circ_pump_voltage_nominal", "voltage_step", "HUP-Spannung");
     addOwn("Information.08_OperatingState.WP_BZ_akt", "mode_bool", "Betriebsart");

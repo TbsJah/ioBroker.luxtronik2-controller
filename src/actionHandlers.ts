@@ -393,8 +393,8 @@ export async function handleZwangswarmwasser(adapter: LuxtronikAdapter, id: stri
 	try {
 		const [pollFreshness, wwIstState, wwSollState, wwHystState] = await Promise.all([
 			checkTelemetryPollFreshness(adapter, maxAgeMs, now),
-			adapter.getStateAsync(getDpPath('Wamwassertemperatur_Ist')),
-			adapter.getStateAsync(getDpPath('Wamwassertemperatur_Soll')),
+			adapter.getStateAsync(getDpPath('Warmwassertemperatur_Ist')),
+			adapter.getStateAsync(getDpPath('Warmwassertemperatur_Soll')),
 			adapter.getStateAsync(getDpPath('hotWaterTemperatureHysteresis')),
 		]);
 

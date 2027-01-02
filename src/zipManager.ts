@@ -2152,8 +2152,8 @@ export async function handleActivateZip(adapter: LuxtronikAdapter, id: string, d
 		const bzVal = readFiniteNumber(bzState) ?? 5;
 
 		const [wwIstS, wwSollS, wwHystS, rLState, rSollState, hzHystState] = await Promise.all([
-			adapter.getStateAsync(getDpPath('Wamwassertemperatur_Ist')),
-			adapter.getStateAsync(getDpPath('Wamwassertemperatur_Soll')),
+			adapter.getStateAsync(getDpPath('Warmwassertemperatur_Ist')),
+			adapter.getStateAsync(getDpPath('Warmwassertemperatur_Soll')),
 			adapter.getStateAsync(getDpPath('hotWaterTemperatureHysteresis')),
 			adapter.getStateAsync(getDpPath('temperature_return')),
 			adapter.getStateAsync(getDpPath('temperature_target_return')),

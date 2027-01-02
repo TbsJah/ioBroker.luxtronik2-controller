@@ -20,8 +20,8 @@ class LuxtronikDhwTank extends LuxtronikBaseCard {
 		return {
 			connected: 'info.connection',
 			lastUpdate: 'info.lastUpdate',
-			wwTemp: 'Information.01_Temperatures.Wamwassertemperatur_Ist',
-			wwTarget: 'Information.01_Temperatures.Wamwassertemperatur_Soll',
+			wwTemp: 'Information.01_Temperatures.Warmwassertemperatur_Ist',
+			wwTarget: 'Information.01_Temperatures.Warmwassertemperatur_Soll',
 			wwTargetSetting: TARGET_REL_PATH,
 			wwHyst: 'Settings.03_HotWater.hotWaterTemperatureHysteresis',
 			wwStatus: 'Information.08_OperatingState.opStateHotWaterString',

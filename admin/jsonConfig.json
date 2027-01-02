@@ -1526,7 +1526,10 @@
 								"fusspunkt": "${data.fusspunkt}",
 								"endpunkt": "${data.endpunkt}"
 							},
-							"alsoDependsOn": ["fusspunkt", "endpunkt"],
+							"alsoDependsOn": [
+								"fusspunkt",
+								"endpunkt"
+							],
 							"style": {
 								"maxWidth": "800px",
 								"marginTop": "20px",

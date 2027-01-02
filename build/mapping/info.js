@@ -174,7 +174,7 @@ const INFO_MAPPING = {
     write: false,
     writePersistence: "none"
   },
-  Wamwassertemperatur_Ist: {
+  Warmwassertemperatur_Ist: {
     folder: "Information.01_Temperatures",
     name: { en: "Hot water temperature actual", de: "Warmwassertemperatur Ist" },
     role: "value.temperature",
@@ -192,7 +192,7 @@ const INFO_MAPPING = {
     required: true,
     visiIndex: 29
   },
-  Wamwassertemperatur_Soll: {
+  Warmwassertemperatur_Soll: {
     folder: "Information.01_Temperatures",
     name: { en: "Hot water temperature target", de: "Warmwassertemperatur Soll" },
     role: "value.temperature",

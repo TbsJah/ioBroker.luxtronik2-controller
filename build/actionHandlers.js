@@ -205,8 +205,8 @@ async function handleZwangswarmwasser(adapter, id) {
   try {
     const [pollFreshness, wwIstState, wwSollState, wwHystState] = await Promise.all([
       checkTelemetryPollFreshness(adapter, maxAgeMs, now),
-      adapter.getStateAsync((0, import_stateMapping.getDpPath)("Wamwassertemperatur_Ist")),
-      adapter.getStateAsync((0, import_stateMapping.getDpPath)("Wamwassertemperatur_Soll")),
+      adapter.getStateAsync((0, import_stateMapping.getDpPath)("Warmwassertemperatur_Ist")),
+      adapter.getStateAsync((0, import_stateMapping.getDpPath)("Warmwassertemperatur_Soll")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("hotWaterTemperatureHysteresis"))
     ]);
     if (pollFreshness.status === "stale") {

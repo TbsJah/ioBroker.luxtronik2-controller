@@ -1446,8 +1446,8 @@ async function handleActivateZip(adapter, id, durationSeconds) {
     const bzState = await adapter.getStateAsync((0, import_stateMapping.getDpPath)("WP_BZ_akt"));
     const bzVal = readFiniteNumber(bzState) ?? 5;
     const [wwIstS, wwSollS, wwHystS, rLState, rSollState, hzHystState] = await Promise.all([
-      adapter.getStateAsync((0, import_stateMapping.getDpPath)("Wamwassertemperatur_Ist")),
-      adapter.getStateAsync((0, import_stateMapping.getDpPath)("Wamwassertemperatur_Soll")),
+      adapter.getStateAsync((0, import_stateMapping.getDpPath)("Warmwassertemperatur_Ist")),
+      adapter.getStateAsync((0, import_stateMapping.getDpPath)("Warmwassertemperatur_Soll")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("hotWaterTemperatureHysteresis")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("temperature_return")),
       adapter.getStateAsync((0, import_stateMapping.getDpPath)("temperature_target_return")),

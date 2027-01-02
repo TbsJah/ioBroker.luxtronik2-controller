@@ -158,7 +158,7 @@ class LuxtronikPvCockpit extends LuxtronikBaseCard {
 			boostActive: 'Information.17_PV_Surplus.pv_boost_active',
 			boostSince: 'Information.17_PV_Surplus.pv_boost_active_since',
 			boostLast: 'Information.17_PV_Surplus.pv_boost_last_activation',
-			wwActual: 'Information.01_Temperatures.Wamwassertemperatur_Ist',
+			wwActual: 'Information.01_Temperatures.Warmwassertemperatur_Ist',
 			heatingOffset: 'Settings.02_Heating.heating_temperature',
 			thermalTotal: DEFAULT_THERMAL_RELATIVE,
 			energyTotal: DEFAULT_ENERGY_RELATIVE,
